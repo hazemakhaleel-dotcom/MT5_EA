@@ -77,7 +77,7 @@ SHATrade/
 tests/                                # Headless C++20 E2E & real-history backtest runner
 ├─ run_e2e_backtest.py                # Static DAG check + unit + E2E + real FX backtests
 ├─ mql5_shim.hpp                      # Lightweight MQL5 runtime/broker simulator
-└─ data/                              # Real historical H1 FX bars (EURUSD/GBPUSD/USDJPY)
+└─ data/                              # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv
 ```
 

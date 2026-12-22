@@ -223,6 +223,11 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       ((long)now - (long)pos.last_rearm_time) < (long)rearm_interval_sec)
       return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
 
+   const ulong  ticket        = pos.ticket;
+   const string sym           = pos.symbol;
+   const int    next_failures = pos.bracket_rearm_failures + 1;
+   const int    limit         = (max_retries > 0 ? max_retries : 3);
+
    double sl = pos.desired_sl;
    double tp = pos.desired_tp;
    BracketCheckResult bchk = Exec_CheckBracketGeometry(pos.is_long, sl, tp, mkt);
@@ -235,8 +240,8 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         {
          emergency_closed = true;
          Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu reason=BRACKET_SL_BREACHED",
-                    pos.symbol, pos.ticket));
-         RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
+                    sym, ticket));
+         RetInfo close_ret = Exec_ClosePosition(ticket, sym);
          if(close_ret.code == RC_OK)
             State_RecordExit(0.0);
          return(close_ret);
@@ -258,12 +263,12 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
 
-      RetInfo mod = Exec_AttachOrModify(pos.ticket, pos.symbol, sl, tp);
+      RetInfo mod = Exec_AttachOrModify(ticket, sym, sl, tp);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(pos.ticket, true, sl, tp, now);
+         Exec_UpdateBracketRearmState(ticket, true, sl, tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                    pos.symbol, pos.ticket, sl, tp));
+                    sym, ticket, sl, tp));
          return(mod);
         }
       if(mod.code == RC_SKIPPED)
@@ -271,12 +276,12 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          ReconcileReport rep;
          Exec_Reconcile(rep);
          PositionInfo live[];
-         const int nl = Exec_GetCachedPositions(pos.symbol, live);
+         const int nl = Exec_GetCachedPositions(sym, live);
          bool still_open = false;
          bool matched    = false;
          for(int k = 0; k < nl; ++k)
            {
-            if(live[k].ticket == pos.ticket)
+            if(live[k].ticket == ticket)
               {
                still_open = true;
                matched = !live[k].bracket_deferred;
@@ -285,7 +290,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            }
          if(!still_open || matched)
            {
-            Exec_UpdateBracketRearmState(pos.ticket, true, sl, tp, now);
+            Exec_UpdateBracketRearmState(ticket, true, sl, tp, now);
             return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
            }
         }
@@ -293,14 +298,13 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          return(mod);
 
       // Broker rejected the attach: count failure toward emergency close and surface error.
-      Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, 0.0, now);
-      const int limit = (max_retries > 0 ? max_retries : 3);
-      if((pos.bracket_rearm_failures + 1) >= limit)
+      Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+      if(next_failures >= limit)
         {
          emergency_closed = true;
          Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-                    pos.symbol, pos.ticket, pos.bracket_rearm_failures + 1));
-         RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
+                    sym, ticket, next_failures));
+         RetInfo close_ret = Exec_ClosePosition(ticket, sym);
          if(close_ret.code == RC_OK)
             State_RecordExit(0.0);
          return(close_ret);
@@ -309,14 +313,13 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      }
 
    // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
-   Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, 0.0, now);
-   const int limit = (max_retries > 0 ? max_retries : 3);
-   if((pos.bracket_rearm_failures + 1) >= limit)
+   Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+   if(next_failures >= limit)
      {
       emergency_closed = true;
       Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-                 pos.symbol, pos.ticket, pos.bracket_rearm_failures + 1));
-      RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
+                 sym, ticket, next_failures));
+      RetInfo close_ret = Exec_ClosePosition(ticket, sym);
       if(close_ret.code == RC_OK)
          State_RecordExit(0.0);
       return(close_ret);

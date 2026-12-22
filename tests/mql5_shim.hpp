@@ -329,8 +329,18 @@ struct MockEnv {
     bool calc_pnl = false;
     bool quiet_logs = false;
     bool reject_pending_return = false;
+    bool deal_info_fail = false;
+    bool partial_close_once = false;
+    bool session_defined = false;
+    long session_from_sec = 0;
+    long session_to_sec = 86400;
+    long ping_us = 15000;
+    double partial_fill_ratio = 1.0;
     int last_error = 0;
     uint next_retcode = TRADE_RETCODE_DONE;
+    std::vector<uint> send_retcode_queue;
+    std::vector<uint> modify_retcode_queue;
+    std::vector<uint> close_retcode_queue;
     ulong next_ticket = 1000;
     ulong last_close_magic = 999999;
     ENUM_ORDER_TYPE_FILLING last_filling = ORDER_FILLING_FOK;
@@ -407,8 +417,11 @@ inline bool SymbolInfoTick(const string&, MqlTick& t) {
     t.last = g_env().bid;
     return true;
 }
-inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK, uint, datetime&, datetime&) {
-    return false;
+inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK, uint idx, datetime& f, datetime& t) {
+    if (!g_env().session_defined || idx > 0) return false;
+    f = g_env().session_from_sec;
+    t = g_env().session_to_sec;
+    return true;
 }
 inline int CopyRates(const string&, ENUM_TIMEFRAMES, int start, int count, MqlArray<MqlRates>& out) {
     if (g_env().bars.empty()) {
@@ -475,7 +488,7 @@ inline long AccountInfoInteger(ENUM_ACCOUNT_INFO_INTEGER p) {
     return g_env().account_mode;
 }
 inline long TerminalInfoInteger(ENUM_TERMINAL_INFO_INTEGER p) {
-    if (p == TERMINAL_PING_LAST) return 15000;
+    if (p == TERMINAL_PING_LAST) return g_env().ping_us;
     if (p == TERMINAL_TRADE_ALLOWED) return g_env().trade_allowed;
     return g_env().connected;
 }
@@ -562,6 +575,7 @@ inline string OrderGetString(ENUM_ORDER_PROPERTY_STRING p) {
 }
 
 inline bool HistoryDealSelect(ulong ticket) {
+    if (g_env().deal_info_fail) return false;
     auto it = g_env().deals.find(ticket);
     if (it == g_env().deals.end()) return false;
     g_env().sel_deal_ticket = ticket;
@@ -634,22 +648,34 @@ public:
     double ResultPrice() const { return m_price; }
     double ResultVolume() const { return m_vol; }
 
+    static uint pop_rc(std::vector<uint>& q, uint fallback) {
+        if (!q.empty()) {
+            uint rc = q.front();
+            q.erase(q.begin());
+            return rc;
+        }
+        return fallback;
+    }
+
     bool openMarket(double vol, const string& sym, double price, double sl, double tp,
                     const string& comment, bool is_long) {
         g_env().send_calls++;
-        m_ret = g_env().next_retcode;
+        m_ret = pop_rc(g_env().send_retcode_queue, g_env().next_retcode);
         if (m_ret != TRADE_RETCODE_DONE && m_ret != TRADE_RETCODE_DONE_PARTIAL) return false;
+        double fill_vol = (m_ret == TRADE_RETCODE_DONE_PARTIAL)
+            ? std::max(0.01, std::floor(vol * g_env().partial_fill_ratio * 100.0) / 100.0)
+            : vol;
         ulong t = g_env().next_ticket++;
-        m_order = t; m_deal = t + 10000; m_price = price; m_vol = vol;
+        m_order = t; m_deal = t + 10000; m_price = price; m_vol = fill_vol;
         MockPos p;
         p.ticket = t; p.symbol = sym; p.type = is_long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
-        p.volume = vol; p.open_price = price; p.sl = sl; p.tp = tp;
+        p.volume = fill_vol; p.open_price = price; p.sl = sl; p.tp = tp;
         p.time = g_env().server_time; p.magic = m_magic; p.comment = comment;
         g_env().positions.push_back(p);
         MockDeal d;
         d.ticket = m_deal; d.order = t; d.position_id = t; d.symbol = sym;
-        d.entry = DEAL_ENTRY_IN; d.volume = vol; d.price = price;
-        d.commission = -g_env().commission_per_lot * vol * 0.5;
+        d.entry = DEAL_ENTRY_IN; d.volume = fill_vol; d.price = price;
+        d.commission = -g_env().commission_per_lot * fill_vol * 0.5;
         d.magic = m_magic; d.time = p.time;
         g_env().deals[d.ticket] = d;
         if (g_env().calc_pnl) {
@@ -699,6 +725,11 @@ public:
     }
     bool PositionModify(ulong ticket, double sl, double tp) {
         g_env().modify_calls++;
+        uint forced = pop_rc(g_env().modify_retcode_queue, 0);
+        if (forced != 0) {
+            m_ret = forced;
+            return (forced == TRADE_RETCODE_DONE);
+        }
         for (auto& p : g_env().positions) {
             if (p.ticket == ticket) {
                 p.sl = sl; p.tp = tp; m_ret = TRADE_RETCODE_DONE; return true;
@@ -710,8 +741,19 @@ public:
     bool PositionClose(ulong ticket, ulong /*dev*/) {
         g_env().close_calls++;
         g_env().last_close_magic = m_magic;
+        uint forced = pop_rc(g_env().close_retcode_queue, 0);
+        if (forced != 0 && forced != TRADE_RETCODE_DONE) {
+            m_ret = forced;
+            return false;
+        }
         for (auto it = g_env().positions.begin(); it != g_env().positions.end(); ++it) {
             if (it->ticket == ticket) {
+                if (g_env().partial_close_once && it->volume > 0.02) {
+                    g_env().partial_close_once = false;
+                    it->volume = std::round(it->volume * 50.0) / 100.0;
+                    m_ret = TRADE_RETCODE_DONE_PARTIAL;
+                    return true;
+                }
                 double close_px = (it->type == POSITION_TYPE_BUY ? g_env().bid : g_env().ask);
                 double pnl = g_env().calc_pnl ? sim_calc_pnl(*it, close_px) : 0.0;
                 double comm = g_env().calc_pnl ? (-g_env().commission_per_lot * it->volume * 0.5) : 0.0;

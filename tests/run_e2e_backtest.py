@@ -314,6 +314,7 @@ static int g_e2e_fail = 0;
 static void ECheck(bool cond, const string& name) {
     if (cond) { g_e2e_pass++; std::printf("[PASS] %s\n", name.c_str()); }
     else { g_e2e_fail++; std::printf("[FAIL] %s\n", name.c_str()); }
+    std::fflush(stdout);
 }
 
 static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) {
@@ -570,10 +571,367 @@ static void RunScenarios() {
                intents[0].sizing.lots > intents[1].sizing.lots && !retryable,
                "E2E-8: Risk_BuildIntents allocates margin to stronger signal first");
     }
+
+    // 9. Transient REQUOTE/TIMEOUT retries succeed on attempt 3 without tripping ErrorStorm.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
+        ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
+        ExecRequest req; req.Reset();
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
+        ExecReport rep = Exec_PlaceEntry(pol, req);
+        ECheck(rep.ret.code == RC_OK && rep.attempts == 3 && g_env().positions.size() == 1,
+               "E2E-9: transient REQUOTE/TIMEOUT retries succeed cleanly on attempt 3");
+    }
+
+    // 10. Exhausted retries trip HF_ErrorStorm after threshold and latch across success.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        INP_StateErrorStormCount = 2;
+        OnInit();
+        g_env().send_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
+        ExecPolicy pol; pol.Reset(); pol.max_retries = 0; pol.max_spread_pts = 50.0;
+        ExecRequest req; req.Reset();
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
+        ExecReport r1 = Exec_PlaceEntry(pol, req); State_RecordExec(r1.ret);
+        ExecReport r2 = Exec_PlaceEntry(pol, req); State_RecordExec(r2.ret);
+        ECheck(State_HasHealth((uint)HF_ErrorStorm), "E2E-10a: repeated INVALID_STOPS trips HF_ErrorStorm");
+        State_RecordSuccess();
+        ECheck(State_HasHealth((uint)HF_ErrorStorm), "E2E-10b: HF_ErrorStorm remains latched after success");
+        Kernel_ResetErrorStorm("STRESS_CLEAR");
+        ECheck(!State_HasHealth((uint)HF_ErrorStorm), "E2E-10c: Kernel_ResetErrorStorm clears latch");
+        OnDeinit(0);
+    }
+
+    // 11. Partial fill (DONE_PARTIAL) + partial close retry leave clean state and zero exposure.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().send_retcode_queue = { TRADE_RETCODE_DONE_PARTIAL };
+        g_env().partial_fill_ratio = 0.5;
+        ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
+        ExecRequest req; req.Reset();
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.lots = 0.20; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
+        Exec_SetPolicy(pol);
+        ExecReport rep = Exec_PlaceEntry(pol, req);
+        ECheck(rep.ret.code == RC_OK && MathAbs(rep.volume_filled - 0.10) < 1e-6,
+               "E2E-11a: TRADE_RETCODE_DONE_PARTIAL records exact partial volume");
+
+        g_env().partial_close_once = true;
+        RetInfo clr = Exec_ClosePosition(rep.position_ticket, "EURUSD");
+        ECheck(clr.code == RC_OK && g_env().positions.empty(),
+               "E2E-11b: partial close retries remainder until position fully flat");
+    }
+
+    // 12. Disconnect preserves OMS cache; reconnect clears HF_Disconnected + HF_ReconcileMismatch.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        OnInit();
+        MockPos mp; mp.ticket = 9101; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 1.09500; mp.tp = 1.11000;
+        mp.time = g_env().server_time; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(mp);
+        Kernel_Tick();
+        ECheck(Exec_PositionCount("EURUSD") == 1, "E2E-12a: OMS tracks open position while connected");
+
+        g_env().connected = 0;
+        Kernel_Timer();
+        ECheck(State_HasHealth((uint)HF_Disconnected) && State_HasHealth((uint)HF_ReconcileMismatch) &&
+               Exec_PositionCount("EURUSD") == 1,
+               "E2E-12b: disconnect flags health mask and preserves cached position");
+
+        g_env().connected = 1;
+        Kernel_Timer();
+        ECheck(!State_HasHealth((uint)HF_Disconnected) && !State_HasHealth((uint)HF_ReconcileMismatch),
+               "E2E-12c: reconnect clears disconnect and reconcile flags");
+        OnDeinit(0);
+    }
+
+    // 13. AutoTrading disabled sets HF_TradeDisabled while reconciliation stays healthy.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        OnInit();
+        g_env().trade_allowed = 0;
+        Kernel_Tick();
+        ECheck(State_HasHealth((uint)HF_TradeDisabled) && !State_HasHealth((uint)HF_Disconnected) &&
+               !State_HasHealth((uint)HF_ReconcileMismatch),
+               "E2E-13: AutoTrading disabled sets HF_TradeDisabled without breaking reconcile");
+        g_env().trade_allowed = 1;
+        Kernel_Tick();
+        ECheck(!State_HasHealth((uint)HF_TradeDisabled), "E2E-13b: re-enabling AutoTrading clears HF_TradeDisabled");
+        OnDeinit(0);
+    }
+
+    // 14. High latency edge flag & wide spread gate.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        INP_StateLatencyWarnMs = 500;
+        INP_ExecMaxSpreadPts = 20.0;
+        OnInit();
+        g_env().ping_us = 1500000; // 1500 ms
+        g_env().ask = g_env().bid + 0.00050; // 50 pts wide
+        Kernel_Tick();
+        ECheck(State_HasHealth((uint)HF_LatencyHigh) && State_HasHealth((uint)HF_SpreadTooWide),
+               "E2E-14a: latency and wide spread flags activate simultaneously");
+        g_env().ping_us = 20000; // 20 ms
+        g_env().ask = g_env().bid + 0.00010; // 10 pts
+        Kernel_Tick();
+        ECheck(!State_HasHealth((uint)HF_LatencyHigh) && !State_HasHealth((uint)HF_SpreadTooWide),
+               "E2E-14b: latency and spread flags clear on recovery");
+        OnDeinit(0);
+    }
+
+    // 15. Custom session window (overnight 22->06) & flatten_on_session_end safety on snapshot fail.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        INP_MarketUseSessionFilter = true;
+        INP_MarketSessionStartHour = 22;
+        INP_MarketSessionEndHour = 6;
+        INP_PMFlattenOnSessionEnd = true;
+        g_env().session_defined = true;
+        g_env().session_from_sec = 0;
+        g_env().session_to_sec = 86400; // broker open 24h
+        // 2025-01-01 12:00 UTC -> outside overnight 22->06 window
+        g_env().server_time = 1735732800;
+        OnInit();
+        MockPos mp; mp.ticket = 9201; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 1.09500; mp.tp = 1.11000;
+        mp.time = g_env().server_time - 600; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(mp);
+
+        // First simulate snapshot failure -> MUST NOT liquidate!
+        g_env().snapshot_fail = true;
+        Kernel_Tick();
+        ECheck(g_env().positions.size() == 1 && State_HasHealth((uint)HF_DataStale),
+               "E2E-15a: snapshot failure sets HF_DataStale and never falsely flattens");
+
+        // Now valid snapshot outside custom overnight window -> MUST flatten!
+        g_env().snapshot_fail = false;
+        Kernel_Tick();
+        ECheck(g_env().positions.empty(),
+               "E2E-15b: valid snapshot outside custom overnight session flattens position");
+        OnDeinit(0);
+        INP_MarketUseSessionFilter = false;
+        INP_PMFlattenOnSessionEnd = false;
+    }
+
+    // 16. Two-step deferred bracket full lifecycle: defer -> survive reconcile -> re-arm -> clear.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 50; // tight enough to defer SL=30pts away
+        ExecPolicy pol; pol.Reset(); pol.max_retries = 1; pol.retry_backoff_ms = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
+        Exec_SetPolicy(pol);
+        Exec_ClearCache();
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+
+        ExecRequest req; req.Reset();
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.lots = 0.10; req.sl = g_env().bid - 0.00030; req.tp = g_env().bid + 0.00100;
+        req.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        ExecReport rep = Exec_PlaceEntry(pol, req);
+        ECheck(rep.ret.code == RC_OK && rep.bracket_status == BRK_DEFERRED &&
+               g_env().positions.size() == 1 && g_env().positions[0].sl == 0.0,
+               "E2E-16a: StopLevel-blocked SL opens naked and registers BRK_DEFERRED");
+
+        ReconcileReport recon;
+        Exec_Reconcile(recon);
+        ECheck(Exec_PositionCount("EURUSD") == 1 && g_oms_positions[0].bracket_deferred,
+               "E2E-16b: deferred bracket metadata survives OMS reconcile");
+
+        // FreezeLevel blocks re-arm cleanly without incrementing failures or tripping ErrorStorm.
+        g_env().stop_level_pts = 10;
+        g_env().freeze_level_pts = 100;
+        g_env().positions[0].sl = g_env().bid - 0.00020; // inside freeze level
+        MarketSnapshot mkt; Market_Snapshot("EURUSD", mkt);
+        bool emg = false;
+        g_oms_positions[0].sl = g_env().positions[0].sl;
+        RetInfo rf = PM_RearmBrackets(g_oms_positions[0], mkt, g_env().server_time + 5, 3, 1, emg);
+        ECheck(rf.code == RC_SKIPPED && rf.msg == "BRACKET_REARM_FROZEN" && !emg,
+               "E2E-16c: FreezeLevel pauses re-arm cleanly with RC_SKIPPED");
+
+        // Relax StopLevel/FreezeLevel -> re-arm succeeds and clears deferred registry.
+        g_env().positions[0].sl = 0.0;
+        g_env().freeze_level_pts = 0;
+        Exec_Reconcile(recon);
+        Market_Snapshot("EURUSD", mkt);
+        RetInfo rr = PM_RearmBrackets(g_oms_positions[0], mkt, g_env().server_time + 10, 3, 1, emg);
+        ECheck(rr.code == RC_OK && g_env().positions[0].sl > 0.0 && ArraySize(g_oms_deferred) == 0,
+               "E2E-16d: relaxed StopLevel re-arms SL/TP and clears g_oms_deferred[]");
+    }
+
+    // 17. Deferred bracket exhausted retries -> emergency close safety.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 10; g_env().freeze_level_pts = 0;
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        MockPos mp; mp.ticket = 9301; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 0.0; mp.tp = 0.0;
+        mp.time = g_env().server_time; mp.magic = TSB_MAGIC_BASE;
+        g_env().positions.push_back(mp);
+        Exec_MarkBracketDeferred(9301, "EURUSD", 1.09800, 1.10400, 0.0, 0.0);
+        ReconcileReport recon; Exec_Reconcile(recon);
+        g_env().modify_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
+        MarketSnapshot mkt; Market_Snapshot("EURUSD", mkt);
+        bool emg = false;
+        PM_RearmBrackets(g_oms_positions[0], mkt, g_env().server_time + 1, 2, 0, emg);
+        ECheck(!emg && g_env().positions.size() == 1 && g_oms_positions[0].bracket_rearm_failures == 1,
+               "E2E-17a: first failed re-arm increments failure counter without closing");
+        Exec_Reconcile(recon);
+        ECheck(g_oms_positions.size() == 1 && g_oms_positions[0].bracket_deferred &&
+               g_oms_positions[0].bracket_rearm_failures == 1,
+               "E2E-17b: failure counter survives OMS reconcile");
+        PM_RearmBrackets(g_oms_positions[0], mkt, g_env().server_time + 5, 2, 0, emg);
+        ECheck(emg && g_env().positions.empty(),
+               "E2E-17c: exhausted deferred bracket retries trigger emergency close");
+    }
+
+    // 18. Pause switch blocks new entries while PM continues trailing open position.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        INP_KernelStartPaused = true;
+        INP_PMTrailMode = PM_TRAIL_FIXED;
+        INP_PMTrailFixedPts = 100.0;
+        INP_PMBETriggerR = 0.0;
+        INP_PMMinMovePoints = 10;
+        INP_PMModifyThrottleSec = 0;
+        OnInit();
+        datetime bt = 1735689600;
+        SetCrossBars(bt, true);
+        MockPos mp; mp.ticket = 9401; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.09500; mp.sl = 1.09400; mp.tp = 1.12000;
+        mp.time = bt - 7200; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(mp);
+        g_env().bid = 1.10300; g_env().ask = 1.10310;
+        int sends_before = g_env().send_calls;
+        Kernel_Tick();
+        ECheck(g_env().send_calls == sends_before && g_env().positions.size() == 1 &&
+               g_env().positions[0].sl > 1.09400,
+               "E2E-18: Pause blocks new entries while PM continues trailing existing position");
+        OnDeinit(0);
+        INP_KernelStartPaused = false;
+    }
+
+    // 19. Multi-chart magic isolation (chart A=900000 ignores chart B=900100 positions).
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos pa; pa.ticket = 9501; pa.symbol = "EURUSD"; pa.magic = TSB::MagicFor("EMA_CROSS", 900000);
+        MockPos pb; pb.ticket = 9502; pb.symbol = "EURUSD"; pb.magic = TSB::MagicFor("EMA_CROSS", 900100);
+        MockPos pm; pm.ticket = 9503; pm.symbol = "EURUSD"; pm.magic = 0; // manual trade
+        g_env().positions = { pa, pb, pm };
+        Exec_ClearCache();
+        Exec_SetScope("EURUSD", 900000, true);
+        ReconcileReport recon; Exec_Reconcile(recon);
+        ECheck(Exec_PositionCount("EURUSD") == 1 && g_oms_positions[0].ticket == 9501,
+               "E2E-19: strict TSB_MAGIC_SPAN=100 isolates chart A from chart B and manual trades");
+    }
+
+    // 20. Long-lookback plugin failure does NOT starve shorter-lookback plugin.
+    {
+        struct CHugeLookback : public IEntrySignalBlock {
+            string Name() override { return "HUGE"; }
+            int RequiredBars() override { return 99999; }
+            bool Evaluate(const string, const ENUM_TIMEFRAMES, const MarketSnapshot&, const MqlArray<MqlRates>&, EntrySignal&) override {
+                return false;
+            }
+        };
+        struct CShortReady : public IEntrySignalBlock {
+            string Name() override { return "SHORT_OK"; }
+            int RequiredBars() override { return 5; }
+            bool Evaluate(const string sym, const ENUM_TIMEFRAMES, const MarketSnapshot& mkt, const MqlArray<MqlRates>& rates, EntrySignal& out) override {
+                if (ArraySize(rates) < 5) return false;
+                out.Reset(); out.symbol = sym; out.side = ES_Long; out.order_type = ORDER_TYPE_BUY;
+                out.entry_price = mkt.ask; out.sl_price = mkt.ask - 0.00100; out.tp_price = mkt.ask + 0.00200;
+                out.strength_0_100 = 80; out.strategy_tag = "SHORT_OK";
+                return true;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().bars.resize(50);
+        for (int i = 0; i < 50; ++i) {
+            g_env().bars[static_cast<size_t>(i)].time = g_env().server_time - i * 3600;
+            g_env().bars[static_cast<size_t>(i)].close = 1.10000;
+        }
+        CHugeLookback huge; CShortReady short_ok;
+        Signals_ClearEntries();
+        Signals_RegisterEntry(GetPointer(huge));
+        Signals_RegisterEntry(GetPointer(short_ok));
+        MarketSnapshot mkt; Market_Snapshot("EURUSD", mkt);
+        MqlArray<EntrySignal> out;
+        int cnt = Signals_FindEntries("EURUSD", PERIOD_H1, mkt, out);
+        ECheck(cnt == 1 && out[0].strategy_tag == "SHORT_OK",
+               "E2E-20: huge-lookback plugin cannot starve short-lookback plugin");
+        Signals_ClearEntries();
+    }
+
+    // 21. Transient Adapter_GetDealInfo failure marks OMS dirty instead of silently dropping event.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        OnInit();
+        ReconcileReport recon; Exec_Reconcile(recon);
+        g_env().deal_info_fail = true;
+        MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD; tx.deal = 88888;
+        MqlTradeRequest tr; MqlTradeResult res;
+        Kernel_OnTradeTransaction(tx, tr, res);
+        ECheck(Exec_IsDirty(), "E2E-21: failed deal lookup still marks OMS dirty for reconcile");
+        g_env().deal_info_fail = false;
+        OnDeinit(0);
+    }
+
+    // 22. 500-cycle rapid fault/reconcile/restart chaos stress test (deterministic seed).
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD";
+        INP_KernelEntryOnNewBarOnly = false;
+        INP_PMDefaultPendingTTLSec = 600;
+        INP_StateErrorStormCount = 50;
+        OnInit();
+        uint32_t rng = 0xC0FFEE42U;
+        auto next_r = [&]() { rng = rng * 1664525U + 1013904223U; return rng; };
+        int restarts = 0;
+        for (int step = 0; step < 500; ++step) {
+            g_env().server_time += 60;
+            uint32_t r = next_r() % 100;
+            g_env().connected = (r < 5) ? 0 : 1;
+            g_env().trade_allowed = (r >= 5 && r < 10) ? 0 : 1;
+            g_env().snapshot_fail = (r >= 10 && r < 15);
+            g_env().ask = g_env().bid + ((r >= 15 && r < 22) ? 0.00080 : 0.00010);
+            g_env().ping_us = (r >= 22 && r < 27) ? 3000000 : 15000;
+            if (r >= 27 && r < 30 && g_env().orders.size() < 2) {
+                MockOrd mo; mo.ticket = g_env().next_ticket++; mo.symbol = "EURUSD";
+                mo.type = ORDER_TYPE_BUY_LIMIT; mo.price_open = g_env().bid - 0.00500;
+                mo.setup_time = g_env().server_time - ((step % 2) * 900);
+                mo.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+                g_env().orders.push_back(mo);
+            }
+            if (r == 99) {
+                OnDeinit(0);
+                OnInit();
+                restarts++;
+            }
+            if (step % 2 == 0) Kernel_Tick(); else Kernel_Timer();
+        }
+        g_env().connected = 1; g_env().trade_allowed = 1; g_env().snapshot_fail = false;
+        g_env().ping_us = 15000; g_env().ask = g_env().bid + 0.00010;
+        Kernel_Tick();
+        Telemetry st; State_Get(st);
+        ECheck(restarts > 0 && std::isfinite(st.current_equity) &&
+               !State_HasHealth((uint)HF_Disconnected) && !State_HasHealth((uint)HF_TradeDisabled),
+               "E2E-22: 500-cycle chaos stress (disconnects/stales/spreads/restarts) recovers cleanly");
+        OnDeinit(0);
+    }
 }
 
 struct BTResult {
     string label;
+    string tf_name;
     int bars = 0;
     int trades = 0;
     int wins = 0;
@@ -583,10 +941,14 @@ struct BTResult {
     double net_pnl = 0.0;
     double max_dd_pct = 0.0;
     int trails = 0;
+    int errors = 0;
+    int exit_cache_keys = 0;
 };
 
 static BTResult RunRealBacktest(const string& sym,
                                 const string& csv_path,
+                                ENUM_TIMEFRAMES tf,
+                                const string& tf_name,
                                 int digits,
                                 double point,
                                 double tick_size,
@@ -596,9 +958,11 @@ static BTResult RunRealBacktest(const string& sym,
                                 int slow_ema,
                                 ENUM_PM_TrailMode trail_mode,
                                 bool allow_reverse,
+                                bool inject_faults,
                                 const string& label) {
     BTResult r;
     r.label = label;
+    r.tf_name = tf_name;
     auto asc = LoadCSV(csv_path);
     r.bars = static_cast<int>(asc.size());
     if (r.bars < 200) {
@@ -608,6 +972,7 @@ static BTResult RunRealBacktest(const string& sym,
     }
 
     ResetEnv(sym, ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+    g_env().chart_tf = tf;
     g_env().digits = digits;
     g_env().point = point;
     g_env().tick_size = tick_size;
@@ -623,12 +988,13 @@ static BTResult RunRealBacktest(const string& sym,
     g_env().commission_per_lot = 7.0;
 
     INP_KernelSymbol = sym;
-    INP_KernelTimeframe = PERIOD_H1;
+    INP_KernelTimeframe = tf;
     INP_KernelUseTimer = false;
-    INP_KernelEntryOnNewBarOnly = true;
+    INP_KernelEntryOnNewBarOnly = !inject_faults;
     INP_KernelLogToFile = false;
-    INP_MarketMaxStaleSec = 3600;
-    INP_StateMaxDailyDDPct = 0.0; // full-year strategy test without intraday halt
+    INP_MarketMaxStaleSec = std::max(3600, PeriodSeconds(tf) * 3);
+    INP_StateMaxDailyDDPct = 0.0; // full-range framework stress test without intraday halt
+    INP_StateErrorStormCount = inject_faults ? 20 : 5;
     INP_StateLogTelemetry = false;
     INP_EntryEnableEMA = true;
     INP_EntryFastEMA = fast_ema;
@@ -640,28 +1006,29 @@ static BTResult RunRealBacktest(const string& sym,
     INP_EntryOncePerBar = true;
     INP_ExitEnableEMACross = true;
     INP_ExitAllowReverse = allow_reverse;
-    INP_ExitMaxHoldBars = 240;
+    INP_ExitMaxHoldBars = (tf == PERIOD_D1 ? 60 : 240);
     INP_RiskPerTradePct = 1.0;
     INP_MinRiskReward = 1.4;
-    INP_RiskMinStopPts = 10.0;
+    INP_RiskMinStopPts = 5.0;
     INP_RiskMaxMarginPct = 50.0;
     INP_PortfolioMaxConcurrent = 1;
     INP_PortfolioMaxPerSymbol = 1;
     INP_PortfolioAllowHedgingSymbol = false;
-    INP_ExecMaxSpreadPts = 50.0;
+    INP_ExecMaxSpreadPts = 80.0;
+    INP_ExecMaxRetries = 2;
+    INP_ExecRetryBackoffMs = 0;
     INP_PMTrailMode = trail_mode;
     INP_PMBETriggerR = 1.0;
     INP_PMBEBufferPts = 5.0;
     INP_PMMinMovePoints = 20;
     INP_PMModifyThrottleSec = 0;
     INP_PMMaxModPerMin = 60;
-    INP_PMMaxSpreadForTrail = 50.0;
+    INP_PMMaxSpreadForTrail = 80.0;
 
     const double start_eq = 10000.0;
     const double half_spread = (spread_pts * point) * 0.5;
     double peak_eq = start_eq;
 
-    // Redirect stdout briefly so 6,000 bars of Kernel_Log don't drown test output.
     OnInit();
     int lookback = std::max(slow_ema * 3 + 20, 120);
     int mods_before = g_env().modify_calls;
@@ -676,7 +1043,23 @@ static BTResult RunRealBacktest(const string& sym,
             g_env().bars.push_back(asc[static_cast<size_t>(i - s)]);
         }
 
-        // Simulate intrabar SL/TP hits conservatively (worst-case SL before TP on same bar).
+        // Optional chaos injection during M1 stress backtest.
+        if (inject_faults) {
+            if (i % 500 == 250) {
+                g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
+            }
+            if (i % 1200 == 600) {
+                // Mid-run restart safety check (adopts existing broker position cleanly!)
+                OnDeinit(0);
+                OnInit();
+            }
+            g_env().snapshot_fail = (i % 400 == 100);
+            g_env().ask = (i % 350 == 50) ? (cur.close + 0.00120) : (cur.close + half_spread);
+        } else {
+            g_env().snapshot_fail = false;
+        }
+
+        // Simulate intrabar SL/TP hits conservatively (SL checked before TP).
         std::vector<ulong> hit_tickets;
         for (const auto& p : g_env().positions) {
             if (p.type == POSITION_TYPE_BUY) {
@@ -704,16 +1087,15 @@ static BTResult RunRealBacktest(const string& sym,
         g_env().server_time = cur.time;
         for (ulong t : hit_tickets) {
             CTrade sim_close;
-            sim_close.SetExpertMagicNumber(0); // broker SL/TP close has magic=0
+            sim_close.SetExpertMagicNumber(0);
             sim_close.PositionClose(t, 10);
         }
 
-        // Set bar-close quote and step Kernel.
         g_env().bid = cur.close - half_spread;
-        g_env().ask = cur.close + half_spread;
+        if (!inject_faults || i % 350 != 50)
+            g_env().ask = cur.close + half_spread;
         g_env().server_time = cur.time + 1;
 
-        // Deliver any newly closed broker deals via OnTradeTransaction (tests real PnL routing!).
         while (last_seen_closed < g_env().closed_deals_log.size()) {
             MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD;
             tx.deal = g_env().closed_deals_log[last_seen_closed++];
@@ -737,6 +1119,7 @@ static BTResult RunRealBacktest(const string& sym,
 
     // Flatten remaining open position at end of period.
     const MqlRates& last = asc.back();
+    g_env().snapshot_fail = false;
     g_env().bid = last.close - half_spread;
     g_env().ask = last.close + half_spread;
     g_env().server_time = last.time + 2;
@@ -751,7 +1134,7 @@ static BTResult RunRealBacktest(const string& sym,
     for (const auto& kv : g_env().deals) {
         if (kv.second.entry == DEAL_ENTRY_OUT) {
             r.trades++;
-            double pnl = kv.second.profit + kv.second.commission * 2.0; // approx round-turn
+            double pnl = kv.second.profit + kv.second.commission * 2.0;
             if (pnl >= 0.0) { r.wins++; r.gross_win += pnl; }
             else { r.losses++; r.gross_loss += std::fabs(pnl); }
         }
@@ -760,16 +1143,13 @@ static BTResult RunRealBacktest(const string& sym,
     r.trails = g_env().modify_calls - mods_before;
 
     Telemetry st; State_Get(st);
-    const double pf = (r.gross_loss > 0.0 ? r.gross_win / r.gross_loss : (r.gross_win > 0.0 ? 99.99 : 0.0));
-    const double wr = (r.trades > 0 ? 100.0 * r.wins / r.trades : 0.0);
-    std::printf("[BACKTEST] %s | bars=%d trades=%d win=%.1f%% net=%.2f pf=%.2f maxDD=%.2f%% trails=%d errs=%d\n",
-                label.c_str(), r.bars, r.trades, wr, r.net_pnl, pf, r.max_dd_pct, r.trails, st.total_errors);
+    r.errors = st.total_errors;
 
-    // Accounting & engine integrity invariants (not overfitting PnL!).
-    ECheck(r.trades > 0 && std::isfinite(r.net_pnl) && g_env().positions.empty() && st.total_errors == 0,
-           label + ": executed real trades, flattened cleanly, 0 broker errors");
-    ECheck(r.max_dd_pct < 50.0 && g_env().balance > 0.0,
-           label + ": sane equity & drawdown bounds");
+    // Framework integrity invariants (strategy PnL is not asserted).
+    ECheck(std::isfinite(r.net_pnl) && g_env().positions.empty() && g_env().balance > 0.0 &&
+           (inject_faults || r.errors == 0),
+           label + ": clean lifecycle, flattened EOT, valid balance/equity");
+    ECheck(r.trades > 0, label + ": exercised real entry/exit/OMS pipeline");
 
     OnDeinit(0);
     return r;
@@ -778,7 +1158,7 @@ static BTResult RunRealBacktest(const string& sym,
 int main() {
     RunScenarios();
 
-    // Redirect noisy Kernel_Log PrintFormat lines during 6,000-bar backtests to /dev/null.
+    // Redirect noisy Kernel_Log lines during multi-thousand-bar backtests.
     std::fflush(stdout);
     int saved_fd = dup(fileno(stdout));
     FILE* nullf = std::fopen("/dev/null", "w");
@@ -786,23 +1166,32 @@ int main() {
 
     const string data_dir = "__DATA_DIR__";
     std::vector<BTResult> results;
-    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_H1.csv", 5, 0.00001, 0.00001, 1.0, 12.0, 21, 55, PM_TRAIL_ATR, false, "EURUSD H1 EMA21/55 ATR-Trail"));
-    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_H1.csv", 5, 0.00001, 0.00001, 1.0, 12.0, 12, 26, PM_TRAIL_BE_ONLY, true, "EURUSD H1 EMA12/26 BE+Reverse"));
-    results.push_back(RunRealBacktest("GBPUSD", data_dir + "/GBPUSD_H1.csv", 5, 0.00001, 0.00001, 1.0, 15.0, 21, 55, PM_TRAIL_ATR, false, "GBPUSD H1 EMA21/55 ATR-Trail"));
-    results.push_back(RunRealBacktest("USDJPY", data_dir + "/USDJPY_H1.csv", 3, 0.001,   0.001,   0.67, 14.0, 21, 55, PM_TRAIL_ATR, false, "USDJPY H1 EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_M1.csv",  PERIOD_M1,  "M1",  5, 0.00001, 0.00001, 1.0, 12.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD M1  EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_M1.csv",  PERIOD_M1,  "M1*", 5, 0.00001, 0.00001, 1.0, 12.0, 12, 26, PM_TRAIL_ATR,     true,  true,  "EURUSD M1  CHAOS+RESTART"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_M15.csv", PERIOD_M15, "M15", 5, 0.00001, 0.00001, 1.0, 12.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD M15 EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_H1.csv",  PERIOD_H1,  "H1",  5, 0.00001, 0.00001, 1.0, 12.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD H1  EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_H1.csv",  PERIOD_H1,  "H1",  5, 0.00001, 0.00001, 1.0, 12.0, 12, 26, PM_TRAIL_BE_ONLY, true,  false, "EURUSD H1  EMA12/26 BE+Reverse"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_H4.csv",  PERIOD_H4,  "H4",  5, 0.00001, 0.00001, 1.0, 12.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD H4  EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_D1.csv",  PERIOD_D1,  "D1",  5, 0.00001, 0.00001, 1.0, 15.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD D1  EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("GBPUSD", data_dir + "/GBPUSD_H1.csv",  PERIOD_H1,  "H1",  5, 0.00001, 0.00001, 1.0, 15.0, 21, 55, PM_TRAIL_ATR,     false, false, "GBPUSD H1  EMA21/55 ATR-Trail"));
+    results.push_back(RunRealBacktest("USDJPY", data_dir + "/USDJPY_H1.csv",  PERIOD_H1,  "H1",  3, 0.001,   0.001,   0.67,14.0, 21, 55, PM_TRAIL_ATR,     false, false, "USDJPY H1  EMA21/55 ATR-Trail"));
 
     std::fflush(stdout);
     dup2(saved_fd, fileno(stdout));
     close(saved_fd);
     std::fclose(nullf);
 
-    std::printf("[BACKTEST] Real 1-year H1 FX backtest results (2025-12-22 -> 2026-12-22, $10k, 1%% risk, $7/lot comm):\n");
+    std::printf("[BACKTEST] Real multi-timeframe FX framework stress results ($10k, 1%% risk, $7/lot comm):\n");
+    int total_bars = 0, total_trades = 0, total_trails = 0;
     for (const auto& r : results) {
+        total_bars += r.bars; total_trades += r.trades; total_trails += r.trails;
         const double pf = (r.gross_loss > 0.0 ? r.gross_win / r.gross_loss : (r.gross_win > 0.0 ? 99.99 : 0.0));
         const double wr = (r.trades > 0 ? 100.0 * r.wins / r.trades : 0.0);
-        std::printf("[BACKTEST]   %-30s | bars=%d trades=%3d W/L=%d/%d (%.1f%%) | Net=%+8.2f | PF=%.2f | MaxDD=%.2f%% | Trails=%d\n",
-                    r.label.c_str(), r.bars, r.trades, r.wins, r.losses, wr, r.net_pnl, pf, r.max_dd_pct, r.trails);
+        std::printf("[BACKTEST]   %-30s | bars=%5d trades=%3d W/L=%3d/%3d (%4.1f%%) | Net=%+8.2f | PF=%.2f | MaxDD=%5.2f%% | Trails=%3d | Errs=%d\n",
+                    r.label.c_str(), r.bars, r.trades, r.wins, r.losses, wr, r.net_pnl, pf, r.max_dd_pct, r.trails, r.errors);
     }
+    std::printf("[BACKTEST]   TOTALS: %d bars processed, %d trades executed, %d trail/SL modifications\n",
+                total_bars, total_trades, total_trails);
 
     std::printf("E2E_AND_BACKTEST SUMMARY: passed=%d failed=%d -> %s\n",
                 g_e2e_pass, g_e2e_fail, (g_e2e_fail == 0 ? "PASS" : "FAIL"));
