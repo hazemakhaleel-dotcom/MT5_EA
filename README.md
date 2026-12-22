@@ -4,28 +4,40 @@ A modular, plug-and-play MetaTrader 5 Expert Advisor framework organized as a st
 
 ## Architecture Overview
 
-```text
-Layer 6  Main             Main.mq5 / Main.mqh (MT5 hooks & block wiring)
-            |
-Layer 5  Kernel           RuntimeKernel (loop, dual gates, OnTradeTransaction)
-                          Logger (terminal + optional CSV breadcrumbs)
-            |
-Layer 4  Portfolio        Exposure caps & confidence tie-breaking
-         PositionManager  Exit-first waterfall (Forced -> TTL -> Rearm -> Exit/Reverse -> BE/Trail)
-            |
-Layer 3  Signals          IEntrySignalBlock / IExitSignalBlock plug-in registries
-         Risk             Directional SL/TP check, floor-to-step sizing, margin check
-         Execution (OMS)  Single source of truth, retries, two-step brackets, reconcile
-            |
-Layer 2  State            Bitmask HealthFlag, daily DD%, error-storm, pause/kill
-         MarketPlatform   Cached SymbolMeta, atomic TickInfo, session view
-            |
-Layer 1  Adapter          Sole <Trade/Trade.mqh> & MQL5 broker/account/symbol boundary
-            |
-Layer 0  Shared           Pure math (Floor/Round/EMA/ATR), IDs, enums, magic hashes
+```mermaid
+flowchart TD
+    L6["Layer 6: Main (Main.mq5 / Main.mqh)"]
+    L5["Layer 5: Kernel (RuntimeKernel & Logger)"]
+    L4P["Layer 4: Portfolio (Caps, Hedge, Tie-Break)"]
+    L4PM["Layer 4: PositionManager (Exit-First Waterfall)"]
+    L3S["Layer 3: Signals (IEntrySignalBlock / IExitSignalBlock)"]
+    L3R["Layer 3: Risk (Directional SL/TP, Floor Sizing)"]
+    L3E["Layer 3: Execution / OMS (Retry, Brackets, Reconcile)"]
+    L2ST["Layer 2: State (Bitmask Health, DD%, Pause/Kill)"]
+    L2M["Layer 2: MarketPlatform (Cached Meta, Atomic Tick)"]
+    L1["Layer 1: Adapter (Sole CTrade & MQL5 API Boundary)"]
+    L0["Layer 0: Shared (Pure Math, IDs, Enums, Magic Hash)"]
+
+    L6 --> L5
+    L5 --> L4P
+    L5 --> L4PM
+    L5 --> L3S
+    L5 --> L3R
+    L5 --> L3E
+    L4P --> L3E
+    L4PM --> L3E
+    L4PM --> L3S
+    L3S --> L2M
+    L3R --> L1
+    L3E --> L2M
+    L3E --> L2ST
+    L3E --> L1
+    L2M --> L1
+    L1 --> L0
+    L2ST --> L0
 ```
 
-See [SHATrade_Architecture.txt](SHATrade_Architecture.txt) and [SHATrade_Interfaces.txt](SHATrade_Interfaces.txt) for full design invariants and API contracts.
+See [SHATrade_Architecture.md](SHATrade_Architecture.md), [SHATrade_Interfaces.md](SHATrade_Interfaces.md), [SHATrade_FolderStructure.md](SHATrade_FolderStructure.md), and [SHATrade/Main/README.md](SHATrade/Main/README.md) for full design invariants, diagrams, and API contracts.
 
 ### Key Safety Invariants
 - **Exit before Entry** on every runtime cycle.

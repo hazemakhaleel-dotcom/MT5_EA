@@ -1,10 +1,13 @@
+# SHATrade — Folder Structure
+
+```text
 SHATrade/
 ├─ Main/
 │  ├─ Main.mq5                        # Thin MT5 entrypoint & block registration
 │  ├─ Main.mqh                        # Ordered layer-by-layer header aggregator
-│  ├─ Profiles/                       # Optional .set presets
+│  ├─ Profiles/                       # Optional .set presets (created when used)
 │  │  └─ *.set
-│  └─ README.txt
+│  └─ README.md                       # Entrypoint overview & lifecycle routing
 │
 ├─ Include/
 │  └─ TradingBlocks/
@@ -65,7 +68,7 @@ SHATrade/
 │        ├─ Kernel.inputs.mqh         # Symbol, TF, timer cadence, logging, initial pause/kill
 │        └─ RuntimeKernel.mqh         # Reconcile -> Gates -> PM -> Entry -> Record loop
 │
-├─ Files/
+├─ Files/                             # Optional runtime folders (created when used)
 │  ├─ logs/                           # Runtime CSV logs (gitignored)
 │  ├─ config/                         # Optional external configs
 │  └─ exports/                        # Optional tester exports
@@ -75,3 +78,30 @@ SHATrade/
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
    └─ Test_Reconcile.mq5
+```
+
+## Workspace & Include Graph
+
+```mermaid
+flowchart LR
+    MAIN["Main/Main.mq5"] --> MAINH["Main/Main.mqh"]
+    MAINH --> K["Kernel (Layer 5)"]
+    MAINH --> L4["Portfolio & PositionManager (Layer 4)"]
+    MAINH --> L3["Signals, Risk & Execution (Layer 3)"]
+    MAINH --> L2["State & MarketPlatform (Layer 2)"]
+    MAINH --> L1["Adapter (Layer 1)"]
+    MAINH --> L0["Shared (Layer 0)"]
+
+    T1["Scripts/Test_Adapter_SymbolInfo.mq5"] --> L1
+    T1 --> L0
+    T2["Scripts/Test_Portfolio_TieBreak.mq5"] --> L3
+    T2 --> L4
+    T3["Scripts/Test_PM_Trailing.mq5"] --> L4
+    T4["Scripts/Test_Reconcile.mq5"] --> L3
+    T4 --> L2
+```
+
+## Optional Folders
+
+- `Main/Profiles/`, `Files/logs/`, `Files/config/`, and `Files/exports/` are optional runtime directories and are not pre-created in Git.
+- See [SHATrade_Architecture.md](SHATrade_Architecture.md), [SHATrade_Interfaces.md](SHATrade_Interfaces.md), and [SHATrade/Main/README.md](SHATrade/Main/README.md) for full details.
