@@ -6,12 +6,12 @@
 #define PORTFOLIO_MQH
 
 #include "Portfolio.types.mqh"
-#include "Portfolio.inputs.mqh"
-#include "../Execution/Execution.types.mqh"
-#include "../Kernel/Logger.mqh"
+#include "../Risk/Risk.types.mqh"
+#include "../Shared/TSB.types.mqh"
+#include "../Shared/TSB.logger.mqh"
 
 inline PortfolioDecision Portfolio_Evaluate(const string symbol,
-                                            const OrderCandidate &c,
+                                            const EntrySignal &sig,
                                             const SizingDecision &sz,
                                             const PortfolioState &ps)
   {
@@ -29,26 +29,29 @@ inline PortfolioDecision Portfolio_Evaluate(const string symbol,
       return(decision);
      }
 
-   if(c.side != ES_Long && c.side != ES_Short)
+   if(sig.side != ES_Long && sig.side != ES_Short)
      {
       decision.reason = "INVALID_SIDE";
       return(decision);
      }
 
    decision.verdict  = PV_Accept;
-   decision.priority = c.strength_0_100;
+   decision.priority = sig.strength_0_100;
    decision.reason   = StringFormat("ACCEPT %s", symbol);
    return(decision);
   }
 
 inline bool Portfolio_IsPendingLong(const ENUM_ORDER_TYPE type)
   {
-   return(type == ORDER_TYPE_BUY || type == ORDER_TYPE_BUY_LIMIT || type == ORDER_TYPE_BUY_STOP);
+   return(type == ORDER_TYPE_BUY ||
+          type == ORDER_TYPE_BUY_LIMIT ||
+          type == ORDER_TYPE_BUY_STOP ||
+          type == ORDER_TYPE_BUY_STOP_LIMIT);
   }
 
 inline int Portfolio_CountSymbolExposure(const string symbol,
-                                         const PositionSnapshot &existing[],
-                                         const OrderSnapshot &pending[],
+                                         const PositionInfo &existing[],
+                                         const OrderInfo &pending[],
                                          const OrderIntent &approved[],
                                          const int approved_count)
   {
@@ -67,7 +70,7 @@ inline int Portfolio_CountSymbolExposure(const string symbol,
      }
    for(int i = 0; i < approved_count; ++i)
      {
-      if(approved[i].cand.symbol == symbol)
+      if(approved[i].sig.symbol == symbol)
          count++;
      }
    return(count);
@@ -75,8 +78,8 @@ inline int Portfolio_CountSymbolExposure(const string symbol,
 
 inline bool Portfolio_HasOppositeExposure(const string symbol,
                                           const EntrySide side,
-                                          const PositionSnapshot &existing[],
-                                          const OrderSnapshot &pending[],
+                                          const PositionInfo &existing[],
+                                          const OrderInfo &pending[],
                                           const OrderIntent &approved[],
                                           const int approved_count)
   {
@@ -95,17 +98,17 @@ inline bool Portfolio_HasOppositeExposure(const string symbol,
      }
    for(int i = 0; i < approved_count; ++i)
      {
-      if(approved[i].cand.symbol == symbol && approved[i].cand.side != side)
+      if(approved[i].sig.symbol == symbol && approved[i].sig.side != side)
          return(true);
      }
    return(false);
   }
 
-// Ranks valid intents by strength (desc), then risk_r (desc), enforcing caps and hedging policy.
+// Ranks valid intents by strength (desc), then rr (desc), enforcing caps and hedging policy.
 inline int Portfolio_SelectIntents(const OrderIntent &intents[],
                                    const PortfolioState &ps,
-                                   const PositionSnapshot &existing[],
-                                   const OrderSnapshot &pending[],
+                                   const PositionInfo &existing[],
+                                   const OrderInfo &pending[],
                                    OrderIntent &approved[])
   {
    ArrayResize(approved, 0);
@@ -124,16 +127,16 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
       int best = i;
       for(int j = i + 1; j < n; ++j)
         {
-         const OrderIntent a = intents[order[j]];
-         const OrderIntent b = intents[order[best]];
+         OrderIntent a = intents[order[j]];
+         OrderIntent b = intents[order[best]];
          bool better = false;
-         if(a.cand.strength_0_100 > b.cand.strength_0_100)
+         if(a.sig.strength_0_100 > b.sig.strength_0_100)
             better = true;
-         else if(a.cand.strength_0_100 == b.cand.strength_0_100 &&
-                 a.sizing.risk_r > b.sizing.risk_r + 1e-12)
+         else if(a.sig.strength_0_100 == b.sig.strength_0_100 &&
+                 a.sizing.rr > b.sizing.rr + 1e-12)
             better = true;
-         else if(a.cand.strength_0_100 == b.cand.strength_0_100 &&
-                 MathAbs(a.sizing.risk_r - b.sizing.risk_r) <= 1e-12 &&
+         else if(a.sig.strength_0_100 == b.sig.strength_0_100 &&
+                 MathAbs(a.sizing.rr - b.sizing.rr) <= 1e-12 &&
                  order[j] < order[best])
             better = true;
 
@@ -155,14 +158,14 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
    for(int k = 0; k < n; ++k)
      {
-      const OrderIntent cand_intent = intents[order[k]];
+      OrderIntent cand_intent = intents[order[k]];
       PortfolioState live_ps = ps;
       live_ps.open_positions = base_open + approved_count;
 
-      const PortfolioDecision eval = Portfolio_Evaluate(cand_intent.cand.symbol,
-                                                        cand_intent.cand,
-                                                        cand_intent.sizing,
-                                                        live_ps);
+      PortfolioDecision eval = Portfolio_Evaluate(cand_intent.sig.symbol,
+                                                  cand_intent.sig,
+                                                  cand_intent.sizing,
+                                                  live_ps);
       if(eval.verdict != PV_Accept)
         {
          pruned_count++;
@@ -170,8 +173,8 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
         }
 
       if(!ps.allow_hedging_symbol &&
-         Portfolio_HasOppositeExposure(cand_intent.cand.symbol,
-                                       cand_intent.cand.side,
+         Portfolio_HasOppositeExposure(cand_intent.sig.symbol,
+                                       cand_intent.sig.side,
                                        existing,
                                        pending,
                                        approved,
@@ -183,7 +186,7 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
       if(ps.max_per_symbol > 0)
         {
-         const int sym_open = Portfolio_CountSymbolExposure(cand_intent.cand.symbol,
+         const int sym_open = Portfolio_CountSymbolExposure(cand_intent.sig.symbol,
                                                             existing,
                                                             pending,
                                                             approved,
@@ -203,16 +206,6 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
    Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=%d pruned=%d",
               n, approved_count, pruned_count));
    return(approved_count);
-  }
-
-// 4-argument overload (ignores pending orders).
-inline int Portfolio_SelectIntents(const OrderIntent &intents[],
-                                   const PortfolioState &ps,
-                                   const PositionSnapshot &existing[],
-                                   OrderIntent &approved[])
-  {
-   OrderSnapshot no_pending[];
-   return(Portfolio_SelectIntents(intents, ps, existing, no_pending, approved));
   }
 
 #endif // PORTFOLIO_MQH

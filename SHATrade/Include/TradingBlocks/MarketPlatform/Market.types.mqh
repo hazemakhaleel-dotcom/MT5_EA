@@ -1,37 +1,34 @@
 //+------------------------------------------------------------------+
 //| Market.types.mqh                                                 |
-//| Normalized read-only market snapshot DTO                         |
+//| MarketPlatform configuration DTO (MarketSnapshot is in TSB.types)|
 //+------------------------------------------------------------------+
 #ifndef MARKET_TYPES_MQH
 #define MARKET_TYPES_MQH
 
-#include "../Adapter/Adapter.types.mqh"
+#include "../Shared/TSB.types.mqh"
 
-struct MarketSnapshot
+struct MarketConfig
   {
-   string            symbol;
-   datetime          time;
-   double            bid;
-   double            ask;
-   double            spread_pts;
-   bool              session_open;
-   bool              data_valid;
-   ulong             latency_ms;
-   AccountMarginMode account_mode;
-   SymbolMeta        meta;
+   int  default_bars;
+   int  meta_cache_sec;
+   bool use_session_filter;
+   int  session_start_hour;
+   int  session_end_hour;
+   int  max_stale_sec;
 
-   MarketSnapshot()
-     : symbol(""),
-       time(0),
-       bid(0.0),
-       ask(0.0),
-       spread_pts(0.0),
-       session_open(false),
-       data_valid(false),
-       latency_ms(0),
-       account_mode(AM_Netting),
-       meta()
+   MarketConfig()
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      default_bars       = 500;
+      meta_cache_sec     = 60;
+      use_session_filter = false;
+      session_start_hour = 0;
+      session_end_hour   = 24;
+      max_stale_sec      = 120;
      }
   };
 

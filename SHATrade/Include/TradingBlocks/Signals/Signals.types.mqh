@@ -1,120 +1,61 @@
 //+------------------------------------------------------------------+
 //| Signals.types.mqh                                                |
-//| Signal DTOs and plug-and-play entry/exit block interfaces        |
+//| Plug-and-play entry/exit block interfaces and built-in configs   |
 //+------------------------------------------------------------------+
 #ifndef SIGNALS_TYPES_MQH
 #define SIGNALS_TYPES_MQH
 
-#include "../MarketPlatform/Market.types.mqh"
+#include "../Shared/TSB.types.mqh"
 
-enum EntrySide
+struct EMACrossConfig
   {
-   ES_None  = 0,
-   ES_Long  = 1,
-   ES_Short = 2
-  };
+   bool   enable_entry;
+   int    fast_ema;
+   int    slow_ema;
+   int    atr_period;
+   double stop_atr_mult;
+   double take_atr_mult;
+   int    min_strength;
+   bool   once_per_bar;
+   bool   enable_exit;
+   bool   allow_reverse;
+   ulong  owned_magic;
 
-enum ExitReason
-  {
-   XR_None             = 0,
-   XR_Stop             = 1,
-   XR_TakeProfit       = 2,
-   XR_Trailing         = 3,
-   XR_Time             = 4,
-   XR_Reverse          = 5,
-   XR_Manual           = 6,
-   XR_Kill             = 7,
-   XR_DailyDD          = 8,
-   XR_ErrorStorm       = 9,
-   XR_SessionEnd       = 10,
-   XR_BracketEmergency = 11
-  };
-
-struct EntrySignal
-  {
-   string          symbol;
-   EntrySide       side;
-   ENUM_ORDER_TYPE order_type;
-   double          entry_price_hint;
-   double          sl_price_hint;
-   double          tp_price_hint;
-   int             strength_0_100;
-   int             ttl_sec;
-   string          strategy_tag;
-
-   EntrySignal()
+   EMACrossConfig()
      {
       Reset();
      }
 
    void Reset()
      {
-      symbol           = "";
-      side             = ES_None;
-      order_type       = ORDER_TYPE_BUY;
-      entry_price_hint = 0.0;
-      sl_price_hint    = 0.0;
-      tp_price_hint    = 0.0;
-      strength_0_100   = 0;
-      ttl_sec          = 0;
-      strategy_tag     = "";
+      enable_entry  = true;
+      fast_ema      = 21;
+      slow_ema      = 55;
+      atr_period    = 14;
+      stop_atr_mult = 2.0;
+      take_atr_mult = 3.0;
+      min_strength  = 60;
+      once_per_bar  = true;
+      enable_exit   = true;
+      allow_reverse = false;
+      owned_magic   = 0;
      }
   };
 
-struct ExitAdvice
+struct MaxHoldConfig
   {
-   bool       exit_now;
-   ExitReason reason;
-   double     new_sl;
-   double     new_tp;
-   EntrySide  reverse_side;
-   double     reverse_sl_hint;
-   double     reverse_tp_hint;
-   int        reverse_strength;
-   string     strategy_tag;
+   int   max_hold_bars;
+   ulong owned_magic;
 
-   ExitAdvice()
+   MaxHoldConfig()
      {
       Reset();
      }
 
    void Reset()
      {
-      exit_now         = false;
-      reason           = XR_None;
-      new_sl           = 0.0;
-      new_tp           = 0.0;
-      reverse_side     = ES_None;
-      reverse_sl_hint  = 0.0;
-      reverse_tp_hint  = 0.0;
-      reverse_strength = 0;
-      strategy_tag     = "";
-     }
-  };
-
-struct PositionContext
-  {
-   ulong    ticket;
-   string   symbol;
-   bool     is_long;
-   double   volume;
-   double   open_price;
-   double   sl;
-   double   tp;
-   datetime open_time;
-   ulong    magic;
-
-   PositionContext()
-     : ticket(0),
-       symbol(""),
-       is_long(true),
-       volume(0.0),
-       open_price(0.0),
-       sl(0.0),
-       tp(0.0),
-       open_time(0),
-       magic(0)
-     {
+      max_hold_bars = 240;
+      owned_magic   = 0;
      }
   };
 
@@ -135,7 +76,7 @@ interface IExitSignalBlock
   {
    string Name();
    int    RequiredBars();
-   bool   Evaluate(const PositionContext &pos,
+   bool   Evaluate(const PositionInfo &pos,
                    const ENUM_TIMEFRAMES tf,
                    const MarketSnapshot &mkt,
                    const MqlRates &rates[],

@@ -24,15 +24,6 @@ namespace TSB
       return(MathFloor((value / step) + 1e-9) * step);
      }
 
-   inline double CeilToStep(const double value, const double step)
-     {
-      if(step <= 0.0)
-         return(value);
-      if(value <= 0.0)
-         return(0.0);
-      return(MathCeil((value / step) - 1e-9) * step);
-     }
-
    inline int StepDigits(const double step)
      {
       if(step <= 0.0)
@@ -64,12 +55,6 @@ namespace TSB
          return(0.0);
       const double delta = points * point;
       return(add ? delta : -delta);
-     }
-
-   // Preserved interface name; returns a signed price offset.
-   inline double PointsToPrice(const double points, const double point, const bool add)
-     {
-      return(PointsToOffset(points, point, add));
      }
 
    inline double PriceToPoints(const double from, const double to, const double point)

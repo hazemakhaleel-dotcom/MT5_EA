@@ -5,7 +5,7 @@
 #ifndef PORTFOLIO_TYPES_MQH
 #define PORTFOLIO_TYPES_MQH
 
-#include "../Risk/Risk.types.mqh"
+#include "../Shared/TSB.types.mqh"
 
 struct PortfolioState
   {
@@ -15,11 +15,16 @@ struct PortfolioState
    bool allow_hedging_symbol;
 
    PortfolioState()
-     : open_positions(0),
-       max_concurrent(1),
-       max_per_symbol(1),
-       allow_hedging_symbol(false)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      open_positions       = 0;
+      max_concurrent       = 1;
+      max_per_symbol       = 1;
+      allow_hedging_symbol = false;
      }
   };
 
@@ -36,10 +41,15 @@ struct PortfolioDecision
    string           reason;
 
    PortfolioDecision()
-     : verdict(PV_Reject),
-       priority(0),
-       reason("")
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      verdict  = PV_Reject;
+      priority = 0;
+      reason   = "";
      }
   };
 

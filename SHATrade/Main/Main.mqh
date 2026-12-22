@@ -1,57 +1,11 @@
 //+------------------------------------------------------------------+
 //| Main.mqh                                                         |
-//| Ordered layer-by-layer include aggregator for Main.mq5           |
+//| Thin aggregator for centralized inputs and Runtime Kernel        |
 //+------------------------------------------------------------------+
 #ifndef MAIN_MQH
 #define MAIN_MQH
 
-// Layer 0: Shared
-#include "../Include/TradingBlocks/Shared/TSB.ids.mqh"
-#include "../Include/TradingBlocks/Shared/TSB.math.mqh"
-#include "../Include/TradingBlocks/Shared/TSB.util.mqh"
-
-// Layer 1: Adapter (sole MQL5 / CTrade boundary)
-#include "../Include/TradingBlocks/Adapter/Adapter.types.mqh"
-#include "../Include/TradingBlocks/Adapter/AdapterMQL5.mqh"
-
-// Layer 2: State & MarketPlatform
-#include "../Include/TradingBlocks/State/State.types.mqh"
-#include "../Include/TradingBlocks/State/State.inputs.mqh"
-#include "../Include/TradingBlocks/State/StateManager.mqh"
-#include "../Include/TradingBlocks/MarketPlatform/Market.types.mqh"
-#include "../Include/TradingBlocks/MarketPlatform/Market.inputs.mqh"
-#include "../Include/TradingBlocks/MarketPlatform/MarketDataPlatform.mqh"
-
-// Layer 3: Signals, Risk, Execution (OMS)
-#include "../Include/TradingBlocks/Signals/Signals.types.mqh"
-#include "../Include/TradingBlocks/Signals/Entry.inputs.mqh"
-#include "../Include/TradingBlocks/Signals/Exit.inputs.mqh"
-#include "../Include/TradingBlocks/Signals/EntrySignals.mqh"
-#include "../Include/TradingBlocks/Signals/ExitSignals.mqh"
-#include "../Include/TradingBlocks/Risk/Risk.types.mqh"
-#include "../Include/TradingBlocks/Risk/Risk.inputs.mqh"
-#include "../Include/TradingBlocks/Risk/RiskManagement.mqh"
-#include "../Include/TradingBlocks/Execution/Execution.types.mqh"
-#include "../Include/TradingBlocks/Execution/Execution.inputs.mqh"
-#include "../Include/TradingBlocks/Execution/Execution.retry.mqh"
-#include "../Include/TradingBlocks/Execution/Execution.brackets.mqh"
-#include "../Include/TradingBlocks/Execution/Execution.reconcile.mqh"
-#include "../Include/TradingBlocks/Execution/ExecutionOMS.mqh"
-
-// Layer 4: Portfolio & PositionManager
-#include "../Include/TradingBlocks/Portfolio/Portfolio.types.mqh"
-#include "../Include/TradingBlocks/Portfolio/Portfolio.inputs.mqh"
-#include "../Include/TradingBlocks/Portfolio/Portfolio.mqh"
-#include "../Include/TradingBlocks/PositionManager/PM.types.mqh"
-#include "../Include/TradingBlocks/PositionManager/PM.inputs.mqh"
-#include "../Include/TradingBlocks/PositionManager/PM.TradeLifecycle.mqh"
-#include "../Include/TradingBlocks/PositionManager/PM.ExitExecutor.mqh"
-#include "../Include/TradingBlocks/PositionManager/PositionManager.mqh"
-
-// Layer 5: Kernel & Logger
-#include "../Include/TradingBlocks/Kernel/Kernel.types.mqh"
-#include "../Include/TradingBlocks/Kernel/Kernel.inputs.mqh"
-#include "../Include/TradingBlocks/Kernel/Logger.mqh"
+#include "Inputs.mqh"
 #include "../Include/TradingBlocks/Kernel/RuntimeKernel.mqh"
 
 #endif // MAIN_MQH

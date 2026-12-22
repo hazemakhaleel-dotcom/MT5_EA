@@ -1,30 +1,28 @@
 //+------------------------------------------------------------------+
 //| StateManager.mqh                                                 |
-//| Telemetry cache, bitmask health flags, daily DD, pause & kill    |
+//| Layer 2 telemetry, health bitmask, daily DD, error-storm & kill  |
 //+------------------------------------------------------------------+
 #ifndef STATEMANAGER_MQH
 #define STATEMANAGER_MQH
 
 #include "State.types.mqh"
-#include "State.inputs.mqh"
 #include "../Shared/TSB.ids.mqh"
 #include "../Shared/TSB.util.mqh"
-#include "../Execution/Execution.types.mqh"
-#include "../Signals/Signals.types.mqh"
+#include "../Shared/TSB.logger.mqh"
 
-static Telemetry g_state_telemetry;
+static StateConfig g_state_cfg;
+static Telemetry   g_state_telemetry;
 
 inline HealthFlag State_PrimaryHealth(const uint mask)
   {
    if((mask & (uint)HF_Disconnected)      != 0) return(HF_Disconnected);
+   if((mask & (uint)HF_TradeDisabled)     != 0) return(HF_TradeDisabled);
    if((mask & (uint)HF_ErrorStorm)        != 0) return(HF_ErrorStorm);
    if((mask & (uint)HF_DailyDDReached)    != 0) return(HF_DailyDDReached);
    if((mask & (uint)HF_ReconcileMismatch) != 0) return(HF_ReconcileMismatch);
    if((mask & (uint)HF_DataStale)         != 0) return(HF_DataStale);
    if((mask & (uint)HF_LatencyHigh)       != 0) return(HF_LatencyHigh);
    if((mask & (uint)HF_SpreadTooWide)     != 0) return(HF_SpreadTooWide);
-   if((mask & (uint)HF_SlippageExcessive) != 0) return(HF_SlippageExcessive);
-   if((mask & (uint)HF_TradeContextBusy)  != 0) return(HF_TradeContextBusy);
    return(HF_None);
   }
 
@@ -49,27 +47,10 @@ inline bool State_HasHealth(const uint flag_mask)
    return((g_state_telemetry.health_mask & flag_mask) != 0);
   }
 
-// Preserved API: HF_None clears all flags; any other flag sets its bit without clobbering peers.
-inline void State_SetHealth(const HealthFlag flag)
-  {
-   if(flag == HF_None)
-     {
-      g_state_telemetry.health_mask = (uint)HF_None;
-      g_state_telemetry.hf = HF_None;
-      return;
-     }
-   State_AddHealth(flag);
-  }
-
 inline void State_SetPause(const bool active, const string reason = "")
   {
    g_state_telemetry.paused       = active;
    g_state_telemetry.pause_reason = (active ? reason : "");
-  }
-
-inline bool State_IsPaused()
-  {
-   return(g_state_telemetry.paused);
   }
 
 inline void State_SetKill(const bool active, const string reason = "")
@@ -83,8 +64,11 @@ inline bool State_IsKillActive()
    return(g_state_telemetry.kill_active);
   }
 
-inline bool State_Init(const double initial_equity = 0.0, const datetime now = 0)
+inline bool State_Init(const StateConfig &cfg,
+                       const double initial_equity = 0.0,
+                       const datetime now = 0)
   {
+   g_state_cfg = cfg;
    g_state_telemetry.Reset();
    if(initial_equity > 0.0)
      {
@@ -99,15 +83,18 @@ inline bool State_Init(const double initial_equity = 0.0, const datetime now = 0
    return(true);
   }
 
+inline bool State_Init(const double initial_equity = 0.0, const datetime now = 0)
+  {
+   StateConfig defaults;
+   return(State_Init(defaults, initial_equity, now));
+  }
+
 inline void State_IncTick()
   {
    g_state_telemetry.ticks_processed++;
   }
 
-inline void State_UpdateAccount(const double equity,
-                                const double balance,
-                                const double margin_free,
-                                const datetime now)
+inline void State_UpdateAccount(const double equity, const datetime now)
   {
    if(now > 0)
       g_state_telemetry.last_update_time = now;
@@ -134,15 +121,25 @@ inline void State_UpdateAccount(const double equity,
      }
 
    // Latch HF_DailyDDReached until the next day rollover to prevent intraday flapping.
-   if(INP_StateMaxDailyDDPct > 0.0 && g_state_telemetry.daily_dd_pct >= INP_StateMaxDailyDDPct)
+   if(g_state_cfg.max_daily_dd_pct > 0.0 && g_state_telemetry.daily_dd_pct >= g_state_cfg.max_daily_dd_pct)
      {
       State_AddHealth(HF_DailyDDReached);
-      if(INP_StateKillOnDailyDD && !g_state_telemetry.kill_active)
+      if(g_state_cfg.kill_on_daily_dd && !g_state_telemetry.kill_active)
+        {
          State_SetKill(true, "DAILY_DD_REACHED");
+         Kernel_Log("KILL_ON", "reason=DAILY_DD_REACHED");
+        }
      }
   }
 
+// Clears consecutive error counter without clearing a latched HF_ErrorStorm fault.
 inline void State_RecordSuccess()
+  {
+   g_state_telemetry.consecutive_errors = 0;
+  }
+
+// Explicit manual reset API for latched HF_ErrorStorm.
+inline void State_ResetErrorStorm()
   {
    g_state_telemetry.consecutive_errors = 0;
    State_ClearHealth(HF_ErrorStorm);
@@ -155,26 +152,24 @@ inline void State_RecordError(const RetInfo &e)
 
    g_state_telemetry.consecutive_errors++;
    g_state_telemetry.total_errors++;
-   const int threshold = (INP_StateErrorStormCount > 0 ? INP_StateErrorStormCount : 1);
+   const int threshold = (g_state_cfg.error_storm_count > 0 ? g_state_cfg.error_storm_count : 1);
    if(g_state_telemetry.consecutive_errors >= threshold)
       State_AddHealth(HF_ErrorStorm);
   }
 
-inline void State_RecordExec(const ExecReport &r)
+inline void State_RecordExec(const RetInfo &ret)
   {
-   if(r.ret.code == RC_SKIPPED || r.ret.code == RC_KILL_ACTIVE)
+   if(ret.code == RC_SKIPPED || ret.code == RC_KILL_ACTIVE)
       return;
 
    g_state_telemetry.entries_sent++;
-   if(r.ret.code == RC_OK)
+   if(ret.code == RC_OK)
       State_RecordSuccess();
    else
-      State_RecordError(r.ret);
+      State_RecordError(ret);
   }
 
-inline void State_RecordExit(const string symbol,
-                             const ExitReason reason,
-                             const double realized_pnl = 0.0)
+inline void State_RecordExit(const double realized_pnl = 0.0)
   {
    g_state_telemetry.exits_sent++;
    g_state_telemetry.cum_pnl += realized_pnl;
@@ -185,10 +180,10 @@ inline void State_RecordRealizedPnL(const double pnl)
    g_state_telemetry.cum_pnl += pnl;
   }
 
-inline void State_RecordReconcile(const ReconcileReport &rep)
+inline void State_RecordReconcile(const int mismatches, const bool healed)
   {
-   g_state_telemetry.reconcile_mismatches = rep.mismatches;
-   if(!rep.healed)
+   g_state_telemetry.reconcile_mismatches = mismatches;
+   if(!healed)
       State_AddHealth(HF_ReconcileMismatch);
    else
       State_ClearHealth(HF_ReconcileMismatch);
@@ -197,10 +192,32 @@ inline void State_RecordReconcile(const ReconcileReport &rep)
 inline void State_RecordLatency(const ulong latency_ms)
   {
    g_state_telemetry.last_tick_latency_ms = latency_ms;
-   if(INP_StateLatencyWarnMs > 0 && latency_ms > (ulong)INP_StateLatencyWarnMs)
+   if(g_state_cfg.latency_warn_ms > 0 && latency_ms > (ulong)g_state_cfg.latency_warn_ms)
       State_AddHealth(HF_LatencyHigh);
    else
       State_ClearHealth(HF_LatencyHigh);
+  }
+
+inline void State_MaybeLogTelemetry(const datetime now)
+  {
+   if(!g_state_cfg.log_telemetry || now <= 0)
+      return;
+   const int interval = (g_state_cfg.telemetry_interval_sec > 0 ? g_state_cfg.telemetry_interval_sec : 60);
+   if(g_state_telemetry.last_telemetry_log_time > 0 &&
+      (now - g_state_telemetry.last_telemetry_log_time) < interval)
+      return;
+   g_state_telemetry.last_telemetry_log_time = now;
+   Kernel_Log("TELEMETRY",
+              StringFormat("ticks=%d entries=%d exits=%d pnl=%.2f eq=%.2f dd=%.2f%% health=%s paused=%d kill=%d",
+                           g_state_telemetry.ticks_processed,
+                           g_state_telemetry.entries_sent,
+                           g_state_telemetry.exits_sent,
+                           g_state_telemetry.cum_pnl,
+                           g_state_telemetry.current_equity,
+                           g_state_telemetry.daily_dd_pct,
+                           TSB::HealthMaskToString(g_state_telemetry.health_mask),
+                           (g_state_telemetry.paused ? 1 : 0),
+                           (g_state_telemetry.kill_active ? 1 : 0)));
   }
 
 inline bool State_Get(Telemetry &out)

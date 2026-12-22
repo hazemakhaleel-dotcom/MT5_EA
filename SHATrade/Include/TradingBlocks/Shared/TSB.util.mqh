@@ -20,16 +20,18 @@ namespace TSB
       const int length = StringLen(strategy_tag);
       for(int i = 0; i < length; ++i)
          hash = (hash * 131U) + (uint)StringGetCharacter(strategy_tag, i);
-      return(base + (ulong)(hash & (uint)TSB_MAGIC_MASK));
+      return(base + (ulong)(hash % (uint)TSB_MAGIC_SPAN));
      }
 
    inline bool IsOwnedMagic(const ulong magic, const ulong base = TSB_MAGIC_BASE)
      {
-      return(magic >= base && magic <= (base + TSB_MAGIC_MASK));
+      return(magic >= base && magic < (base + TSB_MAGIC_SPAN));
      }
 
    inline string TimeISO(const datetime value)
      {
+      if(value <= 0)
+         return("1970-01-01 00:00:00");
       string s = TimeToString(value, TIME_DATE | TIME_SECONDS);
       StringReplace(s, ".", "-");
       return(s);
@@ -67,13 +69,12 @@ namespace TSB
       string out = "";
       if((mask & HF_SpreadTooWide)     != 0) AppendHealthFlag(out, "SPREAD");
       if((mask & HF_ErrorStorm)        != 0) AppendHealthFlag(out, "ERROR_STORM");
-      if((mask & HF_TradeContextBusy)  != 0) AppendHealthFlag(out, "CONTEXT_BUSY");
       if((mask & HF_ReconcileMismatch) != 0) AppendHealthFlag(out, "RECON_MISMATCH");
-      if((mask & HF_SlippageExcessive) != 0) AppendHealthFlag(out, "SLIPPAGE");
       if((mask & HF_DailyDDReached)    != 0) AppendHealthFlag(out, "DAILY_DD");
       if((mask & HF_DataStale)         != 0) AppendHealthFlag(out, "DATA_STALE");
       if((mask & HF_LatencyHigh)       != 0) AppendHealthFlag(out, "LATENCY");
       if((mask & HF_Disconnected)      != 0) AppendHealthFlag(out, "DISCONNECTED");
+      if((mask & HF_TradeDisabled)     != 0) AppendHealthFlag(out, "TRADE_DISABLED");
       return(out == "" ? "UNKNOWN" : out);
      }
   }

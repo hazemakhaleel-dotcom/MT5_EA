@@ -1,11 +1,11 @@
 //+------------------------------------------------------------------+
 //| PM.types.mqh                                                     |
-//| Position Manager trailing modes, skip reasons, track & result    |
+//| Position Manager trailing modes, skip reasons, config & results  |
 //+------------------------------------------------------------------+
 #ifndef PM_TYPES_MQH
 #define PM_TYPES_MQH
 
-#include "../Signals/Signals.types.mqh"
+#include "../Shared/TSB.types.mqh"
 
 enum ENUM_PM_TrailMode
   {
@@ -44,55 +44,101 @@ struct PMTrailConfig
    double            max_spread_pts;
 
    PMTrailConfig()
-     : mode(PM_TRAIL_NONE),
-       be_trigger_r(1.0),
-       be_buffer_pts(5.0),
-       fixed_pts(150.0),
-       atr_mult(2.0),
-       percent(1.0),
-       min_move_pts(20.0),
-       modify_throttle_sec(5),
-       max_mod_per_min(6),
-       max_spread_pts(40.0)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      mode                = PM_TRAIL_NONE;
+      be_trigger_r        = 1.0;
+      be_buffer_pts       = 5.0;
+      fixed_pts           = 150.0;
+      atr_mult            = 2.0;
+      percent             = 1.0;
+      min_move_pts        = 20.0;
+      modify_throttle_sec = 5;
+      max_mod_per_min     = 6;
+      max_spread_pts      = 40.0;
+     }
+  };
+
+struct PMConfig
+  {
+   PMTrailConfig trail;
+   int           trail_atr_period;
+   int           max_bracket_retries;
+   int           rearm_interval_sec;
+   int           default_pending_ttl_sec;
+   bool          flatten_on_session_end;
+   bool          allow_hedging;
+
+   PMConfig()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      trail.Reset();
+      trail_atr_period        = 14;
+      max_bracket_retries     = 3;
+      rearm_interval_sec      = 1;
+      default_pending_ttl_sec = 3600;
+      flatten_on_session_end  = false;
+      allow_hedging           = false;
      }
   };
 
 struct PMPositionTrack
   {
-   ulong    ticket;
-   double   initial_risk_dist;
-   datetime last_modify_time;
-   datetime mod_window_start;
-   int      mod_count_in_window;
-   bool     be_applied;
+   ulong             ticket;
+   double            initial_risk_dist;
+   datetime          last_modify_time;
+   datetime          mod_window_start;
+   int               mod_count_in_window;
+   bool              be_applied;
+   ENUM_PM_TrailSkip last_skip_reason;
 
    PMPositionTrack()
-     : ticket(0),
-       initial_risk_dist(0.0),
-       last_modify_time(0),
-       mod_window_start(0),
-       mod_count_in_window(0),
-       be_applied(false)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      ticket              = 0;
+      initial_risk_dist   = 0.0;
+      last_modify_time    = 0;
+      mod_window_start    = 0;
+      mod_count_in_window = 0;
+      be_applied          = false;
+      last_skip_reason    = PM_SKIP_NONE;
      }
   };
 
 struct PMTrailDecision
   {
    bool              should_modify;
+   bool              is_be_move;
    double            new_sl;
    double            new_tp;
    ENUM_PM_TrailSkip skip_reason;
    string            note;
 
    PMTrailDecision()
-     : should_modify(false),
-       new_sl(0.0),
-       new_tp(0.0),
-       skip_reason(PM_SKIP_NONE),
-       note("")
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      should_modify = false;
+      is_be_move    = false;
+      new_sl        = 0.0;
+      new_tp        = 0.0;
+      skip_reason   = PM_SKIP_NONE;
+      note          = "";
      }
   };
 
@@ -107,14 +153,19 @@ struct PMStepResult
    EntrySignal reverse_signal;
 
    PMStepResult()
-     : worked(false),
-       exits_executed(0),
-       cancels_executed(0),
-       rearms_executed(0),
-       trails_executed(0),
-       reverse_requested(false),
-       reverse_signal()
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      worked            = false;
+      exits_executed    = 0;
+      cancels_executed  = 0;
+      rearms_executed   = 0;
+      trails_executed   = 0;
+      reverse_requested = false;
+      reverse_signal.Reset();
      }
   };
 

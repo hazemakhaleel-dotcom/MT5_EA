@@ -6,7 +6,6 @@
 #define ENTRYSIGNALS_MQH
 
 #include "Signals.types.mqh"
-#include "Entry.inputs.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
 #include "../Shared/TSB.math.mqh"
 
@@ -59,9 +58,10 @@ inline int Signals_FindEntries(const string symbol,
          max_bars = req;
      }
 
-   MqlRates rates[];
-   if(max_bars > 0 && !Market_GetRates(symbol, tf, max_bars, rates))
-      return(0);
+   MqlRates shared_rates[];
+   bool have_shared = false;
+   if(max_bars > 0)
+      have_shared = Market_GetRates(symbol, tf, max_bars, shared_rates);
 
    int out_count = 0;
    for(int i = 0; i < n; ++i)
@@ -69,11 +69,23 @@ inline int Signals_FindEntries(const string symbol,
       if(g_entry_blocks[i] == NULL || CheckPointer(g_entry_blocks[i]) == POINTER_INVALID)
          continue;
 
+      const int req = g_entry_blocks[i].RequiredBars();
       EntrySignal sig;
-      if(!g_entry_blocks[i].Evaluate(symbol, tf, mkt, rates, sig))
-         continue;
+      bool fired = false;
 
-      if(sig.side == ES_None || sig.strength_0_100 < INP_EntryStrengthThreshold)
+      if(req <= 0 || have_shared)
+        {
+         fired = g_entry_blocks[i].Evaluate(symbol, tf, mkt, shared_rates, sig);
+        }
+      else
+        {
+         // Fallback per-plugin fetch so one long-lookback block cannot starve shorter blocks.
+         MqlRates local_rates[];
+         if(Market_GetRates(symbol, tf, req, local_rates))
+            fired = g_entry_blocks[i].Evaluate(symbol, tf, mkt, local_rates, sig);
+        }
+
+      if(!fired || sig.side == ES_None)
          continue;
 
       if(sig.symbol == "")
@@ -89,75 +101,61 @@ inline int Signals_FindEntries(const string symbol,
    return(out_count);
   }
 
-// Compatibility wrapper returning the highest-strength signal.
-inline bool Signals_FindEntry(const string symbol,
-                              const ENUM_TIMEFRAMES tf,
-                              EntrySignal &out_sig)
-  {
-   out_sig.Reset();
-   MarketSnapshot mkt;
-   if(!Market_Snapshot(symbol, mkt))
-      return(false);
-
-   EntrySignal signals[];
-   const int count = Signals_FindEntries(symbol, tf, mkt, signals);
-   if(count <= 0)
-      return(false);
-
-   int best = 0;
-   for(int i = 1; i < count; ++i)
-     {
-      if(signals[i].strength_0_100 > signals[best].strength_0_100)
-         best = i;
-     }
-   out_sig = signals[best];
-   return(true);
-  }
-
 // Built-in pure-bar EMA crossover entry block (zero indicator handles).
 class CEntryEMACross : public IEntrySignalBlock
   {
 private:
-   string   m_symbols[];
-   datetime m_last_bar[];
+   EMACrossConfig m_cfg;
+   string         m_keys[];
+   datetime       m_eval_bar[];
 
-   int FindSymbolSlot(const string symbol)
+   int FindKeySlot(const string key)
      {
-      const int n = ArraySize(m_symbols);
+      const int n = ArraySize(m_keys);
       for(int i = 0; i < n; ++i)
         {
-         if(m_symbols[i] == symbol)
+         if(m_keys[i] == key)
             return(i);
         }
       return(-1);
      }
 
-   bool WasBarProcessed(const string symbol, const datetime bar_time)
+   bool WasNonCrossEvaluated(const string key, const datetime bar_time)
      {
-      const int idx = FindSymbolSlot(symbol);
+      const int idx = FindKeySlot(key);
       if(idx < 0)
          return(false);
-      return(m_last_bar[idx] == bar_time);
+      return(m_eval_bar[idx] == bar_time);
      }
 
-   void MarkBarProcessed(const string symbol, const datetime bar_time)
+   void MarkNonCrossEvaluated(const string key, const datetime bar_time)
      {
-      int idx = FindSymbolSlot(symbol);
+      int idx = FindKeySlot(key);
       if(idx < 0)
         {
-         idx = ArraySize(m_symbols);
-         ArrayResize(m_symbols, idx + 1);
-         ArrayResize(m_last_bar, idx + 1);
-         m_symbols[idx] = symbol;
+         idx = ArraySize(m_keys);
+         ArrayResize(m_keys, idx + 1);
+         ArrayResize(m_eval_bar, idx + 1);
+         m_keys[idx] = key;
         }
-      m_last_bar[idx] = bar_time;
+      m_eval_bar[idx] = bar_time;
      }
 
 public:
+   CEntryEMACross()
+     {
+      m_cfg.Reset();
+     }
+
+   void Configure(const EMACrossConfig &cfg)
+     {
+      m_cfg = cfg;
+     }
+
    void ResetDedup()
      {
-      ArrayResize(m_symbols, 0);
-      ArrayResize(m_last_bar, 0);
+      ArrayResize(m_keys, 0);
+      ArrayResize(m_eval_bar, 0);
      }
 
    string Name()
@@ -167,7 +165,7 @@ public:
 
    int RequiredBars()
      {
-      const int base = MathMax(MathMax(INP_EntryFastEMA, INP_EntrySlowEMA), INP_EntryATRPeriod);
+      const int base = MathMax(MathMax(m_cfg.fast_ema, m_cfg.slow_ema), m_cfg.atr_period);
       return(base * 3 + 10);
      }
 
@@ -178,12 +176,12 @@ public:
                  EntrySignal &out_sig)
      {
       out_sig.Reset();
-      if(!INP_EntryEnableEMA)
+      if(!m_cfg.enable_entry)
          return(false);
 
-      const int fast_p = INP_EntryFastEMA;
-      const int slow_p = INP_EntrySlowEMA;
-      const int atr_p  = INP_EntryATRPeriod;
+      const int fast_p = m_cfg.fast_ema;
+      const int slow_p = m_cfg.slow_ema;
+      const int atr_p  = m_cfg.atr_period;
       if(fast_p <= 0 || slow_p <= 0 || fast_p >= slow_p || atr_p <= 0)
          return(false);
 
@@ -191,8 +189,9 @@ public:
       if(ArraySize(rates) < min_needed)
          return(false);
 
+      const string   key      = symbol + "|" + IntegerToString((int)tf);
       const datetime bar_time = rates[1].time;
-      if(INP_EntryOncePerBar && WasBarProcessed(symbol, bar_time))
+      if(WasNonCrossEvaluated(key, bar_time))
          return(false);
 
       const double fast1 = TSB::CalcEMA(rates, fast_p, 1);
@@ -207,12 +206,22 @@ public:
       const bool bull_cross = (fast2 <= slow2 && fast1 > slow1);
       const bool bear_cross = (fast2 >= slow2 && fast1 < slow1);
       if(!bull_cross && !bear_cross)
+        {
+         // Cache non-cross closed bars so intrabar ticks do not recompute EMA/ATR.
+         MarkNonCrossEvaluated(key, bar_time);
          return(false);
+        }
 
-      const double stop_dist = atr1 * (INP_EntryStopATRMult > 0.0 ? INP_EntryStopATRMult : 2.0);
-      const double take_dist = atr1 * (INP_EntryTakeATRMult > 0.0 ? INP_EntryTakeATRMult : 3.0);
       const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
       const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
+      if(strength < m_cfg.min_strength)
+        {
+         MarkNonCrossEvaluated(key, bar_time);
+         return(false);
+        }
+
+      const double stop_dist = atr1 * (m_cfg.stop_atr_mult > 0.0 ? m_cfg.stop_atr_mult : 2.0);
+      const double take_dist = atr1 * (m_cfg.take_atr_mult > 0.0 ? m_cfg.take_atr_mult : 3.0);
 
       out_sig.symbol         = symbol;
       out_sig.strategy_tag   = "EMA_CROSS";
@@ -220,23 +229,20 @@ public:
 
       if(bull_cross)
         {
-         out_sig.side             = ES_Long;
-         out_sig.order_type       = ORDER_TYPE_BUY;
-         out_sig.entry_price_hint = TSB::NormalizePrice(mkt.ask, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.sl_price_hint    = TSB::NormalizePrice(mkt.ask - stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price_hint    = TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.side        = ES_Long;
+         out_sig.order_type  = ORDER_TYPE_BUY;
+         out_sig.entry_price = TSB::NormalizePrice(mkt.ask, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.sl_price    = TSB::NormalizePrice(mkt.ask - stop_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits);
         }
       else
         {
-         out_sig.side             = ES_Short;
-         out_sig.order_type       = ORDER_TYPE_SELL;
-         out_sig.entry_price_hint = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.sl_price_hint    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price_hint    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.side        = ES_Short;
+         out_sig.order_type  = ORDER_TYPE_SELL;
+         out_sig.entry_price = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
         }
-
-      if(INP_EntryOncePerBar)
-         MarkBarProcessed(symbol, bar_time);
 
       return(true);
      }

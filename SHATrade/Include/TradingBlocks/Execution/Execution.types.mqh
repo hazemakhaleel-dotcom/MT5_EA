@@ -1,12 +1,12 @@
 //+------------------------------------------------------------------+
 //| Execution.types.mqh                                              |
-//| Execution policy, request, report, snapshot, and reconcile DTOs  |
+//| Execution policy, request, report, reconcile, and deferred DTOs  |
 //+------------------------------------------------------------------+
 #ifndef EXECUTION_TYPES_MQH
 #define EXECUTION_TYPES_MQH
 
-#include "../Risk/Risk.types.mqh"
 #include "../Shared/TSB.ids.mqh"
+#include "../Shared/TSB.types.mqh"
 
 enum BracketStatus
   {
@@ -14,6 +14,13 @@ enum BracketStatus
    BRK_OK       = 1,
    BRK_DEFERRED = 2,
    BRK_FAILED   = 3
+  };
+
+enum BracketCheckResult
+  {
+   BRK_CHK_OK      = 0,
+   BRK_CHK_DEFER   = 1,
+   BRK_CHK_INVALID = 2
   };
 
 struct ExecPolicy
@@ -27,38 +34,48 @@ struct ExecPolicy
    int                     fill_poll_ms;
 
    ExecPolicy()
-     : deviation_pts(10),
-       max_spread_pts(30.0),
-       filling(ORDER_FILLING_FOK),
-       auto_filling(true),
-       max_retries(3),
-       retry_backoff_ms(200),
-       fill_poll_ms(2000)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      deviation_pts    = 10;
+      max_spread_pts   = 30.0;
+      filling          = ORDER_FILLING_FOK;
+      auto_filling     = true;
+      max_retries      = 3;
+      retry_backoff_ms = 200;
+      fill_poll_ms     = 2000;
      }
   };
 
 struct ExecRequest
   {
-   OrderCandidate cand;
-   double         lots;
-   double         price;
-   double         sl;
-   double         tp;
-   ulong          magic;
-   string         comment;
-   datetime       expiration;
+   EntrySignal sig;
+   double      lots;
+   double      price;
+   double      sl;
+   double      tp;
+   ulong       magic;
+   string      comment;
+   datetime    expiration;
 
    ExecRequest()
-     : cand(),
-       lots(0.0),
-       price(0.0),
-       sl(0.0),
-       tp(0.0),
-       magic(0),
-       comment(""),
-       expiration(0)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      sig.Reset();
+      lots       = 0.0;
+      price      = 0.0;
+      sl         = 0.0;
+      tp         = 0.0;
+      magic      = 0;
+      comment    = "";
+      expiration = 0;
      }
   };
 
@@ -74,85 +91,49 @@ struct ExecReport
    int           attempts;
 
    ExecReport()
-     : ret(),
-       bracket_status(BRK_NONE),
-       deal_ticket(0),
-       order_ticket(0),
-       position_ticket(0),
-       price_filled(0.0),
-       volume_filled(0.0),
-       attempts(0)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      ret.Reset();
+      bracket_status  = BRK_NONE;
+      deal_ticket     = 0;
+      order_ticket    = 0;
+      position_ticket = 0;
+      price_filled    = 0.0;
+      volume_filled   = 0.0;
+      attempts        = 0;
      }
   };
 
-struct PositionSnapshot
+struct DeferredBracket
   {
    ulong    ticket;
    string   symbol;
-   bool     is_long;
-   double   volume;
-   double   open_price;
-   double   sl;
-   double   tp;
-   double   profit;
-   double   swap;
-   datetime open_time;
-   ulong    magic;
-   string   comment;
-   bool     bracket_deferred;
    double   desired_sl;
    double   desired_tp;
-   int      bracket_rearm_failures;
+   double   sl_at_defer;
+   double   tp_at_defer;
+   int      failures;
+   datetime last_rearm_time;
 
-   PositionSnapshot()
-     : ticket(0),
-       symbol(""),
-       is_long(true),
-       volume(0.0),
-       open_price(0.0),
-       sl(0.0),
-       tp(0.0),
-       profit(0.0),
-       swap(0.0),
-       open_time(0),
-       magic(0),
-       comment(""),
-       bracket_deferred(false),
-       desired_sl(0.0),
-       desired_tp(0.0),
-       bracket_rearm_failures(0)
+   DeferredBracket()
      {
+      Reset();
      }
-  };
 
-struct OrderSnapshot
-  {
-   ulong           ticket;
-   string          symbol;
-   ENUM_ORDER_TYPE type;
-   double          volume;
-   double          price_open;
-   double          sl;
-   double          tp;
-   datetime        setup_time;
-   datetime        expiration;
-   ulong           magic;
-   string          comment;
-
-   OrderSnapshot()
-     : ticket(0),
-       symbol(""),
-       type(ORDER_TYPE_BUY_LIMIT),
-       volume(0.0),
-       price_open(0.0),
-       sl(0.0),
-       tp(0.0),
-       setup_time(0),
-       expiration(0),
-       magic(0),
-       comment("")
+   void Reset()
      {
+      ticket          = 0;
+      symbol          = "";
+      desired_sl      = 0.0;
+      desired_tp      = 0.0;
+      sl_at_defer     = 0.0;
+      tp_at_defer     = 0.0;
+      failures        = 0;
+      last_rearm_time = 0;
      }
   };
 
@@ -169,16 +150,21 @@ struct ReconcileReport
    string notes;
 
    ReconcileReport()
-     : open_positions(0),
-       open_orders(0),
-       adopted(0),
-       purged(0),
-       sltp_synced(0),
-       mismatches(0),
-       error_count(0),
-       healed(true),
-       notes("")
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      open_positions = 0;
+      open_orders    = 0;
+      adopted        = 0;
+      purged         = 0;
+      sltp_synced    = 0;
+      mismatches     = 0;
+      error_count    = 0;
+      healed         = true;
+      notes          = "";
      }
   };
 

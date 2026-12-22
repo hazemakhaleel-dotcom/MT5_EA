@@ -21,13 +21,12 @@ enum HealthFlag
    HF_None              = 0,
    HF_SpreadTooWide     = 1,
    HF_ErrorStorm        = 2,
-   HF_TradeContextBusy  = 4,
-   HF_ReconcileMismatch = 8,
-   HF_SlippageExcessive = 16,
-   HF_DailyDDReached    = 32,
-   HF_DataStale         = 64,
-   HF_LatencyHigh       = 128,
-   HF_Disconnected      = 256
+   HF_ReconcileMismatch = 4,
+   HF_DailyDDReached    = 8,
+   HF_DataStale         = 16,
+   HF_LatencyHigh       = 32,
+   HF_Disconnected      = 64,
+   HF_TradeDisabled     = 128
   };
 
 enum AccountMarginMode
@@ -44,10 +43,8 @@ struct RetInfo
    string msg;
 
    RetInfo()
-     : code(RC_OK),
-       last_error(0),
-       msg("")
      {
+      Reset();
      }
 
    void Reset()
@@ -77,6 +74,6 @@ inline RetInfo RetMake(const RC code, const int err, const string msg)
   }
 
 const ulong TSB_MAGIC_BASE = 900000;
-const ulong TSB_MAGIC_MASK = 0x00FFFFFF;
+const ulong TSB_MAGIC_SPAN = 100;
 
 #endif // TSB_IDS_MQH

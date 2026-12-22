@@ -1,63 +1,36 @@
 //+------------------------------------------------------------------+
 //| PositionManager.mqh                                              |
-//| Exit-first per-symbol coordinator (zero direct broker calls)     |
+//| Exit-first symbol coordinator (zero direct broker/input coupling)|
 //+------------------------------------------------------------------+
 #ifndef POSITIONMANAGER_MQH
 #define POSITIONMANAGER_MQH
 
 #include "PM.types.mqh"
-#include "PM.inputs.mqh"
 #include "PM.TradeLifecycle.mqh"
 #include "PM.ExitExecutor.mqh"
 #include "../Execution/Execution.reconcile.mqh"
 #include "../Execution/ExecutionOMS.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
-#include "../Portfolio/Portfolio.inputs.mqh"
 #include "../Signals/ExitSignals.mqh"
-#include "../State/State.inputs.mqh"
 #include "../State/StateManager.mqh"
-#include "../Kernel/Logger.mqh"
 #include "../Shared/TSB.math.mqh"
+#include "../Shared/TSB.logger.mqh"
 
-static string          g_pm_locked_symbols[];
 static PMPositionTrack g_pm_tracks[];
+static string          g_pm_atr_symbol   = "";
+static ENUM_TIMEFRAMES g_pm_atr_tf       = PERIOD_CURRENT;
+static int             g_pm_atr_period   = 0;
+static datetime        g_pm_atr_bar_time = 0;
+static double          g_pm_atr_val      = 0.0;
 
-inline bool PM_AcquireLock(const string symbol)
-  {
-   const int n = ArraySize(g_pm_locked_symbols);
-   for(int i = 0; i < n; ++i)
-     {
-      if(g_pm_locked_symbols[i] == symbol)
-         return(false);
-     }
-   ArrayResize(g_pm_locked_symbols, n + 1);
-   g_pm_locked_symbols[n] = symbol;
-   return(true);
-  }
-
-inline void PM_ReleaseLock(const string symbol)
-  {
-   const int n = ArraySize(g_pm_locked_symbols);
-   for(int i = 0; i < n; ++i)
-     {
-      if(g_pm_locked_symbols[i] == symbol)
-        {
-         for(int j = i; j < n - 1; ++j)
-            g_pm_locked_symbols[j] = g_pm_locked_symbols[j + 1];
-         ArrayResize(g_pm_locked_symbols, n - 1);
-         return;
-        }
-     }
-  }
-
-inline bool PM_IsLossSideSL(const PositionSnapshot &pos)
+inline bool PM_IsLossSideSL(const PositionInfo &pos)
   {
    if(pos.sl <= 0.0 || pos.open_price <= 0.0)
       return(false);
    return(pos.is_long ? (pos.sl < pos.open_price) : (pos.sl > pos.open_price));
   }
 
-inline int PM_GetOrCreateTrackIndex(const PositionSnapshot &pos)
+inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
   {
    const int n = ArraySize(g_pm_tracks);
    for(int i = 0; i < n; ++i)
@@ -71,7 +44,7 @@ inline int PM_GetOrCreateTrackIndex(const PositionSnapshot &pos)
      }
 
    ArrayResize(g_pm_tracks, n + 1);
-   g_pm_tracks[n] = PMPositionTrack();
+   g_pm_tracks[n].Reset();
    g_pm_tracks[n].ticket = pos.ticket;
    if(PM_IsLossSideSL(pos))
       g_pm_tracks[n].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
@@ -80,7 +53,7 @@ inline int PM_GetOrCreateTrackIndex(const PositionSnapshot &pos)
 
 inline void PM_PruneTracks()
   {
-   PositionSnapshot all_pos[];
+   PositionInfo all_pos[];
    const int np = Exec_GetCachedPositions("", all_pos);
    const int nt = ArraySize(g_pm_tracks);
    int write = 0;
@@ -108,64 +81,91 @@ inline void PM_PruneTracks()
       ArrayResize(g_pm_tracks, write);
   }
 
+inline double PM_GetCachedATR(const string symbol, const ENUM_TIMEFRAMES tf, const int period)
+  {
+   if(period <= 0)
+      return(0.0);
+
+   const datetime bar0 = Market_BarTime(symbol, tf, 0);
+   if(bar0 > 0 &&
+      g_pm_atr_symbol == symbol &&
+      g_pm_atr_tf == tf &&
+      g_pm_atr_period == period &&
+      g_pm_atr_bar_time == bar0 &&
+      g_pm_atr_val > 0.0)
+      return(g_pm_atr_val);
+
+   MqlRates rates[];
+   const int bars_need = period * 3 + 10;
+   if(!Market_GetRates(symbol, tf, bars_need, rates))
+      return(0.0);
+
+   const double atr = TSB::CalcATR(rates, period, 1);
+   if(atr > 0.0)
+     {
+      g_pm_atr_symbol   = symbol;
+      g_pm_atr_tf       = tf;
+      g_pm_atr_period   = period;
+      g_pm_atr_bar_time = bar0;
+      g_pm_atr_val      = atr;
+     }
+   return(atr);
+  }
+
 inline void PM_ClearState()
   {
-   ArrayResize(g_pm_locked_symbols, 0);
    ArrayResize(g_pm_tracks, 0);
+   g_pm_atr_symbol   = "";
+   g_pm_atr_tf       = PERIOD_CURRENT;
+   g_pm_atr_period   = 0;
+   g_pm_atr_bar_time = 0;
+   g_pm_atr_val      = 0.0;
   }
 
 // Deterministic waterfall: Forced Exit -> Pending TTL -> Bracket Re-Arm -> Strategy Exit/Reverse -> BE & Trail.
 inline bool PM_Step(const string symbol,
                     const ENUM_TIMEFRAMES tf,
                     const MarketSnapshot &mkt,
+                    const datetime server_now,
+                    const PMConfig &cfg,
                     PMStepResult &res)
   {
-   res = PMStepResult();
+   res.Reset();
    if(symbol == "")
-      return(false);
-
-   if(!PM_AcquireLock(symbol))
       return(false);
 
    Telemetry st;
    State_Get(st);
 
-   // 1. Forced exits always supersede everything else.
+   // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(st.kill_active)
      {
-      PM_ExecuteForcedExit(symbol, XR_Kill, st.kill_reason);
+      if(Exec_HasOpenExposure(symbol))
+         PM_ExecuteForcedExit(symbol, XR_Kill, st.kill_reason);
       res.worked = true;
       PM_PruneTracks();
-      PM_ReleaseLock(symbol);
       return(true);
      }
-   if(INP_PMFlattenOnSessionEnd && !mkt.session_open && Exec_HasOpenPosition(symbol))
+   if(cfg.flatten_on_session_end && mkt.data_valid && mkt.broker_session_open &&
+      !mkt.session_open && Exec_HasOpenExposure(symbol))
      {
       PM_ExecuteForcedExit(symbol, XR_SessionEnd, "SESSION_CLOSED");
       res.worked = true;
       PM_PruneTracks();
-      PM_ReleaseLock(symbol);
       return(true);
      }
-   if(State_HasHealth((uint)HF_ErrorStorm) && Exec_HasOpenPosition(symbol))
+   if(State_HasHealth((uint)HF_ErrorStorm) && Exec_HasOpenExposure(symbol))
      {
       PM_ExecuteForcedExit(symbol, XR_ErrorStorm, "ERROR_STORM");
       res.worked = true;
       PM_PruneTracks();
-      PM_ReleaseLock(symbol);
-      return(true);
-     }
-   if(State_HasHealth((uint)HF_DailyDDReached) && INP_StateKillOnDailyDD && Exec_HasOpenPosition(symbol))
-     {
-      PM_ExecuteForcedExit(symbol, XR_DailyDD, "DAILY_DD_REACHED");
-      res.worked = true;
-      PM_PruneTracks();
-      PM_ReleaseLock(symbol);
       return(true);
      }
 
-   // 2. Pending order TTL housekeeping.
-   res.cancels_executed = PM_CancelStaleOrders(symbol, mkt.time, INP_PMDefaultPendingTTLSec);
+   const datetime clock_now = (server_now > 0 ? server_now : mkt.time);
+
+   // 2. Pending order TTL housekeeping (uses server_now so quiet symbols still expire orders).
+   res.cancels_executed = PM_CancelStaleOrders(symbol, clock_now, cfg.default_pending_ttl_sec);
    if(res.cancels_executed > 0)
      {
       res.worked = true;
@@ -173,29 +173,20 @@ inline bool PM_Step(const string symbol,
       Exec_Reconcile(rep);
      }
 
-   PositionSnapshot positions[];
+   PositionInfo positions[];
    const int np = Exec_GetCachedPositions(symbol, positions);
    PM_PruneTracks();
 
    if(np <= 0)
-     {
-      PM_ReleaseLock(symbol);
       return(res.worked);
-     }
 
-   const PMTrailConfig trail_cfg = PM_BuildTrailConfig();
    double atr_value = 0.0;
-   if(trail_cfg.mode == PM_TRAIL_ATR && INP_PMTrailATRPeriod > 0)
-     {
-      MqlRates rates[];
-      const int bars_need = INP_PMTrailATRPeriod * 3 + 10;
-      if(Market_GetRates(symbol, tf, bars_need, rates))
-         atr_value = TSB::CalcATR(rates, INP_PMTrailATRPeriod, 1);
-     }
+   if(cfg.trail.mode == PM_TRAIL_ATR && cfg.trail_atr_period > 0)
+      atr_value = PM_GetCachedATR(symbol, tf, cfg.trail_atr_period);
 
    for(int i = 0; i < np; ++i)
      {
-      const PositionSnapshot pos = positions[i];
+      PositionInfo pos = positions[i];
 
       // 3. Deferred bracket re-arming.
       if(pos.bracket_deferred)
@@ -207,7 +198,10 @@ inline bool PM_Step(const string symbol,
             break;
            }
          bool emergency_closed = false;
-         const RetInfo rearm_ret = PM_RearmBrackets(pos, mkt, INP_PMMaxBracketRetries, emergency_closed);
+         RetInfo rearm_ret = PM_RearmBrackets(pos, mkt, clock_now,
+                                              cfg.max_bracket_retries,
+                                              cfg.rearm_interval_sec,
+                                              emergency_closed);
          res.worked = true;
          if(emergency_closed)
            {
@@ -215,36 +209,27 @@ inline bool PM_Step(const string symbol,
                res.exits_executed++;
             else if(rearm_ret.code != RC_SKIPPED)
                State_RecordError(rearm_ret);
+            ReconcileReport rep;
+            Exec_Reconcile(rep);
            }
          else if(rearm_ret.code == RC_OK)
            {
             res.rearms_executed++;
+            ReconcileReport rep;
+            Exec_Reconcile(rep);
            }
          else if(rearm_ret.code != RC_SKIPPED && rearm_ret.code != RC_KILL_ACTIVE)
            {
             State_RecordError(rearm_ret);
            }
-         ReconcileReport rep;
-         Exec_Reconcile(rep);
          continue;
         }
 
       // 4. Strategy exit / reverse advice (takes precedence over trailing).
-      PositionContext pctx;
-      pctx.ticket     = pos.ticket;
-      pctx.symbol     = pos.symbol;
-      pctx.is_long    = pos.is_long;
-      pctx.volume     = pos.volume;
-      pctx.open_price = pos.open_price;
-      pctx.sl         = pos.sl;
-      pctx.tp         = pos.tp;
-      pctx.open_time  = pos.open_time;
-      pctx.magic      = pos.magic;
-
       ExitAdvice adv;
-      if(Signals_AdviseExit(pctx, tf, mkt, adv) && adv.exit_now)
+      if(Signals_AdviseExit(pos, tf, mkt, adv) && adv.exit_now)
         {
-         PM_ProcessStrategyExit(pos, adv, mkt, INP_PortfolioAllowHedgingSymbol, res);
+         PM_ProcessStrategyExit(pos, adv, mkt, cfg.allow_hedging, res);
          continue;
         }
 
@@ -256,20 +241,15 @@ inline bool PM_Step(const string symbol,
          break;
         }
 
-      static string last_trail_skip_key = "";
       const int t_idx = PM_GetOrCreateTrackIndex(pos);
-      const PMTrailDecision dec = PM_ComputeNextSL(pos, mkt, atr_value, trail_cfg, g_pm_tracks[t_idx], mkt.time);
+      PMTrailDecision dec = PM_ComputeNextSL(pos, mkt, atr_value, cfg.trail, g_pm_tracks[t_idx], clock_now);
       if(dec.should_modify)
         {
-         const RetInfo mod_ret = Exec_AttachOrModify(pos.ticket, pos.symbol, dec.new_sl, dec.new_tp);
+         RetInfo mod_ret = Exec_AttachOrModify(pos.ticket, pos.symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
-            last_trail_skip_key = "";
-            const bool is_be = (trail_cfg.be_trigger_r > 0.0 && g_pm_tracks[t_idx].initial_risk_dist > 0.0 &&
-                                (pos.is_long
-                                 ? (mkt.bid - pos.open_price + 1e-12 >= trail_cfg.be_trigger_r * g_pm_tracks[t_idx].initial_risk_dist)
-                                 : (pos.open_price - mkt.ask + 1e-12 >= trail_cfg.be_trigger_r * g_pm_tracks[t_idx].initial_risk_dist)));
-            PM_RecordModify(g_pm_tracks[t_idx], mkt.time, is_be);
+            g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
+            PM_RecordModify(g_pm_tracks[t_idx], clock_now, dec.is_be_move);
             res.trails_executed++;
             res.worked = true;
             State_RecordSuccess();
@@ -290,38 +270,21 @@ inline bool PM_Step(const string symbol,
               dec.skip_reason == PM_SKIP_MIN_MOVE ||
               dec.skip_reason == PM_SKIP_STOP_LEVEL)
         {
-         const string skip_key = StringFormat("%s|%llu|%d", pos.symbol, pos.ticket, (int)dec.skip_reason);
-         if(skip_key != last_trail_skip_key)
+         if(g_pm_tracks[t_idx].last_skip_reason != dec.skip_reason)
            {
-            last_trail_skip_key = skip_key;
+            g_pm_tracks[t_idx].last_skip_reason = dec.skip_reason;
             Kernel_Log("PM_TRAIL_SKIP", StringFormat("sym=%s ticket=%llu reason=%s",
                        pos.symbol, pos.ticket, PM_SkipToString(dec.skip_reason)));
            }
         }
      }
 
-   PM_ReleaseLock(symbol);
    return(res.worked);
-  }
-
-// Convenience overload matching Interfaces v1 signature.
-inline bool PM_Step(const string symbol)
-  {
-   MarketSnapshot mkt;
-   if(!Market_Snapshot(symbol, mkt))
-      return(false);
-   PMStepResult res;
-   return(PM_Step(symbol, PERIOD_CURRENT, mkt, res));
   }
 
 inline RetInfo PM_ForceExit(const string symbol, const ExitReason reason, const string note)
   {
    return(PM_ExecuteForcedExit(symbol, reason, note));
-  }
-
-inline bool PM_HasOpenPosition(const string symbol)
-  {
-   return(Exec_HasOpenPosition(symbol));
   }
 
 #endif // POSITIONMANAGER_MQH

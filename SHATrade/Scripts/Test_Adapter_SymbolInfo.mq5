@@ -2,8 +2,6 @@
 //| Test_Adapter_SymbolInfo.mq5                                      |
 //| Validates Adapter symbol meta, tick, spread, account, and rates  |
 //+------------------------------------------------------------------+
-#property script_show_inputs
-
 #include "../Include/TradingBlocks/Adapter/AdapterMQL5.mqh"
 #include "../Include/TradingBlocks/Shared/TSB.math.mqh"
 
@@ -57,6 +55,9 @@ void OnStart()
    const AccountMarginMode mode = Adapter_AccountMode();
    Check(mode == AM_Netting || mode == AM_Hedging || mode == AM_Exchange, "Adapter_AccountMode valid enum");
 
+   Check(Adapter_IsTerminalConnected(), "Adapter_IsTerminalConnected returns true");
+   Check(Adapter_IsTradeAllowed(), "Adapter_IsTradeAllowed returns true");
+
    bool session_open = false;
    Check(Adapter_SessionOpen(sym, session_open), "Adapter_SessionOpen succeeds");
    Check(Adapter_ClassifyRetcode(TRADE_RETCODE_POSITION_CLOSED) == RC_SKIPPED, "POSITION_CLOSED maps to RC_SKIPPED");
@@ -66,11 +67,19 @@ void OnStart()
    const bool rates_ok = Adapter_CopyRates(sym, PERIOD_CURRENT, 10, rates);
    Check(rates_ok && ArraySize(rates) == 10, "Adapter_CopyRates copies 10 bars");
    Check(rates_ok && rates[0].time >= rates[9].time, "Adapter_CopyRates returns series order");
+   Check(Adapter_BarTime(sym, PERIOD_CURRENT, 0) > 0, "Adapter_BarTime returns non-zero");
+   if(rates_ok)
+      Check(Adapter_BarsSince(sym, PERIOD_CURRENT, rates[5].time, rates[0].time) >= 0, "Adapter_BarsSince returns valid bar count");
+
    Check(MathAbs(TSB::FloorToStep(0.30, 0.01) - 0.30) < 1e-9, "TSB::FloorToStep avoids fp underflow");
    Check(MathAbs(TSB::FloorToStep(0.309, 0.01) - 0.30) < 1e-9, "TSB::FloorToStep floors downward");
-   Check(MathAbs(TSB::PointsToPrice(50.0, 0.0001, true) - 0.005) < 1e-9, "TSB::PointsToPrice add");
-   Check(MathAbs(TSB::PointsToPrice(50.0, 0.0001, false) + 0.005) < 1e-9, "TSB::PointsToPrice sub");
-   Check(TSB::IsOwnedMagic(TSB::MagicFor("STRAT_A", 900000), 900000), "TSB::IsOwnedMagic accepts hashed magic");
+   Check(MathAbs(TSB::PointsToOffset(50.0, 0.0001, true) - 0.005) < 1e-9, "TSB::PointsToOffset add");
+   Check(MathAbs(TSB::PointsToOffset(50.0, 0.0001, false) + 0.005) < 1e-9, "TSB::PointsToOffset sub");
+
+   const ulong m_a = TSB::MagicFor("EMA_CROSS", 900000);
+   const ulong m_b = TSB::MagicFor("EMA_CROSS", 900100);
+   Check(TSB::IsOwnedMagic(m_a, 900000), "TSB::IsOwnedMagic accepts own magic");
+   Check(!TSB::IsOwnedMagic(m_b, 900000), "TSB::IsOwnedMagic isolates chart magic spans (100)");
    Check(!TSB::IsOwnedMagic(0, 900000), "TSB::IsOwnedMagic rejects manual magic=0");
 
    PrintFormat("Test_Adapter_SymbolInfo SUMMARY: passed=%d failed=%d -> %s",

@@ -1,16 +1,22 @@
 //+------------------------------------------------------------------+
-//| Logger.mqh                                                       |
-//| Structured single-line logger (terminal + optional CSV file)     |
+//| TSB.logger.mqh                                                   |
+//| Structured single-line logger (terminal + optional logs/ CSV)    |
 //+------------------------------------------------------------------+
-#ifndef LOGGER_MQH
-#define LOGGER_MQH
+#ifndef TSB_LOGGER_MQH
+#define TSB_LOGGER_MQH
 
-#include "../Shared/TSB.util.mqh"
-#include "../Adapter/AdapterMQL5.mqh"
+#include "TSB.util.mqh"
 
-static string g_log_run_id  = "INIT";
-static int    g_log_handle  = INVALID_HANDLE;
-static bool   g_log_to_file = false;
+static string   g_log_run_id  = "INIT";
+static int      g_log_handle  = INVALID_HANDLE;
+static bool     g_log_to_file = false;
+static datetime g_log_now     = 0;
+
+inline void Logger_SetTime(const datetime now)
+  {
+   if(now > 0)
+      g_log_now = now;
+  }
 
 inline void Logger_Deinit()
   {
@@ -30,18 +36,19 @@ inline void Logger_Init(const string run_id, const bool to_file)
 
    if(to_file)
      {
-      const string fname = "SHATrade_" + g_log_run_id + ".csv";
+      FolderCreate("logs");
+      const string fname = "logs/SHATrade_" + g_log_run_id + ".csv";
       g_log_handle = FileOpen(fname, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ',');
       if(g_log_handle != INVALID_HANDLE)
          FileWrite(g_log_handle, "timestamp", "run_id", "event", "details");
       else
-         PrintFormat("[SHATrade] LOGGER_FILE_FAIL file=%s err=%d", fname, Adapter_LastError());
+         PrintFormat("[SHATrade] LOGGER_FILE_FAIL file=%s err=%d", fname, GetLastError());
      }
   }
 
 inline void Kernel_Log(const string event, const string details = "")
   {
-   const string ts = TSB::TimeISO(Adapter_TradeServerTime());
+   const string ts = TSB::TimeISO(g_log_now);
    PrintFormat("[SHATrade] ts=%s run=%s ev=%s %s", ts, g_log_run_id, event, details);
    if(g_log_to_file && g_log_handle != INVALID_HANDLE)
      {
@@ -52,4 +59,4 @@ inline void Kernel_Log(const string event, const string details = "")
      }
   }
 
-#endif // LOGGER_MQH
+#endif // TSB_LOGGER_MQH

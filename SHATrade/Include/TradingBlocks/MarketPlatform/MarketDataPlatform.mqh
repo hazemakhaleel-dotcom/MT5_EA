@@ -1,12 +1,11 @@
 //+------------------------------------------------------------------+
 //| MarketDataPlatform.mqh                                           |
-//| Adapter-backed cached SymbolMeta, atomic Tick, and rates gateway |
+//| Adapter-backed cached SymbolMeta, session cache, atomic Snapshot |
 //+------------------------------------------------------------------+
 #ifndef MARKETDATAPLATFORM_MQH
 #define MARKETDATAPLATFORM_MQH
 
 #include "Market.types.mqh"
-#include "Market.inputs.mqh"
 #include "../Adapter/AdapterMQL5.mqh"
 #include "../Shared/TSB.math.mqh"
 
@@ -17,23 +16,55 @@ struct MarketMetaEntry
    datetime   fetched_at;
 
    MarketMetaEntry()
-     : symbol(""),
-       meta(),
-       fetched_at(0)
      {
+      Reset();
+     }
+
+   void Reset()
+     {
+      symbol     = "";
+      meta.Reset();
+      fetched_at = 0;
      }
   };
 
-static MarketMetaEntry g_market_cache[];
+struct MarketSessionEntry
+  {
+   string symbol;
+   long   minute_key;
+   bool   broker_open;
+
+   MarketSessionEntry()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      symbol      = "";
+      minute_key  = -1;
+      broker_open = false;
+     }
+  };
+
+static MarketConfig       g_market_cfg;
+static MarketMetaEntry    g_market_cache[];
+static MarketSessionEntry g_session_cache[];
+
+inline void Market_Configure(const MarketConfig &cfg)
+  {
+   g_market_cfg = cfg;
+  }
 
 inline void Market_ClearCache()
   {
    ArrayResize(g_market_cache, 0);
+   ArrayResize(g_session_cache, 0);
   }
 
 inline bool Market_GetCachedMeta(const string symbol, const datetime now, SymbolMeta &out)
   {
-   const int ttl = (INP_MarketMetaCacheSec > 0 ? INP_MarketMetaCacheSec : 0);
+   const int ttl = (g_market_cfg.meta_cache_sec > 0 ? g_market_cfg.meta_cache_sec : 0);
    const int n = ArraySize(g_market_cache);
    int idx = -1;
 
@@ -46,14 +77,17 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
         }
      }
 
-   if(idx >= 0 && ttl > 0 && now > 0 && g_market_cache[idx].fetched_at > 0 &&
-      ((long)now - (long)g_market_cache[idx].fetched_at) < ttl &&
-      g_market_cache[idx].meta.point > 0.0 &&
-      g_market_cache[idx].meta.lot_step > 0.0 &&
-      g_market_cache[idx].meta.min_lot > 0.0)
+   if(idx >= 0 && ttl > 0 && now > 0 && g_market_cache[idx].fetched_at > 0)
      {
-      out = g_market_cache[idx].meta;
-      return(true);
+      const long age = (long)now - (long)g_market_cache[idx].fetched_at;
+      if(age >= 0 && age < ttl &&
+         g_market_cache[idx].meta.point > 0.0 &&
+         g_market_cache[idx].meta.lot_step > 0.0 &&
+         g_market_cache[idx].meta.min_lot > 0.0)
+        {
+         out = g_market_cache[idx].meta;
+         return(true);
+        }
      }
 
    SymbolMeta fresh;
@@ -72,15 +106,48 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    return(true);
   }
 
+inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
+  {
+   const long minute_key = (now > 0 ? ((long)now / 60) : -1);
+   const int n = ArraySize(g_session_cache);
+   int idx = -1;
+
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_session_cache[i].symbol == symbol)
+        {
+         idx = i;
+         break;
+        }
+     }
+
+   if(idx >= 0 && minute_key >= 0 && g_session_cache[idx].minute_key == minute_key)
+      return(g_session_cache[idx].broker_open);
+
+   bool broker_open = false;
+   Adapter_SessionOpen(symbol, broker_open);
+
+   if(idx < 0)
+     {
+      idx = n;
+      ArrayResize(g_session_cache, n + 1);
+      g_session_cache[idx].Reset();
+      g_session_cache[idx].symbol = symbol;
+     }
+   g_session_cache[idx].minute_key  = minute_key;
+   g_session_cache[idx].broker_open = broker_open;
+   return(broker_open);
+  }
+
 inline bool Market_InCustomSessionWindow(const datetime now)
   {
-   if(!INP_MarketUseSessionFilter)
+   if(!g_market_cfg.use_session_filter)
       return(true);
    if(now <= 0)
       return(true);
 
-   const int start_h = (int)TSB::Clamp((double)INP_MarketSessionStartHour, 0.0, 23.0);
-   const int end_h   = (int)TSB::Clamp((double)INP_MarketSessionEndHour, 0.0, 24.0);
+   const int start_h = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0);
+   const int end_h   = (int)TSB::Clamp((double)g_market_cfg.session_end_hour, 0.0, 24.0);
    if(start_h <= 0 && end_h >= 24)
       return(true);
    if(start_h == end_h)
@@ -102,13 +169,14 @@ inline bool Market_InitSymbol(const string symbol, const ENUM_TIMEFRAMES tf)
       return(false);
 
    MqlRates rates[];
-   const int preload = (INP_MarketDefaultBars > 0 ? INP_MarketDefaultBars : 100);
-   return(Adapter_CopyRates(symbol, tf, preload, rates));
+   const int preload = (g_market_cfg.default_bars > 0 ? g_market_cfg.default_bars : 100);
+   const int min_ok  = (preload < 10 ? preload : 10);
+   return(Adapter_CopyRatesAtLeast(symbol, tf, preload, min_ok, rates));
   }
 
 inline bool Market_Snapshot(const string symbol, MarketSnapshot &out)
   {
-   out = MarketSnapshot();
+   out.Reset();
    out.symbol = symbol;
 
    const datetime server_now = Adapter_TradeServerTime();
@@ -124,22 +192,20 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out)
       return(false);
      }
 
-   out.time         = (tick.time > 0 ? tick.time : server_now);
-   out.bid          = tick.bid;
-   out.ask          = tick.ask;
-   out.latency_ms   = tick.latency_ms;
-   out.spread_pts   = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
-   out.account_mode = Adapter_AccountMode();
-
-   bool broker_open = false;
-   Adapter_SessionOpen(symbol, broker_open);
-   out.session_open = (broker_open && Market_InCustomSessionWindow(server_now));
+   out.time                = (tick.time > 0 ? tick.time : server_now);
+   out.bid                 = tick.bid;
+   out.ask                 = tick.ask;
+   out.latency_ms          = tick.latency_ms;
+   out.spread_pts          = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
+   out.account_mode        = Adapter_AccountMode();
+   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now);
+   out.session_open        = (out.broker_session_open && Market_InCustomSessionWindow(server_now));
 
    bool stale = false;
-   if(INP_MarketMaxStaleSec > 0 && server_now > 0 && tick.time > 0)
+   if(g_market_cfg.max_stale_sec > 0 && server_now > 0 && tick.time > 0)
      {
       const long age = (long)server_now - (long)tick.time;
-      if(age > (long)INP_MarketMaxStaleSec)
+      if(age > (long)g_market_cfg.max_stale_sec)
          stale = true;
      }
 
@@ -153,6 +219,26 @@ inline bool Market_GetRates(const string symbol,
                             MqlRates &out[])
   {
    return(Adapter_CopyRates(symbol, tf, bars, out));
+  }
+
+inline int Market_PeriodSeconds(const ENUM_TIMEFRAMES tf)
+  {
+   return(Adapter_PeriodSeconds(tf));
+  }
+
+inline datetime Market_BarTime(const string symbol,
+                               const ENUM_TIMEFRAMES tf,
+                               const int shift = 0)
+  {
+   return(Adapter_BarTime(symbol, tf, shift));
+  }
+
+inline int Market_BarsSince(const string symbol,
+                            const ENUM_TIMEFRAMES tf,
+                            const datetime from_time,
+                            const datetime to_time)
+  {
+   return(Adapter_BarsSince(symbol, tf, from_time, to_time));
   }
 
 #endif // MARKETDATAPLATFORM_MQH

@@ -6,10 +6,9 @@
 #define RUNTIMEKERNEL_MQH
 
 #include "Kernel.types.mqh"
-#include "Kernel.inputs.mqh"
-#include "Logger.mqh"
 #include "../Shared/TSB.ids.mqh"
 #include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.logger.mqh"
 #include "../Adapter/AdapterMQL5.mqh"
 #include "../State/StateManager.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
@@ -20,88 +19,111 @@
 #include "../Execution/ExecutionOMS.mqh"
 #include "../PositionManager/PositionManager.mqh"
 
+static KernelConfig  g_kernel_cfg;
 static KernelContext g_kernel_ctx;
-
-inline string Kernel_ResolveSymbol()
-  {
-   return(INP_KernelSymbol != "" ? INP_KernelSymbol : Adapter_ChartSymbol());
-  }
-
-inline ENUM_TIMEFRAMES Kernel_ResolveTF()
-  {
-   if(INP_KernelTimeframe != PERIOD_CURRENT)
-      return(INP_KernelTimeframe);
-   if(INP_MarketDefaultTF != PERIOD_CURRENT)
-      return(INP_MarketDefaultTF);
-   return(Adapter_ChartPeriod());
-  }
+static string        g_kernel_last_gate_reason   = "";
+static bool          g_kernel_latency_high_logged = false;
+static datetime      g_kernel_last_entry_bar     = 0;
+static datetime      g_kernel_kill_next_try      = 0;
+static int           g_kernel_kill_backoff_sec   = 2;
 
 inline ulong Kernel_MagicBase()
   {
-   return(TSB::MagicBase(INP_KernelMagicBase));
+   return(TSB::MagicBase(g_kernel_cfg.magic_base));
   }
 
-inline ExecPolicy Kernel_BuildExecPolicy()
+inline void Kernel_GetContext(KernelContext &out)
   {
-   ExecPolicy pol;
-   pol.deviation_pts    = INP_ExecMaxDeviationPts;
-   pol.max_spread_pts   = INP_ExecMaxSpreadPts;
-   pol.filling          = INP_ExecPreferredFilling;
-   pol.auto_filling     = INP_ExecAutoFilling;
-   pol.max_retries      = INP_ExecMaxRetries;
-   pol.retry_backoff_ms = INP_ExecRetryBackoffMs;
-   pol.fill_poll_ms     = INP_ExecFillPollMs;
-   return(pol);
+   out = g_kernel_ctx;
   }
 
 inline void Kernel_TriggerKill(const string reason)
   {
    State_SetKill(true, reason);
+   g_kernel_kill_next_try    = 0;
+   g_kernel_kill_backoff_sec = 2;
+   Logger_SetTime(Adapter_TradeServerTime());
    Kernel_Log("KILL_ON", StringFormat("reason=%s", reason));
-   PM_ForceExit("", XR_Kill, reason);
-   ReconcileReport rep;
-   Exec_Reconcile(rep, Kernel_MagicBase(), INP_KernelFilterMagic);
+   if(Exec_HasOpenExposure(g_kernel_ctx.symbol))
+     {
+      PM_ForceExit(g_kernel_ctx.symbol, XR_Kill, reason);
+      ReconcileReport rep;
+      Exec_Reconcile(rep);
+     }
   }
 
-inline void Kernel_TogglePause(const bool paused, const string reason)
+inline void Kernel_ClearKill(const string reason = "MANUAL")
+  {
+   State_SetKill(false, "");
+   g_kernel_kill_next_try    = 0;
+   g_kernel_kill_backoff_sec = 2;
+   Logger_SetTime(Adapter_TradeServerTime());
+   Kernel_Log("KILL_OFF", StringFormat("reason=%s", reason));
+  }
+
+inline void Kernel_ResetErrorStorm(const string reason = "MANUAL")
+  {
+   State_ResetErrorStorm();
+   Logger_SetTime(Adapter_TradeServerTime());
+   Kernel_Log("ERROR_STORM_RESET", StringFormat("reason=%s", reason));
+  }
+
+inline void Kernel_TogglePause(const bool paused, const string reason = "")
   {
    State_SetPause(paused, reason);
+   Logger_SetTime(Adapter_TradeServerTime());
    Kernel_Log("PAUSE_TOGGLE", StringFormat("paused=%d reason=%s", (paused ? 1 : 0), reason));
   }
 
-inline bool Kernel_Init()
+inline bool Kernel_Init(const KernelConfig &cfg)
   {
-   const datetime now = Adapter_TradeServerTime();
-   const ulong seed   = (now > 0 ? (ulong)now : Adapter_GetTickCountMs());
-   const string run_id = StringFormat("R%llu", seed);
+   g_kernel_cfg = cfg;
+   const datetime now  = Adapter_TradeServerTime();
+   const ulong    seed = (now > 0 ? (ulong)now : Adapter_GetTickCountMs());
+   const string   run_id = StringFormat("R%llu", seed);
 
-   Logger_Init(run_id, INP_KernelLogToFile);
+   Logger_Init(run_id, g_kernel_cfg.log_to_file);
+   Logger_SetTime(now);
 
-   g_kernel_ctx = KernelContext();
-   g_kernel_ctx.symbol    = Kernel_ResolveSymbol();
-   g_kernel_ctx.timeframe = Kernel_ResolveTF();
+   g_kernel_ctx.Reset();
+   g_kernel_ctx.symbol    = (g_kernel_cfg.symbol != "" ? g_kernel_cfg.symbol : Adapter_ChartSymbol());
+   g_kernel_ctx.timeframe = (g_kernel_cfg.timeframe != PERIOD_CURRENT ? g_kernel_cfg.timeframe : Adapter_ChartPeriod());
    g_kernel_ctx.run_id    = run_id;
    g_kernel_ctx.now       = now;
 
+   g_kernel_last_gate_reason    = "";
+   g_kernel_latency_high_logged = false;
+   g_kernel_last_entry_bar      = 0;
+   g_kernel_kill_next_try       = 0;
+   g_kernel_kill_backoff_sec    = 2;
+
+   Market_Configure(g_kernel_cfg.market_cfg);
    Market_ClearCache();
    Exec_ClearCache();
-   Exec_SetMagicFilter(Kernel_MagicBase(), INP_KernelFilterMagic);
+   Exec_SetScope(g_kernel_ctx.symbol, Kernel_MagicBase(), g_kernel_cfg.filter_magic);
+   Exec_SetPolicy(g_kernel_cfg.exec_pol);
    PM_ClearState();
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    Adapter_AccountInfo(equity, balance, margin_free);
-   State_Init(equity, now);
+   State_Init(g_kernel_cfg.state_cfg, equity, now);
 
-   if(INP_KernelStartPaused)
+   if(g_kernel_cfg.start_paused)
+     {
       State_SetPause(true, "INPUT_START_PAUSED");
-   if(INP_KernelStartKill)
+      Kernel_Log("PAUSE_TOGGLE", "paused=1 reason=INPUT_START_PAUSED");
+     }
+   if(g_kernel_cfg.start_kill)
+     {
       State_SetKill(true, "INPUT_START_KILL");
+      Kernel_Log("KILL_ON", "reason=INPUT_START_KILL");
+     }
 
    if(!Market_InitSymbol(g_kernel_ctx.symbol, g_kernel_ctx.timeframe))
       Kernel_Log("KERNEL_WARN", StringFormat("sym=%s msg=PRELOAD_INCOMPLETE", g_kernel_ctx.symbol));
 
    ReconcileReport rep;
-   Exec_Reconcile(rep, Kernel_MagicBase(), INP_KernelFilterMagic);
+   Exec_Reconcile(rep);
 
    g_kernel_ctx.initialized = true;
    Kernel_Log("KERNEL_INIT", StringFormat("sym=%s tf=%d entry_blocks=%d exit_blocks=%d equity=%.2f magic_base=%llu",
@@ -115,6 +137,7 @@ inline bool Kernel_Deinit(const int reason = 0)
   {
    if(g_kernel_ctx.initialized)
      {
+      Logger_SetTime(Adapter_TradeServerTime());
       Telemetry st;
       State_Get(st);
       Kernel_Log("KERNEL_DEINIT", StringFormat("reason=%d ticks=%d entries=%d exits=%d pnl=%.2f errors=%d",
@@ -126,45 +149,62 @@ inline bool Kernel_Deinit(const int reason = 0)
    return(true);
   }
 
-inline bool Kernel_RunCycle()
+inline bool Kernel_RunCycle(const bool from_timer)
   {
    if(!g_kernel_ctx.initialized)
       return(false);
 
-   State_IncTick();
+   if(!from_timer)
+      State_IncTick();
 
-   const string sym         = g_kernel_ctx.symbol;
-   const ENUM_TIMEFRAMES tf = g_kernel_ctx.timeframe;
-   const ulong magic_base   = Kernel_MagicBase();
+   const string          sym        = g_kernel_ctx.symbol;
+   const ENUM_TIMEFRAMES tf         = g_kernel_ctx.timeframe;
+   const ulong           magic_base = Kernel_MagicBase();
 
-   // 1. Reconcile broker vs OMS cache (single source of truth).
-   ReconcileReport recon;
-   Exec_Reconcile(recon, magic_base, INP_KernelFilterMagic);
-
-   // 2. Refresh account metrics & connection health.
+   // 1. Reconcile broker vs OMS cache (single source of truth, scoped to this instance).
    const datetime server_now = Adapter_TradeServerTime();
+   Logger_SetTime(server_now);
+
+   ReconcileReport recon;
+   Exec_Reconcile(recon);
+
+   // 2. Refresh account metrics, telemetry, network connectivity & trade permissions.
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    if(Adapter_AccountInfo(equity, balance, margin_free))
-      State_UpdateAccount(equity, balance, margin_free, server_now);
+      State_UpdateAccount(equity, server_now);
 
-   if(!Adapter_IsConnected())
+   if(!Adapter_IsTerminalConnected())
       State_AddHealth(HF_Disconnected);
    else
       State_ClearHealth(HF_Disconnected);
 
-   // 3. Snapshot market data & run tick latency probe.
+   if(!Adapter_IsTradeAllowed())
+      State_AddHealth(HF_TradeDisabled);
+   else
+      State_ClearHealth(HF_TradeDisabled);
+
+   // 3. Snapshot market data & log tick latency transitions (edge-triggered).
    MarketSnapshot mkt;
    const bool snap_ok = Market_Snapshot(sym, mkt);
    State_RecordLatency(mkt.latency_ms);
-   if(State_HasHealth((uint)HF_LatencyHigh))
+   const bool latency_high = State_HasHealth((uint)HF_LatencyHigh);
+   if(latency_high && !g_kernel_latency_high_logged)
+     {
+      g_kernel_latency_high_logged = true;
       Kernel_Log("HEALTH_LATENCY_WARN", StringFormat("sym=%s latency_ms=%llu", sym, mkt.latency_ms));
+     }
+   else if(!latency_high)
+     {
+      g_kernel_latency_high_logged = false;
+     }
 
    if(!snap_ok || !mkt.data_valid)
       State_AddHealth(HF_DataStale);
    else
       State_ClearHealth(HF_DataStale);
 
-   if(snap_ok && INP_ExecMaxSpreadPts > 0.0 && mkt.spread_pts > INP_ExecMaxSpreadPts)
+   if(snap_ok && g_kernel_cfg.exec_pol.max_spread_pts > 0.0 &&
+      mkt.spread_pts > g_kernel_cfg.exec_pol.max_spread_pts)
       State_AddHealth(HF_SpreadTooWide);
    else if(snap_ok)
       State_ClearHealth(HF_SpreadTooWide);
@@ -173,19 +213,48 @@ inline bool Kernel_RunCycle()
    g_kernel_ctx.is_session_open = mkt.session_open;
    g_kernel_ctx.spread          = mkt.spread_pts;
 
-   // 4. Gate Pass A (before PM): only Kill redirects to full flatten.
+   State_MaybeLogTelemetry(server_now);
+
+   // 4. Gate Pass A (before PM): Kill flattens scoped exposure with retry backoff.
    Telemetry st;
    State_Get(st);
    if(st.kill_active)
      {
-      PM_ForceExit("", XR_Kill, st.kill_reason);
-      ReconcileReport post_kill;
-      Exec_Reconcile(post_kill, magic_base, INP_KernelFilterMagic);
+      if(Exec_HasOpenExposure(sym))
+        {
+         if(server_now >= g_kernel_kill_next_try)
+           {
+            RetInfo fret = PM_ForceExit(sym, XR_Kill, st.kill_reason);
+            ReconcileReport post_kill;
+            Exec_Reconcile(post_kill);
+            if(Exec_HasOpenExposure(sym) && fret.code != RC_OK && fret.code != RC_SKIPPED)
+              {
+               g_kernel_kill_next_try    = server_now + g_kernel_kill_backoff_sec;
+               g_kernel_kill_backoff_sec = MathMin(30, g_kernel_kill_backoff_sec * 2);
+              }
+            else
+              {
+               g_kernel_kill_next_try    = 0;
+               g_kernel_kill_backoff_sec = 2;
+              }
+           }
+        }
+      else
+        {
+         g_kernel_kill_next_try    = 0;
+         g_kernel_kill_backoff_sec = 2;
+        }
       return(true);
      }
 
+   // Skip PM on invalid/unavailable market snapshots to avoid false session-end/re-arm exits.
    PMStepResult pm_res;
-   PM_Step(sym, tf, mkt, pm_res);
+   if(snap_ok && mkt.data_valid)
+     {
+      PMConfig live_pm = g_kernel_cfg.pm_cfg;
+      live_pm.allow_hedging = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
+      PM_Step(sym, tf, mkt, server_now, live_pm, pm_res);
+     }
 
    // 5. Gate Pass B (before Entry): enforce ALL gates.
    State_Get(st);
@@ -196,6 +265,8 @@ inline bool Kernel_RunCycle()
       block_reason = "PAUSED";
    else if(State_HasHealth((uint)HF_Disconnected))
       block_reason = "DISCONNECTED";
+   else if(State_HasHealth((uint)HF_TradeDisabled))
+      block_reason = "TRADE_DISABLED";
    else if(!snap_ok || !mkt.data_valid || State_HasHealth((uint)HF_DataStale))
       block_reason = "DATA_STALE";
    else if(!mkt.session_open)
@@ -209,18 +280,32 @@ inline bool Kernel_RunCycle()
    else if(State_HasHealth((uint)HF_ReconcileMismatch))
       block_reason = "RECON_MISMATCH";
 
-   static string last_gate_reason = "";
    if(block_reason != "")
      {
-      if(block_reason != last_gate_reason)
+      if(block_reason != g_kernel_last_gate_reason)
         {
-         last_gate_reason = block_reason;
+         g_kernel_last_gate_reason = block_reason;
          Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=%s health=%s",
                     sym, block_reason, TSB::HealthMaskToString(st.health_mask)));
         }
       return(true);
      }
-   last_gate_reason = "";
+   g_kernel_last_gate_reason = "";
+
+   const datetime cur_bar_time = Market_BarTime(sym, tf, 0);
+
+   // Prevent same-bar opposite re-entry when a non-reversal exit just closed a trade.
+   if(pm_res.exits_executed > 0 && !pm_res.reverse_requested)
+     {
+      if(cur_bar_time > 0)
+         g_kernel_last_entry_bar = cur_bar_time;
+      return(true);
+     }
+
+   // Bar-gating: skip redundant entry scans intrabar unless a reversal handoff arrived.
+   if(g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 &&
+      cur_bar_time == g_kernel_last_entry_bar && !pm_res.reverse_requested)
+      return(true);
 
    // 6. Entry Pipeline: Signals -> Risk -> Portfolio -> Execution.
    EntrySignal signals[];
@@ -254,7 +339,11 @@ inline bool Kernel_RunCycle()
      }
 
    if(sig_count <= 0)
+     {
+      if(cur_bar_time > 0)
+         g_kernel_last_entry_bar = cur_bar_time;
       return(true);
+     }
 
    for(int i = 0; i < sig_count; ++i)
      {
@@ -264,50 +353,67 @@ inline bool Kernel_RunCycle()
      }
 
    RiskContext rc;
-   Risk_Bootstrap(rc);
+   Risk_Bootstrap(rc,
+                  g_kernel_cfg.risk_per_trade_pct,
+                  g_kernel_cfg.min_rr,
+                  g_kernel_cfg.min_stop_pts,
+                  g_kernel_cfg.max_margin_pct);
    OrderIntent intents[];
    if(Risk_BuildIntents(rc, signals, magic_base, intents) <= 0)
+     {
+      if(cur_bar_time > 0)
+         g_kernel_last_entry_bar = cur_bar_time;
       return(true);
+     }
 
-   PositionSnapshot existing[];
+   PositionInfo existing[];
    Exec_GetCachedPositions("", existing);
-   OrderSnapshot pending[];
+   OrderInfo pending[];
    Exec_GetCachedOrders("", pending);
 
    PortfolioState ps;
    ps.open_positions       = ArraySize(existing) + ArraySize(pending);
-   ps.max_concurrent       = INP_PortfolioMaxConcurrent;
-   ps.max_per_symbol       = INP_PortfolioMaxPerSymbol;
-   ps.allow_hedging_symbol = INP_PortfolioAllowHedgingSymbol;
+   ps.max_concurrent       = g_kernel_cfg.portfolio_max_concurrent;
+   ps.max_per_symbol       = g_kernel_cfg.portfolio_max_per_symbol;
+   ps.allow_hedging_symbol = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
 
    OrderIntent approved[];
    const int approved_count = Portfolio_SelectIntents(intents, ps, existing, pending, approved);
    if(approved_count <= 0)
+     {
+      if(cur_bar_time > 0)
+         g_kernel_last_entry_bar = cur_bar_time;
       return(true);
+     }
 
-   const ExecPolicy pol = Kernel_BuildExecPolicy();
+   bool any_retryable = false;
    for(int i = 0; i < approved_count; ++i)
      {
       ExecRequest req;
-      req.cand       = approved[i].cand;
+      req.sig        = approved[i].sig;
       req.lots       = approved[i].sizing.lots;
-      req.price      = Exec_IsPendingOrderType(approved[i].cand.order_type)
-                       ? approved[i].cand.entry_price
-                       : (approved[i].cand.side == ES_Long ? mkt.ask : mkt.bid);
+      req.price      = Exec_IsPendingOrderType(approved[i].sig.order_type)
+                       ? approved[i].sig.entry_price
+                       : (approved[i].sig.side == ES_Long ? mkt.ask : mkt.bid);
       req.sl         = approved[i].sizing.sl_price;
       req.tp         = approved[i].sizing.tp_price;
       req.magic      = approved[i].magic;
       req.comment    = approved[i].comment;
-      req.expiration = (approved[i].cand.ttl_sec > 0 ? (mkt.time + approved[i].cand.ttl_sec) : 0);
+      req.expiration = (approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
 
-      const ExecReport report = Exec_PlaceEntry(pol, req);
-      State_RecordExec(report);
+      ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
+      State_RecordExec(report.ret);
+      if(report.ret.code == RC_RETRYABLE || report.ret.msg == "SPREAD_TOO_WIDE")
+         any_retryable = true;
      }
+
+   if(!any_retryable && cur_bar_time > 0)
+      g_kernel_last_entry_bar = cur_bar_time;
 
    if(Exec_IsDirty())
      {
       ReconcileReport post_entry;
-      Exec_Reconcile(post_entry, magic_base, INP_KernelFilterMagic);
+      Exec_Reconcile(post_entry);
      }
 
    return(true);
@@ -315,25 +421,49 @@ inline bool Kernel_RunCycle()
 
 inline bool Kernel_Tick()
   {
-   return(Kernel_RunCycle());
+   return(Kernel_RunCycle(false));
   }
 
 inline bool Kernel_Timer()
   {
-   return(Kernel_RunCycle());
+   return(Kernel_RunCycle(true));
   }
 
 inline void Kernel_OnTradeTransaction(const MqlTradeTransaction &trans,
                                       const MqlTradeRequest &request,
                                       const MqlTradeResult &result)
   {
+   Logger_SetTime(Adapter_TradeServerTime());
+
    if(trans.type == TRADE_TRANSACTION_DEAL_ADD && trans.deal > 0)
      {
       DealInfo info;
       if(Adapter_GetDealInfo(trans.deal, info))
         {
-         if(INP_KernelFilterMagic && !TSB::IsOwnedMagic(info.magic, Kernel_MagicBase()))
+         if(g_kernel_ctx.symbol != "" && info.symbol != g_kernel_ctx.symbol)
             return;
+
+         if(g_kernel_cfg.filter_magic)
+           {
+            const ulong magic_base = Kernel_MagicBase();
+            bool owned = TSB::IsOwnedMagic(info.magic, magic_base);
+            if(!owned && info.position_id > 0)
+              {
+               if(Exec_HasCachedTicket(info.position_id))
+                 {
+                  owned = true;
+                 }
+               else
+                 {
+                  ulong open_magic = 0;
+                  if(Adapter_GetPositionOpenMagic(info.position_id, open_magic) &&
+                     TSB::IsOwnedMagic(open_magic, magic_base))
+                     owned = true;
+                 }
+              }
+            if(!owned)
+               return;
+           }
 
          Exec_MarkDirty();
          if(info.entry == DEAL_ENTRY_IN)

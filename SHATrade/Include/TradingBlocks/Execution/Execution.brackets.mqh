@@ -5,33 +5,39 @@
 #ifndef EXECUTION_BRACKETS_MQH
 #define EXECUTION_BRACKETS_MQH
 
-#include "../MarketPlatform/Market.types.mqh"
+#include "Execution.types.mqh"
+#include "../Shared/TSB.types.mqh"
 
-// Checks whether SL/TP levels satisfy current Bid/Ask StopLevel/FreezeLevel geometry.
-inline bool Exec_CanAttachBracket(const bool is_long,
-                                  const double sl,
-                                  const double tp,
-                                  const MarketSnapshot &mkt)
+// Classifies SL/TP vs live Bid/Ask: INVALID (wrong side/crossed), DEFER (inside StopLevel), OK.
+inline BracketCheckResult Exec_CheckBracketGeometry(const bool is_long,
+                                                    const double sl,
+                                                    const double tp,
+                                                    const MarketSnapshot &mkt)
   {
    if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
-      return(false);
+      return(BRK_CHK_INVALID);
 
-   const double min_dist = (double)MathMax(mkt.meta.stop_level_pts, mkt.meta.freeze_level_pts) * mkt.meta.point;
+   const double min_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
    const double eps      = mkt.meta.point * 1e-6;
+   bool need_defer = false;
 
    if(is_long)
      {
       if(sl > 0.0)
         {
          const double dist = mkt.bid - sl;
-         if(dist <= 0.0 || (dist + eps) < min_dist)
-            return(false);
+         if(dist <= 0.0)
+            return(BRK_CHK_INVALID);
+         if((dist + eps) < min_dist)
+            need_defer = true;
         }
       if(tp > 0.0)
         {
          const double dist = tp - mkt.bid;
-         if(dist <= 0.0 || (dist + eps) < min_dist)
-            return(false);
+         if(dist <= 0.0)
+            return(BRK_CHK_INVALID);
+         if((dist + eps) < min_dist)
+            need_defer = true;
         }
      }
    else
@@ -39,21 +45,34 @@ inline bool Exec_CanAttachBracket(const bool is_long,
       if(sl > 0.0)
         {
          const double dist = sl - mkt.ask;
-         if(dist <= 0.0 || (dist + eps) < min_dist)
-            return(false);
+         if(dist <= 0.0)
+            return(BRK_CHK_INVALID);
+         if((dist + eps) < min_dist)
+            need_defer = true;
         }
       if(tp > 0.0)
         {
          const double dist = mkt.ask - tp;
-         if(dist <= 0.0 || (dist + eps) < min_dist)
-            return(false);
+         if(dist <= 0.0)
+            return(BRK_CHK_INVALID);
+         if((dist + eps) < min_dist)
+            need_defer = true;
         }
      }
 
-   return(true);
+   return(need_defer ? BRK_CHK_DEFER : BRK_CHK_OK);
   }
 
-// Validates pending order entry price and attached SL/TP against StopLevel/FreezeLevel.
+// Checks whether SL/TP levels can be attached immediately against StopLevel.
+inline bool Exec_CanAttachBracket(const bool is_long,
+                                  const double sl,
+                                  const double tp,
+                                  const MarketSnapshot &mkt)
+  {
+   return(Exec_CheckBracketGeometry(is_long, sl, tp, mkt) == BRK_CHK_OK);
+  }
+
+// Validates pending order entry price and attached SL/TP against StopLevel.
 inline bool Exec_ValidatePendingOrder(const ENUM_ORDER_TYPE type,
                                       const double price,
                                       const double sl,
@@ -63,7 +82,7 @@ inline bool Exec_ValidatePendingOrder(const ENUM_ORDER_TYPE type,
    if(price <= 0.0 || mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
       return(false);
 
-   const double min_dist = (double)MathMax(mkt.meta.stop_level_pts, mkt.meta.freeze_level_pts) * mkt.meta.point;
+   const double min_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
    const double eps      = mkt.meta.point * 1e-6;
    bool is_long = true;
 

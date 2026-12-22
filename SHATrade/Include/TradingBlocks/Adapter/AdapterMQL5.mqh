@@ -67,7 +67,7 @@ inline ENUM_ORDER_TYPE_FILLING Adapter_ResolveFilling(const string symbol,
 
 inline bool Adapter_SymbolMeta(const string symbol, SymbolMeta &out)
   {
-   out = SymbolMeta();
+   out.Reset();
    if(symbol == "")
       return(false);
 
@@ -79,30 +79,28 @@ inline bool Adapter_SymbolMeta(const string symbol, SymbolMeta &out)
    if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || point <= 0.0)
       return(false);
 
-   out.symbol            = symbol;
-   out.digits            = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
-   out.point             = point;
-   out.tick_size         = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   out.symbol           = symbol;
+   out.digits           = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   out.point            = point;
+   out.tick_size        = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
    if(out.tick_size <= 0.0)
       out.tick_size = point;
-   out.tick_value        = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-   out.tick_value_loss   = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   out.tick_value       = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   out.tick_value_loss  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
    if(out.tick_value_loss <= 0.0)
       out.tick_value_loss = out.tick_value;
-   out.tick_value_profit = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
-   if(out.tick_value_profit <= 0.0)
-      out.tick_value_profit = out.tick_value;
-   out.contract_size     = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
-   out.lot_step          = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
-   out.min_lot           = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-   out.max_lot           = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
-   out.stop_level_pts    = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
-   out.freeze_level_pts  = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
-   out.filling_modes     = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
-   out.exec_mode         = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
-   out.trade_mode        = (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE);
-   out.trading_allowed   = (out.trade_mode == SYMBOL_TRADE_MODE_FULL);
-   if(out.lot_step <= 0.0 || out.min_lot <= 0.0 || out.tick_value <= 0.0)
+   out.contract_size    = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+   out.lot_step         = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   out.min_lot          = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   out.max_lot          = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   out.stop_level_pts   = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   out.freeze_level_pts = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+   out.filling_modes    = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+   out.exec_mode        = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
+   out.trade_mode       = (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE);
+   out.trading_allowed  = (out.trade_mode == SYMBOL_TRADE_MODE_FULL);
+   if(out.lot_step <= 0.0 || out.min_lot <= 0.0 || out.max_lot <= 0.0 ||
+      out.max_lot < out.min_lot || out.tick_value <= 0.0)
       return(false);
    return(true);
   }
@@ -126,7 +124,7 @@ inline ulong Adapter_PingMs()
 
 inline bool Adapter_Tick(const string symbol, TickInfo &out)
   {
-   out = TickInfo();
+   out.Reset();
    if(symbol == "")
       return(false);
 
@@ -141,12 +139,10 @@ inline bool Adapter_Tick(const string symbol, TickInfo &out)
    if(!ok || tick.bid <= 0.0 || tick.ask <= 0.0 || tick.ask < tick.bid)
       return(false);
 
-   out.time     = tick.time;
-   out.time_msc = tick.time_msc;
-   out.bid      = tick.bid;
-   out.ask      = tick.ask;
-   out.last     = tick.last;
-   out.valid    = true;
+   out.time  = tick.time;
+   out.bid   = tick.bid;
+   out.ask   = tick.ask;
+   out.valid = true;
    return(true);
   }
 
@@ -164,6 +160,46 @@ inline bool Adapter_CopyRates(const string symbol,
       return(false);
    ArraySetAsSeries(rates, true);
    return(true);
+  }
+
+inline bool Adapter_CopyRatesAtLeast(const string symbol,
+                                     const ENUM_TIMEFRAMES tf,
+                                     const int desired,
+                                     const int min_count,
+                                     MqlRates &rates[])
+  {
+   if(symbol == "" || desired <= 0 || min_count <= 0)
+      return(false);
+
+   ResetLastError();
+   const int copied = CopyRates(symbol, tf, 0, desired, rates);
+   if(copied < min_count)
+      return(false);
+   ArraySetAsSeries(rates, true);
+   return(true);
+  }
+
+inline datetime Adapter_BarTime(const string symbol,
+                                const ENUM_TIMEFRAMES tf,
+                                const int shift = 0)
+  {
+   if(symbol == "" || shift < 0)
+      return(0);
+   return(iTime(symbol, tf, shift));
+  }
+
+// Counts completed trading bars between open_time and now (excludes weekends/holidays).
+inline int Adapter_BarsSince(const string symbol,
+                             const ENUM_TIMEFRAMES tf,
+                             const datetime from_time,
+                             const datetime to_time)
+  {
+   if(symbol == "" || from_time <= 0 || to_time < from_time)
+      return(-1);
+   const int bars = Bars(symbol, tf, from_time, to_time);
+   if(bars <= 0)
+      return(-1);
+   return(bars - 1);
   }
 
 inline bool Adapter_Spread(const string symbol, double &out_points)
@@ -259,9 +295,15 @@ inline bool Adapter_SessionOpen(const string symbol, bool &out_open)
 inline bool Adapter_AccountInfo(double &equity, double &balance, double &margin_free)
   {
    ResetLastError();
-   equity      = AccountInfoDouble(ACCOUNT_EQUITY);
-   balance     = AccountInfoDouble(ACCOUNT_BALANCE);
-   margin_free = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   equity      = 0.0;
+   balance     = 0.0;
+   margin_free = 0.0;
+   if(!AccountInfoDouble(ACCOUNT_EQUITY, equity))
+      return(false);
+   if(!AccountInfoDouble(ACCOUNT_BALANCE, balance))
+      return(false);
+   if(!AccountInfoDouble(ACCOUNT_MARGIN_FREE, margin_free))
+      return(false);
    return(equity >= 0.0 && balance >= 0.0);
   }
 
@@ -275,11 +317,19 @@ inline AccountMarginMode Adapter_AccountMode()
    return(AM_Netting);
   }
 
-inline bool Adapter_IsConnected()
+// Terminal network connectivity (controls whether OMS reconciliation can run).
+inline bool Adapter_IsTerminalConnected()
   {
-   return(TerminalInfoInteger(TERMINAL_CONNECTED) != 0 &&
-          TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 &&
-          MQLInfoInteger(MQL_TRADE_ALLOWED) != 0);
+   return(TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+  }
+
+// Algorithmic trading permissions across terminal, EA, and broker account.
+inline bool Adapter_IsTradeAllowed()
+  {
+   return(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 &&
+          MQLInfoInteger(MQL_TRADE_ALLOWED) != 0 &&
+          AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) != 0 &&
+          AccountInfoInteger(ACCOUNT_TRADE_EXPERT) != 0);
   }
 
 inline bool Adapter_CheckMargin(const string symbol,
@@ -293,11 +343,6 @@ inline bool Adapter_CheckMargin(const string symbol,
       return(false);
    ResetLastError();
    return(OrderCalcMargin(type, symbol, volume, price, margin_required));
-  }
-
-inline datetime Adapter_ServerTime()
-  {
-   return(TimeCurrent());
   }
 
 inline datetime Adapter_TradeServerTime()
@@ -336,7 +381,7 @@ inline void Adapter_SleepMs(const uint ms)
 
 inline RetInfo Adapter_Send(const SendRequest &req, SendResult &out)
   {
-   out = SendResult();
+   out.Reset();
 
    CTrade trade;
    trade.SetAsyncMode(false);
@@ -348,12 +393,19 @@ inline RetInfo Adapter_Send(const SendRequest &req, SendResult &out)
                             req.type == ORDER_TYPE_BUY_STOP ||
                             req.type == ORDER_TYPE_SELL_STOP);
 
-   ENUM_ORDER_TYPE_FILLING filling = req.filling;
-   if(is_pending && req.auto_filling)
-      filling = ORDER_FILLING_RETURN;
+   if(req.auto_filling)
+     {
+      const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
+         (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
+      if(is_pending && exec_mode != SYMBOL_TRADE_EXECUTION_MARKET)
+         trade.SetTypeFilling(ORDER_FILLING_RETURN);
+      else if(!trade.SetTypeFillingBySymbol(req.symbol))
+         trade.SetTypeFilling(Adapter_ResolveFilling(req.symbol, req.filling, true));
+     }
    else
-      filling = Adapter_ResolveFilling(req.symbol, req.filling, req.auto_filling);
-   trade.SetTypeFilling(filling);
+     {
+      trade.SetTypeFilling(req.filling);
+     }
 
    const ENUM_ORDER_TYPE_TIME time_type = (req.expiration > 0 ? ORDER_TIME_SPECIFIED : ORDER_TIME_GTC);
 
@@ -426,14 +478,6 @@ inline RetInfo Adapter_PositionModifyByTicket(const ulong ticket, const double s
    return(RetMake(Adapter_ClassifyRetcode(retcode), (int)retcode, trade.ResultRetcodeDescription()));
   }
 
-inline RetInfo Adapter_PositionModify(const string symbol, const double sl, const double tp)
-  {
-   if(!PositionSelect(symbol))
-      return(RetMake(RC_SKIPPED, 0, "NO_POSITION"));
-   const ulong ticket = (ulong)PositionGetInteger(POSITION_TICKET);
-   return(Adapter_PositionModifyByTicket(ticket, sl, tp));
-  }
-
 inline RetInfo Adapter_PositionCloseByTicket(const ulong ticket, const int deviation_pts)
   {
    if(ticket == 0)
@@ -442,11 +486,14 @@ inline RetInfo Adapter_PositionCloseByTicket(const ulong ticket, const int devia
    if(!PositionSelectByTicket(ticket))
       return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
+   const string sym       = PositionGetString(POSITION_SYMBOL);
+   const ulong  pos_magic = (ulong)PositionGetInteger(POSITION_MAGIC);
+
    CTrade trade;
    trade.SetAsyncMode(false);
+   trade.SetExpertMagicNumber(pos_magic);
    trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
 
-   const string sym = PositionGetString(POSITION_SYMBOL);
    if(sym != "")
      {
       if(!trade.SetTypeFillingBySymbol(sym))
@@ -468,6 +515,9 @@ inline RetInfo Adapter_OrderCancel(const ulong ticket)
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
 
+   if(!OrderSelect(ticket))
+      return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
+
    CTrade trade;
    trade.SetAsyncMode(false);
    ResetLastError();
@@ -483,7 +533,7 @@ inline RetInfo Adapter_OrderCancel(const ulong ticket)
 inline int Adapter_GetOpenPositions(const string symbol_filter,
                                     const ulong magic_base,
                                     const bool filter_magic,
-                                    BrokerPosition &out[])
+                                    PositionInfo &out[])
   {
    ArrayResize(out, 0);
    const int total = PositionsTotal();
@@ -504,6 +554,7 @@ inline int Adapter_GetOpenPositions(const string symbol_filter,
          continue;
 
       ArrayResize(out, count + 1);
+      out[count].Reset();
       out[count].ticket     = ticket;
       out[count].symbol     = sym;
       out[count].is_long    = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
@@ -524,7 +575,7 @@ inline int Adapter_GetOpenPositions(const string symbol_filter,
 inline int Adapter_GetOpenOrders(const string symbol_filter,
                                  const ulong magic_base,
                                  const bool filter_magic,
-                                 BrokerOrder &out[])
+                                 OrderInfo &out[])
   {
    ArrayResize(out, 0);
    const int total = OrdersTotal();
@@ -545,6 +596,7 @@ inline int Adapter_GetOpenOrders(const string symbol_filter,
          continue;
 
       ArrayResize(out, count + 1);
+      out[count].Reset();
       out[count].ticket     = ticket;
       out[count].symbol     = sym;
       out[count].type       = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
@@ -561,30 +613,50 @@ inline int Adapter_GetOpenOrders(const string symbol_filter,
    return(count);
   }
 
-// Convenience compatibility wrappers (magic-filtered against TSB_MAGIC_BASE).
-inline bool Adapter_ListOpenPositions(const string symbol, ulong &ticket_out)
+// Looks up the opening DEAL_ENTRY_IN magic for a position (handles manual/SL/TP closes with magic=0).
+inline bool Adapter_GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
   {
-   ticket_out = 0;
-   BrokerPosition positions[];
-   if(Adapter_GetOpenPositions(symbol, TSB_MAGIC_BASE, true, positions) <= 0)
+   magic_out = 0;
+   if(position_id == 0)
       return(false);
-   ticket_out = positions[0].ticket;
-   return(true);
-  }
+   if(!HistorySelectByPosition(position_id))
+      return(false);
 
-inline bool Adapter_ListOpenOrders(const string symbol, ulong &ticket_out)
-  {
-   ticket_out = 0;
-   BrokerOrder orders[];
-   if(Adapter_GetOpenOrders(symbol, TSB_MAGIC_BASE, true, orders) <= 0)
+   const int total = HistoryDealsTotal();
+   if(total <= 0)
       return(false);
-   ticket_out = orders[0].ticket;
-   return(true);
+
+   ulong fallback_magic = 0;
+   bool  found_any = false;
+   for(int i = 0; i < total; ++i)
+     {
+      const ulong deal_ticket = HistoryDealGetTicket(i);
+      if(deal_ticket == 0)
+         continue;
+      const ulong magic = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_MAGIC);
+      const ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal_ticket, DEAL_ENTRY);
+      if(!found_any)
+        {
+         fallback_magic = magic;
+         found_any = true;
+        }
+      if(entry == DEAL_ENTRY_IN)
+        {
+         magic_out = magic;
+         return(true);
+        }
+     }
+   if(found_any)
+     {
+      magic_out = fallback_magic;
+      return(true);
+     }
+   return(false);
   }
 
 inline bool Adapter_GetDealInfo(const ulong deal_ticket, DealInfo &out)
   {
-   out = DealInfo();
+   out.Reset();
    if(deal_ticket == 0)
       return(false);
    if(!HistoryDealSelect(deal_ticket))
