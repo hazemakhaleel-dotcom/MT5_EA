@@ -1,9 +1,9 @@
 //+------------------------------------------------------------------+
 //| Test_Adapter_SymbolInfo.mq5                                      |
-//| Validates Adapter symbol meta, tick, spread, account, and rates  |
+//| Validates PlatformContract/MT5 adapter, Bar, Timeframe & TimeISO |
 //+------------------------------------------------------------------+
-#include "../Include/TradingBlocks/Adapter/AdapterMQL5.mqh"
-#include "../Include/TradingBlocks/Shared/TSB.math.mqh"
+#include "../Platform/MT5/AdapterMT5.mqh"
+#include "../Core/Shared/TSB.math.mqh"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -26,11 +26,12 @@ void OnStart()
   {
    g_passed = 0;
    g_failed = 0;
+   PlatformMT5_Bind();
 
    const string sym = _Symbol;
    SymbolMeta meta;
-   const bool meta_ok = Adapter_SymbolMeta(sym, meta);
-   Check(meta_ok, "Adapter_SymbolMeta succeeds");
+   const bool meta_ok = Platform_GetSymbolMeta(sym, meta);
+   Check(meta_ok, "Platform_GetSymbolMeta succeeds");
    Check(meta.point > 0.0, "meta.point > 0");
    Check(meta.tick_size > 0.0, "meta.tick_size > 0");
    Check(meta.lot_step > 0.0, "meta.lot_step > 0");
@@ -39,37 +40,42 @@ void OnStart()
    Check(meta.stop_level_pts >= 0 && meta.freeze_level_pts >= 0, "stop/freeze levels non-negative");
 
    SymbolMeta bad_meta;
-   Check(!Adapter_SymbolMeta("", bad_meta), "Adapter_SymbolMeta rejects empty symbol");
+   Check(!Platform_GetSymbolMeta("", bad_meta), "Platform_GetSymbolMeta rejects empty symbol");
 
    TickInfo tick;
-   const bool tick_ok = Adapter_Tick(sym, tick);
-   Check(tick_ok && tick.valid, "Adapter_Tick valid");
+   const bool tick_ok = Platform_GetTick(sym, tick);
+   Check(tick_ok && tick.valid, "Platform_GetTick valid");
    Check(tick.bid > 0.0 && tick.ask >= tick.bid, "tick bid/ask sane");
 
    double spread = -1.0;
-   Check(Adapter_Spread(sym, spread) && spread >= 0.0, "Adapter_Spread non-negative");
+   Check(Platform_GetSpread(sym, spread) && spread >= 0.0, "Platform_GetSpread non-negative");
 
    double eq = 0.0, bal = 0.0, mf = 0.0;
-   Check(Adapter_AccountInfo(eq, bal, mf) && eq >= 0.0 && bal >= 0.0, "Adapter_AccountInfo valid");
+   Check(Platform_GetAccountInfo(eq, bal, mf) && eq >= 0.0 && bal >= 0.0, "Platform_GetAccountInfo valid");
 
-   const AccountMarginMode mode = Adapter_AccountMode();
-   Check(mode == AM_Netting || mode == AM_Hedging || mode == AM_Exchange, "Adapter_AccountMode valid enum");
+   const AccountMarginMode mode = Platform_GetAccountMode();
+   Check(mode == AM_Netting || mode == AM_Hedging || mode == AM_Exchange, "Platform_GetAccountMode valid enum");
 
-   Check(Adapter_IsTerminalConnected(), "Adapter_IsTerminalConnected returns true");
-   PrintFormat("[INFO] Adapter_IsTradeAllowed = %s", (Adapter_IsTradeAllowed() ? "true" : "false"));
+   Check(Platform_IsConnected(), "Platform_IsConnected returns true");
+   PrintFormat("[INFO] Platform_IsTradeAllowed = %s", (Platform_IsTradeAllowed() ? "true" : "false"));
 
    bool session_open = false;
-   Check(Adapter_SessionOpen(sym, session_open), "Adapter_SessionOpen succeeds");
-   Check(Adapter_ClassifyRetcode(TRADE_RETCODE_POSITION_CLOSED) == RC_SKIPPED, "POSITION_CLOSED maps to RC_SKIPPED");
-   Check(Adapter_ClassifyRetcode(TRADE_RETCODE_REQUOTE) == RC_RETRYABLE, "REQUOTE maps to RC_RETRYABLE");
+   Check(Platform_IsSessionOpen(sym, session_open), "Platform_IsSessionOpen succeeds");
+   Check(MT5_ClassifyRetcode(TRADE_RETCODE_POSITION_CLOSED) == RC_SKIPPED, "POSITION_CLOSED maps to RC_SKIPPED");
+   Check(MT5_ClassifyRetcode(TRADE_RETCODE_REQUOTE) == RC_RETRYABLE, "REQUOTE maps to RC_RETRYABLE");
+   Check(MT5_FromTimeframe(MT5_ToTimeframe(PERIOD_H4)) == PERIOD_H4, "MT5_To/FromTimeframe H4 round-trip");
+   Check(MT5_FromTimeframe(TF_D1) == PERIOD_D1, "MT5_FromTimeframe D1 maps cleanly");
 
-   MqlRates rates[];
-   const bool rates_ok = Adapter_CopyRates(sym, PERIOD_CURRENT, 10, rates);
-   Check(rates_ok && ArraySize(rates) == 10, "Adapter_CopyRates copies 10 bars");
-   Check(rates_ok && rates[0].time >= rates[9].time, "Adapter_CopyRates returns series order");
-   Check(Adapter_BarTime(sym, PERIOD_CURRENT, 0) > 0, "Adapter_BarTime returns non-zero");
-   if(rates_ok)
-      Check(Adapter_BarsSince(sym, PERIOD_CURRENT, rates[5].time, rates[0].time) >= 0, "Adapter_BarsSince returns valid bar count");
+   Bar bars[];
+   const bool bars_ok = Platform_CopyBars(sym, TF_CURRENT, 10, bars);
+   Check(bars_ok && ArraySize(bars) == 10, "Platform_CopyBars copies 10 Bar items");
+   Check(bars_ok && bars[0].time >= bars[9].time, "Platform_CopyBars returns series order");
+   Check(Platform_GetBarTime(sym, TF_CURRENT, 0) > 0, "Platform_GetBarTime returns non-zero");
+   if(bars_ok)
+      Check(Platform_GetBarsSince(sym, TF_CURRENT, bars[5].time, bars[0].time) >= 0, "Platform_GetBarsSince returns valid bar count");
+
+   Check(TSB::TimeISO(0) == "1970-01-01 00:00:00", "TSB::TimeISO epoch zero");
+   Check(TSB::TimeISO((datetime)1735689600) == "2025-01-01 00:00:00", "TSB::TimeISO pure UTC 2025-01-01");
 
    Check(MathAbs(TSB::FloorToStep(0.30, 0.01) - 0.30) < 1e-9, "TSB::FloorToStep avoids fp underflow");
    Check(MathAbs(TSB::FloorToStep(0.309, 0.01) - 0.30) < 1e-9, "TSB::FloorToStep floors downward");

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-SHATrade v3.2 Headless Verification, E2E Integration & Real-History Backtest Runner.
+SHATrade v4.0 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
-  1. Static DAG / MQL5 hygiene checks across every .mqh / .mq5 file
+  1. Strict DAG + Bucket 1 Portability Gate (zero MT5 leaks in Core/ & Strategies/)
   2. All 5 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. Multi-scenario E2E RuntimeKernel integration suite (live-like broker simulation)
-  4. Full 1-year real historical H1 FX backtests (EURUSD, GBPUSD, USDJPY)
+  3. 25 E2E Kernel stress & portability scenarios (incl. mock adapter swap, IStrategy hot-swap, coexistence)
+  4. 9 real historical FX backtests across M1, M15, H1, H4, D1 (EURUSD, GBPUSD, USDJPY)
 """
 import os
 import re
@@ -20,7 +20,7 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 
 LAYERS = {
     "Shared": 0,
-    "Adapter": 1,
+    "Platform": 1,
     "State": 2,
     "MarketPlatform": 2,
     "Signals": 3,
@@ -31,8 +31,10 @@ LAYERS = {
     "Kernel": 5,
 }
 
+STRATEGY_ALLOWED_CORE = {"Shared", "MarketPlatform", "Signals"}
+
 DTO_NAMES = (
-    "SymbolMeta|TickInfo|MarketSnapshot|EntrySignal|ExitAdvice|PositionInfo|"
+    "Bar|TradeEvent|SymbolMeta|TickInfo|MarketSnapshot|EntrySignal|ExitAdvice|PositionInfo|"
     "OrderInfo|SendRequest|SendResult|DealInfo|StateConfig|Telemetry|"
     "MarketConfig|RiskContext|SizingDecision|OrderIntent|ExecPolicy|"
     "ExecRequest|ExecReport|DeferredBracket|ReconcileReport|PortfolioState|"
@@ -64,14 +66,18 @@ def strip_strings(text):
 
 def block_layer(path: Path):
     rel = path.relative_to(ROOT).parts
-    if len(rel) >= 4 and rel[0] == "SHATrade" and rel[1] == "Include" and rel[2] == "TradingBlocks":
-        blk = rel[3]
-        return blk, LAYERS.get(blk, 99)
-    return None, None
+    if len(rel) >= 3 and rel[0] == "SHATrade" and rel[1] == "Core":
+        blk = rel[2]
+        return "Core", blk, LAYERS.get(blk, 99)
+    if len(rel) >= 3 and rel[0] == "SHATrade" and rel[1] == "Strategies":
+        return "Strategies", rel[2], None
+    if len(rel) >= 3 and rel[0] == "SHATrade" and rel[1] == "Platform":
+        return "Platform", rel[2], None
+    return None, None, None
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.0) ===")
     guards = {}
     graph = {}
 
@@ -93,15 +99,31 @@ def static_checks(files):
         (r"\bstatic_assert\b", "static_assert"),
         (rf"=\s*(?:{DTO_NAMES})\s*\(\s*\)\s*;", "temporary struct ctor assignment"),
     ]
-    adapter_only_apis = [
-        r"<Trade/Trade\.mqh>", r"\bCTrade\b", r"\bPositionSelect\b",
-        r"\bPositionSelectByTicket\b", r"\bPositionClose\b", r"\bPositionGetTicket\b",
-        r"\bPositionsTotal\b", r"\bOrdersTotal\b", r"\bOrderGetTicket\b",
-        r"\bSymbolInfoDouble\b", r"\bSymbolInfoInteger\b", r"\bSymbolInfoTick\b",
-        r"\bSymbolInfoSessionTrade\b", r"\bCopyRates\b", r"\bAccountInfoDouble\b",
-        r"\bAccountInfoInteger\b", r"\bOrderCalcMargin\b", r"\bHistoryDealSelect\b",
-        r"\bHistorySelectByPosition\b", r"\bTimeCurrent\s*\(", r"\bTimeTradeServer\s*\(",
-        r"\biBarShift\s*\(",
+    # Strict Bucket 1 portability gate: zero MT5 APIs, I/O, native types, or enums in Core/ & Strategies/.
+    bucket1_mt5_forbidden = [
+        (r"<Trade/Trade\.mqh>", "<Trade/Trade.mqh>"),
+        (r"\bCTrade\b", "CTrade"),
+        (r"\bPositionSelect\b|\bPositionSelectByTicket\b|\bPositionClose\b|\bPositionGetTicket\b|\bPositionsTotal\b", "Position* broker API"),
+        (r"\bOrdersTotal\b|\bOrderGetTicket\b|\bOrderSelect\b|\bOrderCalcMargin\b", "Order* broker API"),
+        (r"\bSymbolInfoDouble\b|\bSymbolInfoInteger\b|\bSymbolInfoTick\b|\bSymbolInfoSessionTrade\b|\bSymbolSelect\b", "SymbolInfo* API"),
+        (r"\bCopyRates\b|\biTime\s*\(|\biBarShift\s*\(|\bBars\s*\(", "MT5 rates/bar API"),
+        (r"\bAccountInfoDouble\b|\bAccountInfoInteger\b|\bTerminalInfoInteger\b|\bMQLInfoInteger\b", "Account/Terminal/MQLInfo API"),
+        (r"\bHistoryDealSelect\b|\bHistorySelectByPosition\b|\bHistoryDealsTotal\b|\bHistoryDealGet\w+\b", "HistoryDeal* API"),
+        (r"\bTimeCurrent\s*\(|\bTimeTradeServer\s*\(|\bTimeToStruct\s*\(|\bTimeToString\s*\(", "MT5 time API"),
+        (r"\bTIME_DATE\b|\bTIME_SECONDS\b", "MT5 TIME_* enum"),
+        (r"\bFileOpen\b|\bFileWrite\b|\bFileFlush\b|\bFileClose\b|\bFolderCreate\b", "MT5 file I/O API"),
+        (r"\bPrintFormat\s*\(|\bPrint\s*\(", "MT5 Print/PrintFormat"),
+        (r"\bGetLastError\s*\(|\bResetLastError\s*\(|\bSleep\s*\(|\bGetTickCount64\s*\(", "MT5 runtime API"),
+        (r"\bEventSetMillisecondTimer\b|\bEventSetTimer\b|\bEventKillTimer\b", "MT5 timer API"),
+        (r"\bMqlRates\b|\bMqlTick\b|\bMqlDateTime\b|\bMqlTradeTransaction\b|\bMqlTradeRequest\b|\bMqlTradeResult\b", "MT5 Mql* struct"),
+        (r"\bENUM_TIMEFRAMES\b|\bPERIOD_\w+\b", "MT5 timeframe enum"),
+        (r"\bENUM_ORDER_TYPE\b|\bENUM_ORDER_TYPE_FILLING\b|\bORDER_TYPE_\w+\b|\bORDER_FILLING_\w+\b", "MT5 order enum"),
+        (r"\bENUM_SYMBOL_\w+\b|\bSYMBOL_TRADE_\w+\b|\bSYMBOL_FILLING_\w+\b", "MT5 symbol enum"),
+        (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/position enum"),
+        (r"\bTRADE_RETCODE_\w+\b|\bTRADE_TRANSACTION_\w+\b", "MT5 trade retcode/transaction enum"),
+        (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
+        (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b", "Platform/MT5 symbol"),
+        (r"\bPlatform/MT5\b", "Platform/MT5 path"),
     ]
 
     for f in files:
@@ -111,10 +133,14 @@ def static_checks(files):
             sfail(f"{rel}: contains CRLF line endings")
         text = raw.decode("utf-8")
         code = strip_comments(text)
-        src_blk, src_lyr = block_layer(f)
+        code_no_str = strip_strings(code)
+        bucket, src_blk, src_lyr = block_layer(f)
+        is_bucket1 = bucket in ("Core", "Strategies")
 
-        if src_blk is not None and f.name.endswith(".inputs.mqh"):
-            sfail(f"{rel}: *.inputs.mqh forbidden inside TradingBlocks/")
+        if is_bucket1 and f.name.endswith(".inputs.mqh"):
+            sfail(f"{rel}: *.inputs.mqh forbidden in Bucket 1 ({bucket}/)")
+        if is_bucket1 and re.search(r"^\s*input\s+", code, flags=re.M):
+            sfail(f"{rel}: 'input' declaration forbidden in Bucket 1 ({bucket}/)")
 
         if f.suffix == ".mqh":
             m_ifndef = re.search(r"^\s*#ifndef\s+(\w+)", code, flags=re.M)
@@ -149,23 +175,31 @@ def static_checks(files):
                 sfail(f"{rel}: missing include \"{inc}\"")
             else:
                 deps.append(target)
-                if src_blk is not None:
-                    dst_blk, dst_lyr = block_layer(target)
-                    if dst_blk is not None and dst_blk != src_blk and dst_lyr >= src_lyr:
-                        sfail(f"{rel} (L{src_lyr} {src_blk}): forbidden DAG include -> {target.relative_to(ROOT)} (L{dst_lyr} {dst_blk})")
+                dst_bucket, dst_blk, dst_lyr = block_layer(target)
+                if bucket == "Core" and dst_bucket == "Core":
+                    if dst_blk != src_blk and dst_lyr >= src_lyr:
+                        sfail(f"{rel} (L{src_lyr} {src_blk}): forbidden Core DAG include -> {target.relative_to(ROOT)} (L{dst_lyr} {dst_blk})")
+                elif bucket == "Core" and dst_bucket in ("Strategies", "Platform"):
+                    sfail(f"{rel}: Core cannot include {dst_bucket}/ -> {target.relative_to(ROOT)}")
+                elif bucket == "Strategies":
+                    if dst_bucket == "Platform":
+                        sfail(f"{rel}: Strategies cannot include Platform/ -> {target.relative_to(ROOT)}")
+                    elif dst_bucket == "Core" and dst_blk not in STRATEGY_ALLOWED_CORE:
+                        sfail(f"{rel}: Strategies can only include {sorted(STRATEGY_ALLOWED_CORE)}, not Core/{dst_blk}")
+                    elif dst_bucket == "Strategies" and dst_blk != src_blk:
+                        sfail(f"{rel}: cross-strategy include forbidden -> {target.relative_to(ROOT)}")
         graph[f.resolve()] = deps
 
         for pat, label in mql4_forbidden:
             if re.search(pat, text if "property" in pat else code):
                 sfail(f"{rel}: forbidden MQL4 token {label}")
-        code_no_str = strip_strings(code)
         for pat, label in cpp_forbidden:
             if re.search(pat, code_no_str):
                 sfail(f"{rel}: forbidden C++-only/hazard token {label}")
-        if f.name != "AdapterMQL5.mqh":
-            for pat in adapter_only_apis:
-                if re.search(pat, code):
-                    sfail(f"{rel}: platform/broker API leak matching {pat}")
+        if is_bucket1:
+            for pat, label in bucket1_mt5_forbidden:
+                if re.search(pat, code_no_str):
+                    sfail(f"{rel}: Bucket 1 MT5/platform leak ({label})")
         if re.search(r"\b(TODO|STUB|UNIMPLEMENTED)\b", text):
             sfail(f"{rel}: leftover placeholder TODO/STUB/UNIMPLEMENTED")
         for line in text.splitlines():
@@ -175,6 +209,7 @@ def static_checks(files):
                     sfail(f"{rel}: input comment > 63 chars ({len(c)}): {c}")
 
     color = {}
+
     def dfs(node, stack):
         color[node] = 1
         for d in graph.get(node, []):
@@ -191,7 +226,7 @@ def static_checks(files):
             dfs(n, [n])
 
     if not static_errors:
-        print("[STATIC PASS] Strict DAG, guards, LF endings, no leaks, no inputs in TradingBlocks, 0 cycles.")
+        print("[STATIC PASS] Strict DAG, 0 Bucket 1 MT5 leaks, guards, LF endings, no inputs in Core/Strategies, 0 cycles.")
 
 
 def mql5_to_cpp(code):
@@ -200,13 +235,14 @@ def mql5_to_cpp(code):
     code = re.sub(r"^\s*input\s+group\b.*$", "", code, flags=re.M)
     code = re.sub(r"^(\s*)input\s+([A-Za-z0-9_]+)\s+", r"\1inline \2 ", code, flags=re.M)
     iface_pat = re.compile(r"\binterface\s+(\w+)\s*\{(.*?)\};", re.S)
+    ret_types = r"(?:bool|string|int|void|double|ulong|long|uint|datetime|RC|RetInfo|AccountMarginMode|Timeframe)"
     while True:
         m = iface_pat.search(code)
         if not m:
             break
         name, body = m.group(1), m.group(2)
         body = re.sub(
-            r"(\b(?:string|int|bool|void|double|ulong)\s+\w+\s*\([^;]*?\))\s*;",
+            rf"((?:\b{ret_types}\s+|\b(?:IEntrySignalBlock|IExitSignalBlock)\s*\*\s*)\w+\s*\([^;]*?\))\s*;",
             r"virtual \1 = 0;",
             body,
             flags=re.S,
@@ -214,9 +250,9 @@ def mql5_to_cpp(code):
         rep = f"class {name}\n  {{\npublic:\n   virtual ~{name}() = default;\n{body}\n  }};"
         code = code[:m.start()] + rep + code[m.end():]
 
-    code = re.sub(r"\b(g_entry_blocks\[[^\]]+\])\.", r"\1->", code)
-    code = re.sub(r"\b(g_exit_blocks\[[^\]]+\])\.", r"\1->", code)
-    code = re.sub(r"\b(block)\.", r"\1->", code)
+    for ptr in ("g_entry_blocks\\[[^\\]]+\\]", "g_exit_blocks\\[[^\\]]+\\]", "g_platform_adapter",
+                "g_log_sink", "strategy", "entry_blk", "exit_blk", "block"):
+        code = re.sub(rf"\b({ptr})\.", r"\1->", code)
 
     code = re.sub(
         r"\b(const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*&\s*([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*\]",
@@ -228,19 +264,20 @@ def mql5_to_cpp(code):
         r"\1MqlArray<\2*> \3;",
         code,
     )
+
     def repl_dyn(m):
         prefix = m.group(1) or ""
         t, n = m.group(2), m.group(3)
         if t in ("return", "else", "case", "if"):
             return m.group(0)
         return f"{prefix}MqlArray<{t}> {n};"
+
     code = re.sub(
         r"^\s*(static\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*\]\s*;",
         repl_dyn,
         code,
         flags=re.M,
     )
-    # Fixed array with optional initializer list (e.g. const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ... };)
     code = re.sub(
         r"^(\s*(?:const\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d+)\s*\]\s*=",
         r"\1\2 \3[\4] =",
@@ -331,6 +368,7 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     g_env().margin_free = 10000.0;
     g_env().calc_pnl = false;
     g_env().commission_per_lot = 0.0;
+    PlatformMT5_Bind();
 }
 
 static std::vector<MqlRates> LoadCSV(const string& path) {
@@ -375,8 +413,196 @@ static void SetCrossBars(datetime t_now, bool bull, int n = 80, double base = 1.
     g_env().ask = g_env().bid + 0.00010;
 }
 
+// Pure in-memory non-MT5 adapter for E2E-23 swap proof (0 MT5 API calls).
+struct CMockLogSink : public ILogSink {
+    int opens = 0, closes = 0, writes = 0;
+    bool Open(const string, const bool) override { opens++; return true; }
+    void Close() override { closes++; }
+    void Write(const string, const string, const string, const string) override { writes++; }
+};
+
+struct CMockPlatformAdapter : public IPlatformAdapter {
+    string sym = "SIMUSD";
+    Timeframe tf = TF_H1;
+    datetime now = 1735689600;
+    double bid = 1.20000, ask = 1.20010;
+    double equity = 20000.0;
+    ulong next_id = 4000;
+    int sends = 0, modifies = 0, closes = 0, cancels = 0;
+    MqlArray<PositionInfo> open_pos;
+    MqlArray<OrderInfo> open_ord;
+    std::map<ulong, DealInfo> deals;
+
+    bool GetSymbolMeta(const string s, SymbolMeta& out) override {
+        out.Reset(); out.symbol = s; out.digits = 5; out.point = 0.00001; out.tick_size = 0.00001;
+        out.tick_value = 1.0; out.tick_value_loss = 1.0; out.contract_size = 100000.0;
+        out.lot_step = 0.01; out.min_lot = 0.01; out.max_lot = 100.0;
+        out.stop_level_pts = 0; out.freeze_level_pts = 0; out.trading_allowed = true;
+        return true;
+    }
+    void RefreshDynamicLevels(const string, SymbolMeta& meta) override {
+        meta.stop_level_pts = 0; meta.freeze_level_pts = 0;
+    }
+    bool GetTick(const string, TickInfo& out) override {
+        out.Reset(); out.time = now; out.bid = bid; out.ask = ask; out.latency_ms = 5; out.valid = true;
+        return true;
+    }
+    bool CopyBars(const string, const Timeframe, const int count, MqlArray<Bar>& bars) override {
+        bars.data.resize(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            bars[i].Reset(); bars[i].time = now - (datetime)(i * 3600);
+            bars[i].open = bid; bars[i].high = bid + 0.0005; bars[i].low = bid - 0.0005; bars[i].close = bid;
+            bars[i].volume = 50;
+        }
+        return true;
+    }
+    bool CopyBarsAtLeast(const string s, const Timeframe t, const int desired, const int, MqlArray<Bar>& bars) override {
+        return CopyBars(s, t, desired, bars);
+    }
+    datetime GetBarTime(const string, const Timeframe, const int shift) override {
+        return now - (datetime)(shift * 3600);
+    }
+    int GetBarsSince(const string, const Timeframe, const datetime f, const datetime t) override {
+        return (t >= f) ? static_cast<int>((t - f) / 3600) : -1;
+    }
+    bool GetSpread(const string, double& out_points) override { out_points = (ask - bid) / 0.00001; return true; }
+    bool IsSessionOpen(const string, bool& out_open) override { out_open = true; return true; }
+    bool GetAccountInfo(double& eq, double& bal, double& mf) override { eq = equity; bal = equity; mf = equity; return true; }
+    AccountMarginMode GetAccountMode() override { return AM_Netting; }
+    bool IsConnected() override { return true; }
+    bool IsTradeAllowed() override { return true; }
+    bool CheckMargin(const string, const EntrySide, const double vol, const double, double& m) override {
+        m = vol * 1000.0; return true;
+    }
+    datetime GetServerTime() override { return now; }
+    int GetTimeframeSeconds(const Timeframe t) override { return TSB::TimeframeSeconds(t); }
+    string GetDefaultSymbol() override { return sym; }
+    Timeframe GetDefaultTimeframe() override { return tf; }
+    ulong GetTickCountMs() override { return 1000; }
+    void SleepMs(const uint) override {}
+    RetInfo SendOrder(const SendRequest& req, SendResult& out) override {
+        sends++;
+        out.Reset();
+        ulong id = next_id++;
+        PositionInfo p; p.Reset();
+        p.ticket = id; p.symbol = req.symbol; p.is_long = (req.side == ES_Long);
+        p.volume = req.volume; p.open_price = (req.side == ES_Long ? ask : bid);
+        p.sl = req.sl; p.tp = req.tp; p.open_time = now; p.magic = req.magic; p.comment = req.comment;
+        open_pos.data.push_back(p);
+        out.order_ticket = id; out.deal_ticket = id + 10000; out.position_ticket = id;
+        out.price_filled = p.open_price; out.volume_filled = req.volume; out.ret = RetOk("SIM_FILLED");
+        DealInfo d; d.Reset();
+        d.deal_ticket = out.deal_ticket; d.order_ticket = id; d.position_id = id;
+        d.symbol = req.symbol; d.direction = DEAL_DIR_IN; d.volume = req.volume; d.price = p.open_price;
+        d.magic = req.magic; d.time = now; deals[d.deal_ticket] = d;
+        return out.ret;
+    }
+    RetInfo ModifyPosition(const ulong ticket, const double sl, const double tp) override {
+        modifies++;
+        for (auto& p : open_pos.data) {
+            if (p.ticket == ticket) { p.sl = sl; p.tp = tp; return RetOk("SIM_MOD"); }
+        }
+        return RetMake(RC_SKIPPED, 0, "NOT_FOUND");
+    }
+    RetInfo ClosePosition(const ulong ticket, const int) override {
+        closes++;
+        for (auto it = open_pos.data.begin(); it != open_pos.data.end(); ++it) {
+            if (it->ticket == ticket) {
+                DealInfo d; d.Reset();
+                d.deal_ticket = next_id++ + 20000; d.position_id = ticket;
+                d.symbol = it->symbol; d.direction = DEAL_DIR_OUT; d.volume = it->volume;
+                d.profit = 77.50; d.magic = it->magic; d.time = now; deals[d.deal_ticket] = d;
+                open_pos.data.erase(it);
+                return RetOk("SIM_CLOSED");
+            }
+        }
+        return RetMake(RC_SKIPPED, 0, "NOT_FOUND");
+    }
+    RetInfo CancelOrder(const ulong) override { cancels++; return RetMake(RC_SKIPPED, 0, "NONE"); }
+    int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo>& out) override {
+        out.data.clear();
+        for (const auto& p : open_pos.data) {
+            if (sf != "" && p.symbol != sf) continue;
+            if (fm && !TSB::IsOwnedMagic(p.magic, mb)) continue;
+            out.data.push_back(p);
+        }
+        return static_cast<int>(out.data.size());
+    }
+    int GetOpenOrders(const string, const ulong, const bool, MqlArray<OrderInfo>& out) override {
+        out.data.clear(); return 0;
+    }
+    bool GetPositionOpenMagic(const ulong pid, ulong& magic_out) override {
+        for (const auto& kv : deals) {
+            if (kv.second.position_id == pid && kv.second.direction == DEAL_DIR_IN) {
+                magic_out = kv.second.magic; return true;
+            }
+        }
+        return false;
+    }
+    bool GetDealInfo(const ulong dt, DealInfo& out) override {
+        auto it = deals.find(dt);
+        if (it == deals.end()) return false;
+        out = it->second; return true;
+    }
+    int GetLastErrorCode() override { return 0; }
+};
+
+// Plug-and-play dummy strategy for E2E-24 & E2E-25.
+struct CDummyEntry : public IEntrySignalBlock {
+    string tag;
+    int strength = 80;
+    bool fire = true;
+    int reset_calls = 0;
+    EntrySide side = ES_Long;
+    string Name() override { return tag; }
+    int RequiredBars() override { return 1; }
+    void Reset() override { reset_calls++; }
+    bool Evaluate(const string sym, const Timeframe, const MarketSnapshot& mkt, const MqlArray<Bar>&, EntrySignal& out) override {
+        if (!fire) return false;
+        fire = false;
+        out.Reset(); out.symbol = sym; out.side = side; out.order_kind = OK_Market;
+        out.entry_price = (side == ES_Long ? mkt.ask : mkt.bid);
+        out.sl_price = (side == ES_Long ? mkt.ask - 0.00100 : mkt.bid + 0.00100);
+        out.tp_price = (side == ES_Long ? mkt.ask + 0.00200 : mkt.bid - 0.00200);
+        out.strength_0_100 = strength; out.strategy_tag = tag;
+        return true;
+    }
+};
+
+struct CDummyExit : public IExitSignalBlock {
+    string tag;
+    ulong owned_magic = 0;
+    bool fire = false;
+    int reset_calls = 0;
+    string Name() override { return tag + "_EXIT"; }
+    int RequiredBars() override { return 0; }
+    void Reset() override { reset_calls++; }
+    bool Evaluate(const PositionInfo& pos, const Timeframe, const MarketSnapshot&, const MqlArray<Bar>&, ExitAdvice& out) override {
+        out.Reset();
+        if (!fire) return false;
+        if (owned_magic != 0 && pos.magic != owned_magic) return false;
+        out.exit_now = true; out.reason = XR_Signal; out.strategy_tag = tag;
+        return true;
+    }
+};
+
+struct CDummyBreakoutStrategy : public IStrategy {
+    CDummyEntry m_entry;
+    CDummyExit  m_exit;
+    string tag;
+    explicit CDummyBreakoutStrategy(const string& t, int str = 80, EntrySide s = ES_Long) : tag(t) {
+        m_entry.tag = t; m_entry.strength = str; m_entry.side = s;
+        m_exit.tag = t;
+    }
+    string Name() override { return tag; }
+    void BindMagicBase(const ulong base) override { m_exit.owned_magic = TSB::MagicFor(tag, base); }
+    void Reset() override { m_entry.Reset(); m_exit.Reset(); }
+    IEntrySignalBlock* EntryBlock() override { return GetPointer(m_entry); }
+    IExitSignalBlock*  ExitBlock() override  { return GetPointer(m_exit); }
+};
+
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running multi-scenario E2E Kernel integration tests...\n");
+    std::printf("[SCENARIO] Running 25 E2E Kernel stress & portability scenarios...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -394,17 +620,17 @@ static void RunScenarios() {
         OnInit();
 
         datetime bar_t = 1735689600;
-        SetCrossBars(bar_t, false); // bear cross -> should close existing LONG, NOT open SHORT same bar
+        SetCrossBars(bar_t, false);
         MockPos mp;
         mp.ticket = 5001; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
         mp.volume = 0.10; mp.open_price = 1.10500; mp.sl = 1.10000; mp.tp = 1.12000;
         mp.time = bar_t - 7200; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
         g_env().positions.push_back(mp);
 
-        Kernel_Tick(); // closes LONG on bear cross
+        Kernel_Tick();
         ECheck(g_env().positions.empty(), "E2E-1a: bear cross closes LONG with allow_reverse=false");
-        g_env().server_time = bar_t + 120; // still same bar!
-        Kernel_Tick(); // MUST NOT re-enter SHORT on same bar
+        g_env().server_time = bar_t + 120;
+        Kernel_Tick();
         ECheck(g_env().positions.empty(), "E2E-1b: unconditional same-bar exit suppression blocks SHORT when entry_on_new_bar_only=false");
         OnDeinit(0);
     }
@@ -450,7 +676,7 @@ static void RunScenarios() {
         mo.volume = 0.10; mo.price_open = 1.09000; mo.setup_time = g_env().server_time - 600;
         mo.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
         g_env().orders.push_back(mo);
-        g_env().tick_time = g_env().server_time - 300; // stale quote!
+        g_env().tick_time = g_env().server_time - 300;
 
         Kernel_Timer();
         ECheck(g_env().orders.empty(), "E2E-3a: stale-tick timer cycle still cancels expired pending order");
@@ -466,22 +692,22 @@ static void RunScenarios() {
         OnDeinit(0);
     }
 
-    // 4. Adapter_Send pending order falls back from ORDER_FILLING_RETURN on INVALID_FILL (10030).
+    // 4. Platform_SendOrder pending order falls back from ORDER_FILLING_RETURN on INVALID_FILL (10030).
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().reject_pending_return = true;
         SendRequest req;
-        req.symbol = "EURUSD"; req.type = ORDER_TYPE_BUY_LIMIT; req.volume = 0.10;
+        req.symbol = "EURUSD"; req.side = ES_Long; req.kind = OK_Limit; req.volume = 0.10;
         req.price = 1.09500; req.sl = 1.09000; req.tp = 1.10500;
-        req.auto_filling = true; req.filling = ORDER_FILLING_FOK;
+        req.auto_filling = true; req.filling = FP_FOK;
         SendResult res;
-        RetInfo ret = Adapter_Send(req, res);
+        RetInfo ret = Platform_SendOrder(req, res);
         ECheck(ret.code == RC_OK && res.raw_retcode == TRADE_RETCODE_PLACED &&
                g_env().last_filling == ORDER_FILLING_FOK,
                "E2E-4: pending order falls back cleanly from RETURN to FOK on INVALID_FILL");
     }
 
-    // 5. OnTradeTransaction ignores pre-init events, handles manual close magic lookup, and dedups duplicate deal.
+    // 5. OnTradeTransaction -> MT5_TranslateTradeEvent -> Kernel_OnTradeEvent dedup & post-deinit ignore.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         OnInit();
@@ -492,24 +718,24 @@ static void RunScenarios() {
         g_env().deals[d_in.ticket] = d_in;
         MockDeal d_out = d_in;
         d_out.ticket = 90002; d_out.entry = DEAL_ENTRY_OUT; d_out.profit = 123.45;
-        d_out.magic = 0; // simulate manual close
+        d_out.magic = 0;
         g_env().deals[d_out.ticket] = d_out;
 
         MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD; tx.deal = 90002;
         MqlTradeRequest tr; MqlTradeResult res;
-        Kernel_OnTradeTransaction(tx, tr, res);
-        Kernel_OnTradeTransaction(tx, tr, res); // duplicate delivery!
+        OnTradeTransaction(tx, tr, res);
+        OnTradeTransaction(tx, tr, res);
         Telemetry st; State_Get(st);
         ECheck(MathAbs(st.cum_pnl - 123.45) < 1e-6,
                "E2E-5a: manual close resolves ownership via DEAL_POSITION_ID and dedups duplicate deal");
 
         OnDeinit(0);
         tx.deal = 90003;
-        Kernel_OnTradeTransaction(tx, tr, res); // after deinit -> must be ignored
+        OnTradeTransaction(tx, tr, res);
         ECheck(true, "E2E-5b: post-deinit OnTradeTransaction safely ignored");
     }
 
-    // 6. Forced exit backoff prevents broker hammering when TradeDisabled / close fails.
+    // 6. Forced exit backoff prevents broker hammering.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -521,45 +747,40 @@ static void RunScenarios() {
         g_env().positions.push_back(mp);
         State_AddHealth(HF_ErrorStorm);
 
-        // Simulate disconnect during forced exit attempt: PositionClose returns local skip/no-change.
         int before = g_env().close_calls;
         PMConfig pmcfg; pmcfg.Reset();
         MarketSnapshot mkt; mkt.Reset(); mkt.symbol = "EURUSD"; mkt.data_valid = false;
         PMStepResult pmres;
-        // Make close fail by temporarily removing ticket lookup? Use Kill + forced exit with close_calls count via reconnect check:
-        // Directly verify backoff skips within 1s after a forced exit that leaves exposure open:
         g_env().orders.clear();
         g_pm_force_next_try = g_env().server_time + 10;
-        PM_Step("EURUSD", PERIOD_H1, mkt, g_env().server_time + 1, pmcfg, pmres);
+        PM_Step("EURUSD", TF_H1, mkt, g_env().server_time + 1, pmcfg, pmres);
         ECheck(g_env().close_calls == before && g_env().positions.size() == 1,
                "E2E-6: forced-exit backoff suppresses rapid repeated close attempts");
         OnDeinit(0);
     }
 
-    // 7. Mid-bar Adapter_BarsSince across a 48-hour weekend gap returns 1 (never premature wall-clock 48 bars!).
+    // 7. Mid-bar Platform_GetBarsSince across a 48-hour weekend gap returns 1.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().bars.clear();
         MqlRates b_mon, b_fri;
-        b_mon.time = 1736121600; b_mon.open = b_mon.high = b_mon.low = b_mon.close = 1.10000; // Mon 00:00
-        b_fri.time = 1735945200; b_fri.open = b_fri.high = b_fri.low = b_fri.close = 1.09900; // Fri 23:00
-        g_env().bars.push_back(b_mon); // shift 0
-        g_env().bars.push_back(b_fri); // shift 1
-        const int bs = Adapter_BarsSince("EURUSD", PERIOD_H1, b_fri.time + 1800, b_mon.time + 60);
-        ECheck(bs == 1, "E2E-7: mid-bar Adapter_BarsSince across weekend returns 1 trading bar (not 48)");
+        b_mon.time = 1736121600; b_mon.open = b_mon.high = b_mon.low = b_mon.close = 1.10000;
+        b_fri.time = 1735945200; b_fri.open = b_fri.high = b_fri.low = b_fri.close = 1.09900;
+        g_env().bars.push_back(b_mon);
+        g_env().bars.push_back(b_fri);
+        const int bs = Platform_GetBarsSince("EURUSD", TF_H1, b_fri.time + 1800, b_mon.time + 60);
+        ECheck(bs == 1, "E2E-7: mid-bar Platform_GetBarsSince across weekend returns 1 trading bar (not 48)");
     }
 
-    // 8. Risk_BuildIntents + Portfolio_SelectIntents respects higher strength when margin is tight.
+    // 8. Risk_BuildIntents allocates margin to stronger signal first.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        EntrySignal sigs[2];
         MqlArray<EntrySignal> msigs(2);
-        msigs[0].symbol = "EURUSD"; msigs[0].side = ES_Long; msigs[0].order_type = ORDER_TYPE_BUY;
+        msigs[0].symbol = "EURUSD"; msigs[0].side = ES_Long; msigs[0].order_kind = OK_Market;
         msigs[0].entry_price = 1.10000; msigs[0].sl_price = 1.09900; msigs[0].tp_price = 1.10200;
         msigs[0].strength_0_100 = 62; msigs[0].strategy_tag = "WEAK";
         msigs[1] = msigs[0];
         msigs[1].strength_0_100 = 92; msigs[1].strategy_tag = "STRONG";
-        (void)sigs;
 
         RiskContext rc;
         rc.equity = 10000.0; rc.margin_free = 1150.0; rc.risk_per_trade = 1.0;
@@ -572,20 +793,20 @@ static void RunScenarios() {
                "E2E-8: Risk_BuildIntents allocates margin to stronger signal first");
     }
 
-    // 9. Transient REQUOTE/TIMEOUT retries succeed on attempt 3 without tripping ErrorStorm.
+    // 9. Transient REQUOTE/TIMEOUT retries succeed on attempt 3.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
         ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
         ExecRequest req; req.Reset();
-        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
         ExecReport rep = Exec_PlaceEntry(pol, req);
         ECheck(rep.ret.code == RC_OK && rep.attempts == 3 && g_env().positions.size() == 1,
                "E2E-9: transient REQUOTE/TIMEOUT retries succeed cleanly on attempt 3");
     }
 
-    // 10. Exhausted retries trip HF_ErrorStorm after threshold and latch across success.
+    // 10. Repeated INVALID_STOPS trips HF_ErrorStorm latch & Kernel_ResetErrorStorm clears it.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -594,7 +815,7 @@ static void RunScenarios() {
         g_env().send_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
         ExecPolicy pol; pol.Reset(); pol.max_retries = 0; pol.max_spread_pts = 50.0;
         ExecRequest req; req.Reset();
-        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
         ExecReport r1 = Exec_PlaceEntry(pol, req); State_RecordExec(r1.ret);
         ExecReport r2 = Exec_PlaceEntry(pol, req); State_RecordExec(r2.ret);
@@ -606,19 +827,19 @@ static void RunScenarios() {
         OnDeinit(0);
     }
 
-    // 11. Partial fill (DONE_PARTIAL) + partial close retry leave clean state and zero exposure.
+    // 11. DONE_PARTIAL fill flag + partial close retry leave zero exposure.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().send_retcode_queue = { TRADE_RETCODE_DONE_PARTIAL };
         g_env().partial_fill_ratio = 0.5;
         ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
         ExecRequest req; req.Reset();
-        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.20; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
         Exec_SetPolicy(pol);
         ExecReport rep = Exec_PlaceEntry(pol, req);
         ECheck(rep.ret.code == RC_OK && MathAbs(rep.volume_filled - 0.10) < 1e-6,
-               "E2E-11a: TRADE_RETCODE_DONE_PARTIAL records exact partial volume");
+               "E2E-11a: DONE_PARTIAL records exact partial volume via neutral partial_fill flag");
 
         g_env().partial_close_once = true;
         RetInfo clr = Exec_ClosePosition(rep.position_ticket, "EURUSD");
@@ -626,7 +847,7 @@ static void RunScenarios() {
                "E2E-11b: partial close retries remainder until position fully flat");
     }
 
-    // 12. Disconnect preserves OMS cache; reconnect clears HF_Disconnected + HF_ReconcileMismatch.
+    // 12. Disconnect preserves OMS cache; reconnect clears flags.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -651,7 +872,7 @@ static void RunScenarios() {
         OnDeinit(0);
     }
 
-    // 13. AutoTrading disabled sets HF_TradeDisabled while reconciliation stays healthy.
+    // 13. AutoTrading disabled sets HF_TradeDisabled without breaking reconcile.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -667,27 +888,27 @@ static void RunScenarios() {
         OnDeinit(0);
     }
 
-    // 14. High latency edge flag & wide spread gate.
+    // 14. High latency & wide spread flags.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
         INP_StateLatencyWarnMs = 500;
         INP_ExecMaxSpreadPts = 20.0;
         OnInit();
-        g_env().ping_us = 1500000; // 1500 ms
-        g_env().ask = g_env().bid + 0.00050; // 50 pts wide
+        g_env().ping_us = 1500000;
+        g_env().ask = g_env().bid + 0.00050;
         Kernel_Tick();
         ECheck(State_HasHealth((uint)HF_LatencyHigh) && State_HasHealth((uint)HF_SpreadTooWide),
                "E2E-14a: latency and wide spread flags activate simultaneously");
-        g_env().ping_us = 20000; // 20 ms
-        g_env().ask = g_env().bid + 0.00010; // 10 pts
+        g_env().ping_us = 20000;
+        g_env().ask = g_env().bid + 0.00010;
         Kernel_Tick();
         ECheck(!State_HasHealth((uint)HF_LatencyHigh) && !State_HasHealth((uint)HF_SpreadTooWide),
                "E2E-14b: latency and spread flags clear on recovery");
         OnDeinit(0);
     }
 
-    // 15. Custom session window (overnight 22->06) & flatten_on_session_end safety on snapshot fail.
+    // 15. Custom overnight session (22->06) & flatten_on_session_end safety on snapshot fail.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -697,8 +918,7 @@ static void RunScenarios() {
         INP_PMFlattenOnSessionEnd = true;
         g_env().session_defined = true;
         g_env().session_from_sec = 0;
-        g_env().session_to_sec = 86400; // broker open 24h
-        // 2025-01-01 12:00 UTC -> outside overnight 22->06 window
+        g_env().session_to_sec = 86400;
         g_env().server_time = 1735732800;
         OnInit();
         MockPos mp; mp.ticket = 9201; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
@@ -706,13 +926,11 @@ static void RunScenarios() {
         mp.time = g_env().server_time - 600; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
         g_env().positions.push_back(mp);
 
-        // First simulate snapshot failure -> MUST NOT liquidate!
         g_env().snapshot_fail = true;
         Kernel_Tick();
         ECheck(g_env().positions.size() == 1 && State_HasHealth((uint)HF_DataStale),
                "E2E-15a: snapshot failure sets HF_DataStale and never falsely flattens");
 
-        // Now valid snapshot outside custom overnight window -> MUST flatten!
         g_env().snapshot_fail = false;
         Kernel_Tick();
         ECheck(g_env().positions.empty(),
@@ -722,17 +940,17 @@ static void RunScenarios() {
         INP_PMFlattenOnSessionEnd = false;
     }
 
-    // 16. Two-step deferred bracket full lifecycle: defer -> survive reconcile -> re-arm -> clear.
+    // 16. Two-step deferred bracket full lifecycle.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        g_env().stop_level_pts = 50; // tight enough to defer SL=30pts away
+        g_env().stop_level_pts = 50;
         ExecPolicy pol; pol.Reset(); pol.max_retries = 1; pol.retry_backoff_ms = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
         Exec_SetPolicy(pol);
         Exec_ClearCache();
         Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
 
         ExecRequest req; req.Reset();
-        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_type = ORDER_TYPE_BUY;
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.10; req.sl = g_env().bid - 0.00030; req.tp = g_env().bid + 0.00100;
         req.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
         ExecReport rep = Exec_PlaceEntry(pol, req);
@@ -745,10 +963,9 @@ static void RunScenarios() {
         ECheck(Exec_PositionCount("EURUSD") == 1 && g_oms_positions[0].bracket_deferred,
                "E2E-16b: deferred bracket metadata survives OMS reconcile");
 
-        // FreezeLevel blocks re-arm cleanly without incrementing failures or tripping ErrorStorm.
         g_env().stop_level_pts = 10;
         g_env().freeze_level_pts = 100;
-        g_env().positions[0].sl = g_env().bid - 0.00020; // inside freeze level
+        g_env().positions[0].sl = g_env().bid - 0.00020;
         MarketSnapshot mkt; Market_Snapshot("EURUSD", mkt);
         bool emg = false;
         g_oms_positions[0].sl = g_env().positions[0].sl;
@@ -756,7 +973,6 @@ static void RunScenarios() {
         ECheck(rf.code == RC_SKIPPED && rf.msg == "BRACKET_REARM_FROZEN" && !emg,
                "E2E-16c: FreezeLevel pauses re-arm cleanly with RC_SKIPPED");
 
-        // Relax StopLevel/FreezeLevel -> re-arm succeeds and clears deferred registry.
         g_env().positions[0].sl = 0.0;
         g_env().freeze_level_pts = 0;
         Exec_Reconcile(recon);
@@ -766,7 +982,7 @@ static void RunScenarios() {
                "E2E-16d: relaxed StopLevel re-arms SL/TP and clears g_oms_deferred[]");
     }
 
-    // 17. Deferred bracket exhausted retries -> emergency close safety.
+    // 17. Deferred bracket exhausted retries -> emergency close (verifies aliasing fix).
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().stop_level_pts = 10; g_env().freeze_level_pts = 0;
@@ -819,12 +1035,12 @@ static void RunScenarios() {
         INP_KernelStartPaused = false;
     }
 
-    // 19. Multi-chart magic isolation (chart A=900000 ignores chart B=900100 positions).
+    // 19. Multi-chart magic isolation.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         MockPos pa; pa.ticket = 9501; pa.symbol = "EURUSD"; pa.magic = TSB::MagicFor("EMA_CROSS", 900000);
         MockPos pb; pb.ticket = 9502; pb.symbol = "EURUSD"; pb.magic = TSB::MagicFor("EMA_CROSS", 900100);
-        MockPos pm; pm.ticket = 9503; pm.symbol = "EURUSD"; pm.magic = 0; // manual trade
+        MockPos pm; pm.ticket = 9503; pm.symbol = "EURUSD"; pm.magic = 0;
         g_env().positions = { pa, pb, pm };
         Exec_ClearCache();
         Exec_SetScope("EURUSD", 900000, true);
@@ -838,16 +1054,18 @@ static void RunScenarios() {
         struct CHugeLookback : public IEntrySignalBlock {
             string Name() override { return "HUGE"; }
             int RequiredBars() override { return 99999; }
-            bool Evaluate(const string, const ENUM_TIMEFRAMES, const MarketSnapshot&, const MqlArray<MqlRates>&, EntrySignal&) override {
+            void Reset() override {}
+            bool Evaluate(const string, const Timeframe, const MarketSnapshot&, const MqlArray<Bar>&, EntrySignal&) override {
                 return false;
             }
         };
         struct CShortReady : public IEntrySignalBlock {
             string Name() override { return "SHORT_OK"; }
             int RequiredBars() override { return 5; }
-            bool Evaluate(const string sym, const ENUM_TIMEFRAMES, const MarketSnapshot& mkt, const MqlArray<MqlRates>& rates, EntrySignal& out) override {
-                if (ArraySize(rates) < 5) return false;
-                out.Reset(); out.symbol = sym; out.side = ES_Long; out.order_type = ORDER_TYPE_BUY;
+            void Reset() override {}
+            bool Evaluate(const string sym, const Timeframe, const MarketSnapshot& mkt, const MqlArray<Bar>& bars, EntrySignal& out) override {
+                if (ArraySize(bars) < 5) return false;
+                out.Reset(); out.symbol = sym; out.side = ES_Long; out.order_kind = OK_Market;
                 out.entry_price = mkt.ask; out.sl_price = mkt.ask - 0.00100; out.tp_price = mkt.ask + 0.00200;
                 out.strength_0_100 = 80; out.strategy_tag = "SHORT_OK";
                 return true;
@@ -865,27 +1083,26 @@ static void RunScenarios() {
         Signals_RegisterEntry(GetPointer(short_ok));
         MarketSnapshot mkt; Market_Snapshot("EURUSD", mkt);
         MqlArray<EntrySignal> out;
-        int cnt = Signals_FindEntries("EURUSD", PERIOD_H1, mkt, out);
+        int cnt = Signals_FindEntries("EURUSD", TF_H1, mkt, out);
         ECheck(cnt == 1 && out[0].strategy_tag == "SHORT_OK",
                "E2E-20: huge-lookback plugin cannot starve short-lookback plugin");
         Signals_ClearEntries();
     }
 
-    // 21. Transient Adapter_GetDealInfo failure marks OMS dirty instead of silently dropping event.
+    // 21. Transient GetDealInfo failure marks OMS dirty instead of silently dropping event.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         OnInit();
         ReconcileReport recon; Exec_Reconcile(recon);
         g_env().deal_info_fail = true;
-        MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD; tx.deal = 88888;
-        MqlTradeRequest tr; MqlTradeResult res;
-        Kernel_OnTradeTransaction(tx, tr, res);
+        TradeEvent ev; ev.Reset(); ev.type = TE_DealAdded; ev.deal_ticket = 88888;
+        Kernel_OnTradeEvent(ev);
         ECheck(Exec_IsDirty(), "E2E-21: failed deal lookup still marks OMS dirty for reconcile");
         g_env().deal_info_fail = false;
         OnDeinit(0);
     }
 
-    // 22. 500-cycle rapid fault/reconcile/restart chaos stress test (deterministic seed).
+    // 22. 500-cycle rapid fault/reconcile/restart chaos stress test.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
@@ -927,6 +1144,123 @@ static void RunScenarios() {
                "E2E-22: 500-cycle chaos stress (disconnects/stales/spreads/restarts) recovers cleanly");
         OnDeinit(0);
     }
+
+    // 23. Non-MT5 Adapter Swap Proof: Core + Strategies run on pure in-memory IPlatformAdapter + ILogSink.
+    {
+        CMockPlatformAdapter mock_adapter;
+        CMockLogSink mock_sink;
+        Platform_SetAdapter(GetPointer(mock_adapter));
+        Logger_SetSink(GetPointer(mock_sink));
+
+        CDummyBreakoutStrategy strat("SIM_STRAT", 85, ES_Long);
+        Signals_ClearAll();
+        Signals_RegisterStrategy(GetPointer(strat), TSB_MAGIC_BASE);
+
+        KernelConfig kcfg; kcfg.Reset();
+        kcfg.entry_on_new_bar_only = false;
+        kcfg.pm_cfg.trail.mode = PM_TRAIL_FIXED;
+        kcfg.pm_cfg.trail.fixed_pts = 50.0;
+        kcfg.pm_cfg.trail.be_trigger_r = 0.0;
+        kcfg.pm_cfg.trail.min_move_pts = 10.0;
+        kcfg.pm_cfg.trail.modify_throttle_sec = 0;
+        kcfg.risk_per_trade_pct = 1.0;
+
+        bool init_ok = Kernel_Init(kcfg);
+        Kernel_Tick(); // enters LONG via mock_adapter
+        bool entered = (mock_adapter.sends == 1 && mock_adapter.open_pos.size() == 1);
+
+        // Advance quote +100 pts to trigger trailing SL via mock_adapter.
+        mock_adapter.now += 60;
+        mock_adapter.bid = 1.20150; mock_adapter.ask = 1.20160;
+        Kernel_Tick();
+        bool trailed = (mock_adapter.modifies == 1 && mock_adapter.open_pos[0].sl > 1.20000);
+
+        // Trigger exit via dummy strategy exit block & feed synthetic TradeEvent.
+        strat.m_exit.fire = true;
+        mock_adapter.now += 60;
+        Kernel_Tick();
+        TradeEvent tev; tev.Reset(); tev.type = TE_DealAdded;
+        for (const auto& kv : mock_adapter.deals) {
+            if (kv.second.direction == DEAL_DIR_OUT) tev.deal_ticket = kv.first;
+        }
+        Kernel_OnTradeEvent(tev);
+        Telemetry st; State_Get(st);
+        Kernel_Deinit(0);
+
+        ECheck(init_ok && entered, "E2E-23a: swapped non-MT5 IPlatformAdapter initializes and enters position");
+        ECheck(trailed && mock_adapter.closes == 1 && mock_adapter.open_pos.size() == 0 &&
+               MathAbs(st.cum_pnl - 77.50) < 1e-6,
+               "E2E-23b: swapped non-MT5 adapter trails, exits, and records TradeEvent PnL");
+        ECheck(mock_sink.opens == 1 && mock_sink.writes > 0 && mock_sink.closes >= 1,
+               "E2E-23c: swapped non-MT5 ILogSink receives open, writes, and close");
+
+        Signals_ClearAll();
+        ResetEnv(); // restores PlatformMT5_Bind()
+    }
+
+    // 24. Plug-and-play IStrategy hot-swap & automatic Reset() during Kernel_Init.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        CDummyBreakoutStrategy custom("HOT_SWAP", 90, ES_Short);
+        Signals_ClearAll();
+        Signals_RegisterStrategy(GetPointer(custom), TSB_MAGIC_BASE);
+
+        KernelConfig kcfg; kcfg.Reset();
+        kcfg.symbol = "EURUSD"; kcfg.timeframe = TF_H1;
+        kcfg.entry_on_new_bar_only = false;
+        kcfg.pm_cfg.trail.mode = PM_TRAIL_NONE;
+        Kernel_Init(kcfg);
+        ECheck(custom.m_entry.reset_calls == 1 && custom.m_exit.reset_calls == 1,
+               "E2E-24a: Kernel_Init automatically invokes Reset() on registered IStrategy blocks");
+
+        Kernel_Tick();
+        ulong expected_magic = TSB::MagicFor("HOT_SWAP", TSB_MAGIC_BASE);
+        ECheck(g_env().positions.size() == 1 && g_env().positions[0].type == POSITION_TYPE_SELL &&
+               g_env().positions[0].magic == expected_magic,
+               "E2E-24b: custom IStrategy places order with its own isolated hashed magic");
+
+        custom.m_exit.fire = true;
+        Kernel_Tick();
+        ECheck(g_env().positions.empty(), "E2E-24c: custom IStrategy exit closes its own position cleanly");
+        Kernel_Deinit(0);
+        Signals_ClearAll();
+    }
+
+    // 25. Multi-strategy coexistence: strength priority + strict per-strategy exit ownership.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        CDummyBreakoutStrategy s_weak("STRAT_A", 65, ES_Long);
+        CDummyBreakoutStrategy s_strong("STRAT_B", 92, ES_Long);
+        Signals_ClearAll();
+        Signals_RegisterStrategy(GetPointer(s_weak), TSB_MAGIC_BASE);
+        Signals_RegisterStrategy(GetPointer(s_strong), TSB_MAGIC_BASE);
+
+        KernelConfig kcfg; kcfg.Reset();
+        kcfg.symbol = "EURUSD"; kcfg.timeframe = TF_H1;
+        kcfg.entry_on_new_bar_only = false;
+        kcfg.portfolio_max_concurrent = 1;
+        kcfg.pm_cfg.trail.mode = PM_TRAIL_NONE;
+        Kernel_Init(kcfg);
+        Kernel_Tick();
+
+        ulong magic_a = TSB::MagicFor("STRAT_A", TSB_MAGIC_BASE);
+        ulong magic_b = TSB::MagicFor("STRAT_B", TSB_MAGIC_BASE);
+        ECheck(magic_a != magic_b && g_env().positions.size() == 1 && g_env().positions[0].magic == magic_b,
+               "E2E-25a: Portfolio picks stronger IStrategy under max_concurrent=1 with distinct magics");
+
+        // Fire Strategy A exit -> MUST NOT close Strategy B's position!
+        s_weak.m_exit.fire = true;
+        Kernel_Tick();
+        ECheck(g_env().positions.size() == 1 && g_env().positions[0].magic == magic_b,
+               "E2E-25b: Strategy A exit cannot close Strategy B owned position");
+
+        // Fire Strategy B exit -> closes Strategy B's position cleanly.
+        s_strong.m_exit.fire = true;
+        Kernel_Tick();
+        ECheck(g_env().positions.empty(), "E2E-25c: Strategy B exit closes its own owned position");
+        Kernel_Deinit(0);
+        Signals_ClearAll();
+    }
 }
 
 struct BTResult {
@@ -942,7 +1276,6 @@ struct BTResult {
     double max_dd_pct = 0.0;
     int trails = 0;
     int errors = 0;
-    int exit_cache_keys = 0;
 };
 
 static BTResult RunRealBacktest(const string& sym,
@@ -993,7 +1326,7 @@ static BTResult RunRealBacktest(const string& sym,
     INP_KernelEntryOnNewBarOnly = !inject_faults;
     INP_KernelLogToFile = false;
     INP_MarketMaxStaleSec = std::max(3600, PeriodSeconds(tf) * 3);
-    INP_StateMaxDailyDDPct = 0.0; // full-range framework stress test without intraday halt
+    INP_StateMaxDailyDDPct = 0.0;
     INP_StateErrorStormCount = inject_faults ? 20 : 5;
     INP_StateLogTelemetry = false;
     INP_EntryEnableEMA = true;
@@ -1043,13 +1376,11 @@ static BTResult RunRealBacktest(const string& sym,
             g_env().bars.push_back(asc[static_cast<size_t>(i - s)]);
         }
 
-        // Optional chaos injection during M1 stress backtest.
         if (inject_faults) {
             if (i % 500 == 250) {
                 g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
             }
             if (i % 1200 == 600) {
-                // Mid-run restart safety check (adopts existing broker position cleanly!)
                 OnDeinit(0);
                 OnInit();
             }
@@ -1059,7 +1390,6 @@ static BTResult RunRealBacktest(const string& sym,
             g_env().snapshot_fail = false;
         }
 
-        // Simulate intrabar SL/TP hits conservatively (SL checked before TP).
         std::vector<ulong> hit_tickets;
         for (const auto& p : g_env().positions) {
             if (p.type == POSITION_TYPE_BUY) {
@@ -1100,7 +1430,7 @@ static BTResult RunRealBacktest(const string& sym,
             MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD;
             tx.deal = g_env().closed_deals_log[last_seen_closed++];
             MqlTradeRequest tr; MqlTradeResult tres;
-            Kernel_OnTradeTransaction(tx, tr, tres);
+            OnTradeTransaction(tx, tr, tres);
         }
 
         Kernel_Tick();
@@ -1109,7 +1439,7 @@ static BTResult RunRealBacktest(const string& sym,
             MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD;
             tx.deal = g_env().closed_deals_log[last_seen_closed++];
             MqlTradeRequest tr; MqlTradeResult tres;
-            Kernel_OnTradeTransaction(tx, tr, tres);
+            OnTradeTransaction(tx, tr, tres);
         }
 
         if (g_env().equity > peak_eq) peak_eq = g_env().equity;
@@ -1117,7 +1447,6 @@ static BTResult RunRealBacktest(const string& sym,
         if (dd > r.max_dd_pct) r.max_dd_pct = dd;
     }
 
-    // Flatten remaining open position at end of period.
     const MqlRates& last = asc.back();
     g_env().snapshot_fail = false;
     g_env().bid = last.close - half_spread;
@@ -1128,7 +1457,7 @@ static BTResult RunRealBacktest(const string& sym,
         MqlTradeTransaction tx; tx.type = TRADE_TRANSACTION_DEAL_ADD;
         tx.deal = g_env().closed_deals_log[last_seen_closed++];
         MqlTradeRequest tr; MqlTradeResult tres;
-        Kernel_OnTradeTransaction(tx, tr, tres);
+        OnTradeTransaction(tx, tr, tres);
     }
 
     for (const auto& kv : g_env().deals) {
@@ -1145,7 +1474,6 @@ static BTResult RunRealBacktest(const string& sym,
     Telemetry st; State_Get(st);
     r.errors = st.total_errors;
 
-    // Framework integrity invariants (strategy PnL is not asserted).
     ECheck(std::isfinite(r.net_pnl) && g_env().positions.empty() && g_env().balance > 0.0 &&
            (inject_faults || r.errors == 0),
            label + ": clean lifecycle, flattened EOT, valid balance/equity");
@@ -1158,7 +1486,6 @@ static BTResult RunRealBacktest(const string& sym,
 int main() {
     RunScenarios();
 
-    // Redirect noisy Kernel_Log lines during multi-thousand-bar backtests.
     std::fflush(stdout);
     int saved_fd = dup(fileno(stdout));
     FILE* nullf = std::fopen("/dev/null", "w");
@@ -1219,13 +1546,12 @@ def main():
             if not build_and_run(s, p, SCRIPT_MAIN, tmp):
                 ok = False
 
-        # Add <unistd.h> for dup/dup2 in backtest runner
         bt_harness = '#include <unistd.h>\n' + E2E_BACKTEST_HARNESS
-        if not build_and_run("Main_E2E_And_Backtest", ROOT / "SHATrade" / "Main" / "Main.mq5", bt_harness, tmp):
+        if not build_and_run("Main_E2E_And_Backtest", ROOT / "SHATrade" / "Platform" / "MT5" / "Main.mq5", bt_harness, tmp):
             ok = False
 
     if ok:
-        print("\n=== ALL STATIC, UNIT, E2E & REAL-HISTORY BACKTEST CHECKS PASSED ===")
+        print("\n=== ALL STATIC, PORTABILITY, UNIT, E2E & REAL-HISTORY BACKTEST CHECKS PASSED ===")
         return 0
     print("\n=== ONE OR MORE CHECKS FAILED ===")
     return 1

@@ -2,7 +2,8 @@
 //| Test_PM_Trailing.mq5                                             |
 //| Validates BE hop, trailing modes, brackets, re-arm & TTL cancel  |
 //+------------------------------------------------------------------+
-#include "../Include/TradingBlocks/PositionManager/PM.TradeLifecycle.mqh"
+#include "../Platform/MT5/AdapterMT5.mqh"
+#include "../Core/PositionManager/PM.TradeLifecycle.mqh"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -25,6 +26,7 @@ void OnStart()
   {
    g_passed = 0;
    g_failed = 0;
+   PlatformMT5_Bind();
 
    MarketSnapshot mkt;
    mkt.symbol                = "EURUSD";
@@ -169,9 +171,9 @@ void OnStart()
    // 13. Pending order StopLevel uses stop_level_pts (not freeze_level_pts).
    mkt.meta.stop_level_pts   = 20;
    mkt.meta.freeze_level_pts = 100;
-   Check(Exec_ValidatePendingOrder(ORDER_TYPE_BUY_LIMIT, mkt.ask - 0.00050, mkt.ask - 0.00150, mkt.ask + 0.00050, mkt),
+   Check(Exec_ValidatePendingOrder(ES_Long, OK_Limit, mkt.ask - 0.00050, mkt.ask - 0.00150, mkt.ask + 0.00050, mkt),
          "Exec_ValidatePendingOrder uses stop_level_pts (ignores larger freeze_level_pts)");
-   Check(!Exec_ValidatePendingOrder(ORDER_TYPE_BUY_LIMIT, mkt.ask - 0.00010, 0.0, 0.0, mkt),
+   Check(!Exec_ValidatePendingOrder(ES_Long, OK_Limit, mkt.ask - 0.00010, 0.0, 0.0, mkt),
          "Exec_ValidatePendingOrder rejects too-close BuyLimit");
 
    // 14. Deferred bracket re-arm throttle & StopLevel-wait returns RC_SKIPPED (never trips ErrorStorm).

@@ -2,9 +2,10 @@
 //| Test_Reconcile.mq5                                               |
 //| Validates reconcile diffs, deferred brackets, latches, Kill gate |
 //+------------------------------------------------------------------+
-#include "../Include/TradingBlocks/Execution/Execution.reconcile.mqh"
-#include "../Include/TradingBlocks/Execution/ExecutionOMS.mqh"
-#include "../Include/TradingBlocks/State/StateManager.mqh"
+#include "../Platform/MT5/AdapterMT5.mqh"
+#include "../Core/Execution/Execution.reconcile.mqh"
+#include "../Core/Execution/ExecutionOMS.mqh"
+#include "../Core/State/StateManager.mqh"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -27,6 +28,7 @@ void OnStart()
   {
    g_passed = 0;
    g_failed = 0;
+   PlatformMT5_Bind();
    Exec_ClearCache();
 
    // 1. Adopt orphan, purge ghost, sync external SL/TP, preserve deferred bracket (dynamic arrays).

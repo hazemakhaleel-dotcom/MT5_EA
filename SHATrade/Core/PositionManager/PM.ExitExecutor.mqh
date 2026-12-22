@@ -1,0 +1,144 @@
+//+------------------------------------------------------------------+
+//| PM.ExitExecutor.mqh                                              |
+//| Forced exits and strategy exit/reversal handoff (via Execution)  |
+//+------------------------------------------------------------------+
+#ifndef PM_EXITEXECUTOR_MQH
+#define PM_EXITEXECUTOR_MQH
+
+#include "PM.types.mqh"
+#include "../Execution/Execution.types.mqh"
+#include "../Execution/Execution.reconcile.mqh"
+#include "../Execution/ExecutionOMS.mqh"
+#include "../MarketPlatform/MarketDataPlatform.mqh"
+#include "../State/StateManager.mqh"
+#include "../Shared/TSB.math.mqh"
+#include "../Shared/TSB.logger.mqh"
+
+inline RetInfo PM_ExecuteForcedExit(const string symbol,
+                                    const ExitReason reason,
+                                    const string note)
+  {
+   if(reason == XR_None)
+      return(RetMake(RC_SKIPPED, 0, "NO_REASON"));
+
+   bool any_action = false;
+   RetInfo first_err = RetOk("FORCED_EXIT");
+
+   // Cancel pending orders first so nothing fills during flatten.
+   OrderInfo orders[];
+   const int no = Exec_GetCachedOrders(symbol, orders);
+   for(int i = 0; i < no; ++i)
+     {
+      RetInfo cr = Exec_CancelOrder(orders[i].ticket);
+      any_action = true;
+      if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+        {
+         State_RecordError(cr);
+         if(first_err.code == RC_OK)
+            first_err = cr;
+        }
+     }
+
+   PositionInfo positions[];
+   const int np = Exec_GetCachedPositions(symbol, positions);
+   for(int i = 0; i < np; ++i)
+     {
+      RetInfo clr = Exec_ClosePosition(positions[i].ticket, positions[i].symbol);
+      any_action = true;
+      if(clr.code == RC_OK)
+        {
+         State_RecordExit(0.0);
+         Kernel_Log("PM_EXIT_FORCED", StringFormat("sym=%s ticket=%llu reason=%d note=%s",
+                    positions[i].symbol, positions[i].ticket, (int)reason, note));
+        }
+      else if(clr.code != RC_SKIPPED)
+        {
+         State_RecordError(clr);
+         if(first_err.code == RC_OK)
+            first_err = clr;
+        }
+     }
+
+   if(any_action)
+     {
+      ReconcileReport rep;
+      Exec_Reconcile(rep);
+     }
+
+   return(first_err);
+  }
+
+// Closes via Execution and hands reversal signal back to Kernel with fresh post-close SL/TP geometry.
+inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
+                                      const ExitAdvice &adv,
+                                      const MarketSnapshot &mkt,
+                                      const bool allow_hedging,
+                                      PMStepResult &res)
+  {
+   RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
+   if(close_ret.code != RC_OK)
+     {
+      if(close_ret.code != RC_SKIPPED)
+         State_RecordError(close_ret);
+      return(close_ret);
+     }
+
+   res.worked = true;
+   res.exits_executed++;
+   State_RecordExit(0.0);
+
+   ReconcileReport rep;
+   Exec_Reconcile(rep);
+
+   if(adv.reason == XR_Reverse)
+     {
+      Kernel_Log("PM_REVERSE", StringFormat("sym=%s closed=%llu rev_side=%d tag=%s",
+                 pos.symbol, pos.ticket, (int)adv.reverse_side, adv.strategy_tag));
+
+      if(!State_IsKillActive() && !res.reverse_requested &&
+         (adv.reverse_side == ES_Long || adv.reverse_side == ES_Short))
+        {
+         MarketSnapshot rev_mkt = mkt;
+         MarketSnapshot fresh_mkt;
+         if(Market_Snapshot(pos.symbol, fresh_mkt) && fresh_mkt.data_valid)
+            rev_mkt = fresh_mkt;
+
+         const bool can_hedge = (rev_mkt.account_mode == AM_Hedging && allow_hedging);
+         const bool flat_ok   = (can_hedge || !Exec_HasOpenPosition(pos.symbol));
+         if(flat_ok && adv.reverse_sl_dist > 0.0)
+           {
+            const bool   rev_long = (adv.reverse_side == ES_Long);
+            const double entry_px = TSB::NormalizePrice(
+               rev_long ? rev_mkt.ask : rev_mkt.bid, rev_mkt.meta.tick_size, rev_mkt.meta.digits);
+            const double sl_px = TSB::NormalizePrice(
+               rev_long ? (entry_px - adv.reverse_sl_dist) : (entry_px + adv.reverse_sl_dist),
+               rev_mkt.meta.tick_size, rev_mkt.meta.digits);
+            const double tp_px = (adv.reverse_tp_dist > 0.0
+               ? TSB::NormalizePrice(
+                    rev_long ? (entry_px + adv.reverse_tp_dist) : (entry_px - adv.reverse_tp_dist),
+                    rev_mkt.meta.tick_size, rev_mkt.meta.digits)
+               : 0.0);
+
+            res.reverse_requested = true;
+            res.reverse_signal.Reset();
+            res.reverse_signal.symbol         = pos.symbol;
+            res.reverse_signal.side           = adv.reverse_side;
+            res.reverse_signal.order_kind     = OK_Market;
+            res.reverse_signal.entry_price    = entry_px;
+            res.reverse_signal.sl_price       = sl_px;
+            res.reverse_signal.tp_price       = tp_px;
+            res.reverse_signal.strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
+            res.reverse_signal.strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
+           }
+        }
+     }
+   else
+     {
+      Kernel_Log("PM_EXIT_STRATEGY", StringFormat("sym=%s closed=%llu reason=%d tag=%s",
+                 pos.symbol, pos.ticket, (int)adv.reason, adv.strategy_tag));
+     }
+
+   return(close_ret);
+  }
+
+#endif // PM_EXITEXECUTOR_MQH

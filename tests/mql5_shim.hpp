@@ -78,7 +78,8 @@ inline ENUM_POINTER_TYPE CheckPointer(const T* ptr) {
 // MQL5 enums
 enum ENUM_TIMEFRAMES {
     PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M5 = 5, PERIOD_M15 = 15,
-    PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H4 = 240, PERIOD_D1 = 1440
+    PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H4 = 240, PERIOD_D1 = 1440,
+    PERIOD_W1 = 10080, PERIOD_MN1 = 43200
 };
 enum ENUM_ORDER_TYPE {
     ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1, ORDER_TYPE_BUY_LIMIT = 2,
@@ -201,6 +202,7 @@ struct MqlDateTime {
 };
 struct MqlTradeTransaction {
     ulong deal = 0, order = 0, position = 0;
+    string symbol;
     ENUM_TRADE_TRANSACTION_TYPE type = TRADE_TRANSACTION_DEAL_ADD;
 };
 struct MqlTradeRequest {};

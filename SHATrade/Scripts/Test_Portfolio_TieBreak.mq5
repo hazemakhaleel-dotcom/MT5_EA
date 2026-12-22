@@ -2,8 +2,9 @@
 //| Test_Portfolio_TieBreak.mq5                                      |
 //| Validates Risk sizing math, margin checks & Portfolio tie-break  |
 //+------------------------------------------------------------------+
-#include "../Include/TradingBlocks/Risk/RiskManagement.mqh"
-#include "../Include/TradingBlocks/Portfolio/Portfolio.mqh"
+#include "../Platform/MT5/AdapterMT5.mqh"
+#include "../Core/Risk/RiskManagement.mqh"
+#include "../Core/Portfolio/Portfolio.mqh"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -26,6 +27,7 @@ void OnStart()
   {
    g_passed = 0;
    g_failed = 0;
+   PlatformMT5_Bind();
 
    // Setup synthetic CFD/FX meta where tick_size != point to catch unit bugs.
    SymbolMeta meta;
@@ -52,7 +54,7 @@ void OnStart()
    EntrySignal c_ok;
    c_ok.symbol         = "EURUSD";
    c_ok.side           = ES_Long;
-   c_ok.order_type     = ORDER_TYPE_BUY;
+   c_ok.order_kind     = OK_Market;
    c_ok.entry_price    = 1.10000;
    c_ok.sl_price       = 1.09896;
    c_ok.tp_price       = 1.10200; // RR = 2.0
@@ -69,11 +71,11 @@ void OnStart()
    SizingDecision sz_floor = Risk_BuildOrderWithMeta(rc, c_floor, meta);
    Check(sz_floor.ret.code == RC_OK && MathAbs(sz_floor.lots - 0.90) < 1e-6, "lots floored to 0.90 (never rounded up)");
 
-   // 2b. Valid short + zero risk_per_trade + order_type/side mismatches.
+   // 2b. Valid short + zero risk_per_trade + invalid side/kind checks.
    EntrySignal c_short;
    c_short.symbol      = "EURUSD";
    c_short.side        = ES_Short;
-   c_short.order_type  = ORDER_TYPE_SELL;
+   c_short.order_kind  = OK_Market;
    c_short.entry_price = 1.10000;
    c_short.sl_price    = 1.10100;
    c_short.tp_price    = 1.09800;
@@ -83,21 +85,13 @@ void OnStart()
    rc_zero.risk_per_trade = 0.0;
    Check(Risk_BuildOrderWithMeta(rc_zero, c_ok, meta).ret.code == RC_SKIPPED, "zero risk_per_trade rejected");
 
-   EntrySignal c_mismatch = c_ok;
-   c_mismatch.order_type = ORDER_TYPE_SELL_LIMIT;
-   Check(Risk_BuildOrderWithMeta(rc, c_mismatch, meta).ret.code == RC_SKIPPED, "SELL_LIMIT with LONG rejected");
-
-   EntrySignal c_buy_short = c_short;
-   c_buy_short.order_type = ORDER_TYPE_BUY;
-   Check(Risk_BuildOrderWithMeta(rc, c_buy_short, meta).ret.code == RC_SKIPPED, "ORDER_TYPE_BUY with SHORT rejected");
-
-   EntrySignal c_sell_long = c_ok;
-   c_sell_long.order_type = ORDER_TYPE_SELL;
-   Check(Risk_BuildOrderWithMeta(rc, c_sell_long, meta).ret.code == RC_SKIPPED, "ORDER_TYPE_SELL with LONG rejected");
+   EntrySignal c_noside = c_ok;
+   c_noside.side = ES_None;
+   Check(Risk_BuildOrderWithMeta(rc, c_noside, meta).ret.code == RC_SKIPPED, "ES_None side rejected");
 
    EntrySignal c_stoplim = c_ok;
-   c_stoplim.order_type = ORDER_TYPE_BUY_STOP_LIMIT;
-   Check(Risk_BuildOrderWithMeta(rc, c_stoplim, meta).ret.msg == "UNSUPPORTED_ORDER_TYPE", "BUY_STOP_LIMIT rejected");
+   c_stoplim.order_kind = OK_StopLimit;
+   Check(Risk_BuildOrderWithMeta(rc, c_stoplim, meta).ret.msg == "UNSUPPORTED_ORDER_TYPE", "OK_StopLimit rejected");
 
    // 3. Inverted SL/TP rejected.
    EntrySignal c_inv_sl = c_ok;
@@ -130,17 +124,17 @@ void OnStart()
    // 6. Margin checks: margin_free <= 0 rejected; pending order margin check succeeds; cumulative deduction.
    const string live_sym = (_Symbol != "" ? _Symbol : "EURUSD");
    SymbolMeta live_meta;
-   const bool live_ok = Adapter_SymbolMeta(live_sym, live_meta);
+   const bool live_ok = Platform_GetSymbolMeta(live_sym, live_meta);
    if(live_ok && live_meta.trading_allowed)
      {
       TickInfo live_tick;
-      const double live_px = (Adapter_Tick(live_sym, live_tick) && live_tick.ask > 0.0) ? live_tick.ask : 1.10000;
+      const double live_px = (Platform_GetTick(live_sym, live_tick) && live_tick.ask > 0.0) ? live_tick.ask : 1.10000;
       const double dist_sl = MathMax(rc.min_stop_pts * live_meta.point * 2.0,
                                      (live_meta.tick_size > 0.0 ? live_meta.tick_size : live_meta.point) * 10.0);
       EntrySignal c_live;
       c_live.symbol         = live_sym;
       c_live.side           = ES_Long;
-      c_live.order_type     = ORDER_TYPE_BUY;
+      c_live.order_kind     = OK_Market;
       c_live.entry_price    = live_px;
       c_live.sl_price       = live_px - dist_sl;
       c_live.tp_price       = live_px + (dist_sl * 2.0);
@@ -158,10 +152,10 @@ void OnStart()
             "margin_free <= 0 rejected");
 
       EntrySignal c_pend = c_live;
-      c_pend.order_type = ORDER_TYPE_BUY_LIMIT;
+      c_pend.order_kind = OK_Limit;
       double used_pend = 0.0;
       SizingDecision sz_pend = Risk_BuildOrder(rc_live, c_pend, used_pend);
-      Check(sz_pend.ret.code == RC_OK && used_pend > 0.0, "pending order margin check projects via BUY/SELL");
+      Check(sz_pend.ret.code == RC_OK && used_pend > 0.0, "pending order margin check projects via EntrySide");
 
       // Dynamic cumulative margin check calibrated to the broker's real leverage/contract size.
       EntrySignal multi[];
@@ -189,9 +183,12 @@ void OnStart()
                   live_sym, (live_ok ? 1 : 0), (live_meta.trading_allowed ? 1 : 0));
      }
 
-   // 7. Portfolio tie-breaking & BUY_STOP_LIMIT direction recognition.
-   Check(Portfolio_IsPendingLong(ORDER_TYPE_BUY_STOP_LIMIT), "Portfolio_IsPendingLong recognizes BUY_STOP_LIMIT");
-   Check(!Portfolio_IsPendingLong(ORDER_TYPE_SELL_STOP_LIMIT), "Portfolio_IsPendingLong rejects SELL_STOP_LIMIT");
+   // 7. Portfolio tie-breaking & neutral OrderInfo pending direction recognition.
+   OrderInfo ord_l, ord_s;
+   ord_l.side = ES_Long;  ord_l.kind = OK_StopLimit;
+   ord_s.side = ES_Short; ord_s.kind = OK_StopLimit;
+   Check(Portfolio_IsPendingLong(ord_l), "Portfolio_IsPendingLong recognizes long OrderInfo");
+   Check(!Portfolio_IsPendingLong(ord_s), "Portfolio_IsPendingLong rejects short OrderInfo");
 
    OrderIntent intents[];
    ArrayResize(intents, 4);
@@ -276,7 +273,8 @@ void OnStart()
    ArrayResize(pend, 1);
    pend[0].ticket = 500;
    pend[0].symbol = "EURUSD";
-   pend[0].type   = ORDER_TYPE_BUY_LIMIT;
+   pend[0].side   = ES_Long;
+   pend[0].kind   = OK_Limit;
    ps.open_positions = 1;
    ps.max_concurrent = 2;
    sel = Portfolio_SelectIntents(opp, ps, existing, pend, approved);
