@@ -1,26 +1,60 @@
 //+------------------------------------------------------------------+
 //| Project: SHATrade Trading Strategy Builder                       |
-//| File: Main.mq5                                                    |
-//| Description: Entry point for the Expert Advisor stub.             |
-//+------------------------------------------------------------------+ 
-#property strict
+//| File: Main.mq5                                                   |
+//| Description: Thin MT5 entrypoint & plug-and-play block wiring    |
+//+------------------------------------------------------------------+
+#property version     "3.00"
+#property description "SHATrade v3 Modular Plug-and-Play Expert Advisor"
 
-#include "Main.mqh"   // Aggregates block interfaces; currently exposes only stubbed APIs.
+#include "Main.mqh"
+
+// Default plug-and-play signal blocks (swap or add custom blocks here).
+CEntryEMACross   g_entry_ema;
+CExitEMACross    g_exit_ema;
+CExitMaxHoldBars g_exit_max_hold;
 
 int OnInit()
   {
-   // TODO: Wire real initialization once Kernel/State wiring exists.
-   return(INIT_SUCCEEDED);  // Assumes stub headers return success without side effects.
+   Signals_ClearEntries();
+   Signals_ClearExits();
+
+   Signals_RegisterEntry(GetPointer(g_entry_ema));
+   Signals_RegisterExit(GetPointer(g_exit_ema));
+   Signals_RegisterExit(GetPointer(g_exit_max_hold));
+
+   if(!Kernel_Init())
+      return(INIT_FAILED);
+
+   if(INP_KernelUseTimer && INP_KernelTimerMs > 0)
+     {
+      if(!EventSetMillisecondTimer(INP_KernelTimerMs))
+         Kernel_Log("KERNEL_WARN", StringFormat("msg=TIMER_SET_FAIL ms=%d", INP_KernelTimerMs));
+     }
+
+   return(INIT_SUCCEEDED);
   }
 
 void OnDeinit(const int reason)
   {
-   // TODO: Add teardown logic (flush state, logger close) when implementations land.
-   // Assumes no resources are allocated while the project is in scaffold mode.
+   EventKillTimer();
+   Kernel_Deinit(reason);
+   Signals_ClearEntries();
+   Signals_ClearExits();
   }
 
 void OnTick()
   {
-   // TODO: Call Kernel_Tick() and orchestrate loop once runtime is implemented.
-   // Assumption: For now we let the EA compile without running trading logic.
+   Kernel_Tick();
+  }
+
+void OnTimer()
+  {
+   Kernel_Timer();
+  }
+
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+  {
+   Kernel_OnTradeTransaction(trans, request, result);
   }

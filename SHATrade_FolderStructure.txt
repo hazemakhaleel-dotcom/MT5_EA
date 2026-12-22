@@ -1,78 +1,77 @@
 SHATrade/
 ├─ Main/
-│     ├─ Main.mq5
-│     ├─ Profiles/                     # optional .set presets
-│     │  └─ *.set
-│     └─ README.txt                    # optional
+│  ├─ Main.mq5                        # Thin MT5 entrypoint & block registration
+│  ├─ Main.mqh                        # Ordered layer-by-layer header aggregator
+│  ├─ Profiles/                       # Optional .set presets
+│  │  └─ *.set
+│  └─ README.txt
 │
 ├─ Include/
 │  └─ TradingBlocks/
-│     ├─ Kernel/
-│     │  ├─ RuntimeKernel.mqh          # orchestrates loop + gates; owns Logger()
-│     │  ├─ Logger.mqh                 # tiny logger function (Kernel sub-fn)
-│     │  ├─ Kernel.types.mqh
-│     │  └─ Kernel.inputs.mqh          # kernel-level inputs (pause/kill defaults, etc.)
+│     ├─ Shared/                      # Layer 0: pure math, IDs, enums, utils
+│     │  ├─ TSB.ids.mqh               # RC, HealthFlag bitmask, RetInfo, magic constants
+│     │  ├─ TSB.math.mqh              # Floor/Round/Ceil, NormalizePrice, CalcEMA, CalcATR
+│     │  └─ TSB.util.mqh              # MagicFor, IsOwnedMagic, TimeISO, DayKey, formatters
 │     │
-│     ├─ Market Data & Platform/
-│     │  ├─ MarketDataPlatform.mqh     # bars/ticks/spread/session; no broker state
-│     │  ├─ Market.types.mqh
-│     │  └─ Market.inputs.mqh          # session windows, sampling (if any)
+│     ├─ Adapter/                     # Layer 1: sole MQL5 / <Trade/Trade.mqh> boundary
+│     │  ├─ Adapter.types.mqh         # SymbolMeta, TickInfo, SendRequest/Result, Broker DTOs
+│     │  └─ AdapterMQL5.mqh           # Retcode taxonomy, filling resolution, session, CTrade
 │     │
-│     ├─ Signals/
-│     │  ├─ EntrySignals.mqh
-│     │  ├─ ExitSignals.mqh
-│     │  ├─ Signals.types.mqh
-│     │  ├─ Entry.inputs.mqh           # entry strategy tunables
-│     │  └─ Exit.inputs.mqh            # exit adviser tunables (if used)
+│     ├─ State/                       # Layer 2: telemetry, health mask, pause/kill
+│     │  ├─ State.types.mqh           # Telemetry DTO
+│     │  ├─ State.inputs.mqh          # Daily DD, error-storm, latency thresholds
+│     │  └─ StateManager.mqh          # Bitmask health flags, daily baseline, pause/kill
 │     │
-│     ├─ Risk/
-│     │  ├─ RiskManagement.mqh
-│     │  ├─ Risk.types.mqh
-│     │  └─ Risk.inputs.mqh            # risk %, SL/TP templates, minRR, TTL
+│     ├─ MarketPlatform/              # Layer 2: cached symbol meta & atomic tick view
+│     │  ├─ Market.types.mqh          # MarketSnapshot DTO
+│     │  ├─ Market.inputs.mqh         # Cache TTL, optional session hours, staleness
+│     │  └─ MarketDataPlatform.mqh    # Adapter-backed snapshot & rates gateway
 │     │
-│     ├─ Portfolio/
-│     │  ├─ Portfolio.mqh
-│     │  ├─ Portfolio.types.mqh
-│     │  └─ Portfolio.inputs.mqh       # MaxConcurrentPositions, tie-break policy
+│     ├─ Signals/                     # Layer 3: plug-and-play signal registries & defaults
+│     │  ├─ Signals.types.mqh         # IEntrySignalBlock, IExitSignalBlock, DTOs
+│     │  ├─ Entry.inputs.mqh          # EMA cross & ATR bracket parameters
+│     │  ├─ Exit.inputs.mqh           # Exit cross, reverse toggle, max hold bars
+│     │  ├─ EntrySignals.mqh          # Entry registry + CEntryEMACross
+│     │  └─ ExitSignals.mqh           # Exit registry + CExitEMACross + CExitMaxHoldBars
 │     │
-│     ├─ Execution/
-│     │  ├─ ExecutionOMS.mqh           # broker I/O, final spread check
-│     │  ├─ Execution.reconcile.mqh    # Reconcile() + report DTO
-│     │  ├─ Execution.brackets.mqh     # two-step attach & re-arm helpers
-│     │  ├─ Execution.retry.mqh        # retry/backoff helpers
-│     │  ├─ Execution.types.mqh
-│     │  └─ Execution.inputs.mqh       # slippage/deviation, filling mode, spread caps
+│     ├─ Risk/                        # Layer 3: directional validation & sizing
+│     │  ├─ Risk.types.mqh            # RiskContext, OrderCandidate, SizingDecision, OrderIntent
+│     │  ├─ Risk.inputs.mqh           # Risk %, min RR, min stop, max margin usage
+│     │  └─ RiskManagement.mqh        # Pure Risk_BuildOrderWithMeta + margin check
 │     │
-│     ├─ PositionManager/
-│     │  ├─ PositionManager.mqh        # coordinator: locks symbol, runs action queue
-│     │  ├─ PM.ExitExecutor.mqh        # forced & strategy exits/reversals
-│     │  ├─ PM.TradeLifecycle.mqh      # trailing/BE/time, bracket re-arm, TTL cancel
-│     │  ├─ PM.types.mqh
-│     │  └─ PM.inputs.mqh              # BE/ATR/fixed trailing params, throttle, MinMovePts
+│     ├─ Execution/                   # Layer 3: OMS (single source of truth)
+│     │  ├─ Execution.types.mqh       # ExecPolicy, Request/Report, Snapshots, ReconcileReport
+│     │  ├─ Execution.inputs.mqh      # Deviation, spread cap, filling, retry, fill poll
+│     │  ├─ Execution.retry.mqh       # Retryable/fatal classification & backoff
+│     │  ├─ Execution.brackets.mqh    # StopLevel / FreezeLevel geometry checks
+│     │  ├─ Execution.reconcile.mqh   # Pure position/order diff + OMS cache
+│     │  └─ ExecutionOMS.mqh          # Place/Modify (Kill-gated), Close/Cancel, Reconcile
 │     │
-│     ├─ State/
-│     │  ├─ StateManager.mqh           # metrics & HealthFlags; event-driven updates
-│     │  ├─ State.types.mqh
-│     │  └─ State.inputs.mqh           # optional thresholds (DD%, error-storm) if user-tunable
+│     ├─ Portfolio/                   # Layer 4: concurrency caps & confidence tie-break
+│     │  ├─ Portfolio.types.mqh       # PortfolioState, PortfolioVerdict, PortfolioDecision
+│     │  ├─ Portfolio.inputs.mqh      # MaxConcurrent, MaxPerSymbol, AllowHedgingSymbol
+│     │  └─ Portfolio.mqh             # Portfolio_Evaluate & Portfolio_SelectIntents
 │     │
-│     ├─ Adapter/
-│     │  ├─ AdapterMQL5.mqh            # wrappers for CopyRates/SymbolInfo/CTrade; normalize errors
-│     │  └─ Adapter.types.mqh
+│     ├─ PositionManager/             # Layer 4: exit-first open-trade coordinator (no CTrade)
+│     │  ├─ PM.types.mqh              # ENUM_PM_TrailMode/Skip, Track, Decision, StepResult
+│     │  ├─ PM.inputs.mqh             # BE, Fixed/ATR/Pct trail, throttle, MaxBracketRetries
+│     │  ├─ PM.TradeLifecycle.mqh     # Pure PM_ComputeNextSL, RearmBrackets, CancelStaleOrders
+│     │  ├─ PM.ExitExecutor.mqh       # Forced exits & strategy exit/reverse handoff
+│     │  └─ PositionManager.mqh       # Symbol re-entrancy lock & deterministic waterfall
 │     │
-│     └─ Shared/
-│        ├─ TSB.ids.mqh                # magic ranges, runId seeds
-│        ├─ TSB.math.mqh               # ATR/round-to-step helpers
-│        └─ TSB.util.mqh               # time/strings/maps (optional)
+│     └─ Kernel/                      # Layer 5: control plane & structured logger
+│        ├─ Logger.mqh                # Terminal + optional CSV breadcrumb sink
+│        ├─ Kernel.types.mqh          # KernelContext DTO
+│        ├─ Kernel.inputs.mqh         # Symbol, TF, timer cadence, logging, initial pause/kill
+│        └─ RuntimeKernel.mqh         # Reconcile -> Gates -> PM -> Entry -> Record loop
 │
 ├─ Files/
-│     ├─ logs/                         # if using file sink
-│     ├─ config/                       # optional external configs
-│     └─ exports/                      # optional tester exports
+│  ├─ logs/                           # Runtime CSV logs (gitignored)
+│  ├─ config/                         # Optional external configs
+│  └─ exports/                        # Optional tester exports
 │
-├─ Scripts/
-│     ├─ Test_Reconcile.mq5
-│     ├─ Test_PM_Trailing.mq5
-│     ├─ Test_Portfolio_TieBreak.mq5
-│     └─ Test_Adapter_SymbolInfo.mq5
-│
-└─ Presets/                             # optional .set path (varies by platform)
+└─ Scripts/                           # Assertion-based validation scripts
+   ├─ Test_Adapter_SymbolInfo.mq5
+   ├─ Test_Portfolio_TieBreak.mq5
+   ├─ Test_PM_Trailing.mq5
+   └─ Test_Reconcile.mq5

@@ -1,52 +1,59 @@
 //+------------------------------------------------------------------+
-//| Risk.types.mqh                                                |
-//| Placeholder for Risk.types.                                   |
+//| Risk.types.mqh                                                   |
+//| Risk context, order candidate, sizing decision, and intent DTOs  |
 //+------------------------------------------------------------------+
 #ifndef RISK_TYPES_MQH
 #define RISK_TYPES_MQH
 
-#include "..\\Signals\\Signals.types.mqh"
-#include "..\\Shared\\TSB.ids.mqh"
+#include "../Signals/Signals.types.mqh"
+#include "../Shared/TSB.ids.mqh"
 
-// TODO: add margin/equity safety toggles once requirements fixed.
 struct RiskContext
   {
    double equity;
+   double margin_free;
    double risk_per_trade;
    double min_rr;
    double min_stop_pts;
+   double max_margin_usage_pct;
 
    RiskContext()
-     // Assumption: defaults align with MVP doc (1% risk, min RR 1).
      : equity(0.0),
+       margin_free(0.0),
        risk_per_trade(1.0),
-       min_rr(1.0),
-       min_stop_pts(10.0)
-   {
-   }
+       min_rr(1.5),
+       min_stop_pts(10.0),
+       max_margin_usage_pct(50.0)
+     {
+     }
   };
 
-// Implemented: direct translation of entry signal into sizing inputs.
 struct OrderCandidate
   {
-   string    symbol;
-   EntrySide side;
-   double    entry_price;
-   double    sl_price;
-   double    tp_price;
+   string          symbol;
+   EntrySide       side;
+   ENUM_ORDER_TYPE order_type;
+   double          entry_price;
+   double          sl_price;
+   double          tp_price;
+   int             strength_0_100;
+   int             ttl_sec;
+   string          strategy_tag;
 
    OrderCandidate()
-     // Assumption: zeroed prices let Risk_BuildOrder decide viability.
      : symbol(""),
        side(ES_None),
+       order_type(ORDER_TYPE_BUY),
        entry_price(0.0),
        sl_price(0.0),
-       tp_price(0.0)
-   {
-   }
+       tp_price(0.0),
+       strength_0_100(0),
+       ttl_sec(0),
+       strategy_tag("")
+     {
+     }
   };
 
-// Implemented: built to satisfy interface spec; TODO: include error taxonomy later.
 struct SizingDecision
   {
    RetInfo ret;
@@ -56,14 +63,29 @@ struct SizingDecision
    double  risk_r;
 
    SizingDecision()
-     // Assumption: RC defaults to OK so caller can detect modifications via ret.code.
      : ret(),
        lots(0.0),
        sl_price(0.0),
        tp_price(0.0),
        risk_r(0.0)
-   {
-   }
+     {
+     }
+  };
+
+struct OrderIntent
+  {
+   OrderCandidate cand;
+   SizingDecision sizing;
+   ulong          magic;
+   string         comment;
+
+   OrderIntent()
+     : cand(),
+       sizing(),
+       magic(0),
+       comment("")
+     {
+     }
   };
 
 #endif // RISK_TYPES_MQH

@@ -1,22 +1,24 @@
 //+------------------------------------------------------------------+
-//| Market.types.mqh                                              |
-//| Placeholder for Market.types.                                 |
+//| Market.types.mqh                                                 |
+//| Normalized read-only market snapshot DTO                         |
 //+------------------------------------------------------------------+
 #ifndef MARKET_TYPES_MQH
 #define MARKET_TYPES_MQH
 
-#include "..\\Adapter\\Adapter.types.mqh"
+#include "../Adapter/Adapter.types.mqh"
 
-// Implements the normalized view described in architecture doc; assumptions documented below.
 struct MarketSnapshot
   {
-   string     symbol;
-   datetime   time;
-   double     bid;
-   double     ask;
-   double     spread_pts;
-   bool       session_open;
-   SymbolMeta meta;
+   string            symbol;
+   datetime          time;
+   double            bid;
+   double            ask;
+   double            spread_pts;
+   bool              session_open;
+   bool              data_valid;
+   ulong             latency_ms;
+   AccountMarginMode account_mode;
+   SymbolMeta        meta;
 
    MarketSnapshot()
      : symbol(""),
@@ -25,10 +27,12 @@ struct MarketSnapshot
        ask(0.0),
        spread_pts(0.0),
        session_open(false),
+       data_valid(false),
+       latency_ms(0),
+       account_mode(AM_Netting),
        meta()
-   {
-    // Assumption: defaults reflect an "offline" snapshot; real data will overwrite via adapter.
-   }
+     {
+     }
   };
 
 #endif // MARKET_TYPES_MQH

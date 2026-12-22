@@ -1,48 +1,158 @@
 //+------------------------------------------------------------------+
-//| MarketDataPlatform.mqh                                        |
-//| Placeholder for MarketDataPlatform.                           |
+//| MarketDataPlatform.mqh                                           |
+//| Adapter-backed cached SymbolMeta, atomic Tick, and rates gateway |
 //+------------------------------------------------------------------+
 #ifndef MARKETDATAPLATFORM_MQH
 #define MARKETDATAPLATFORM_MQH
 
-#include "Market.types.mqh"          // Implemented DTO set; see assumptions in Market.types.
-#include "..\\Adapter\\AdapterMQL5.mqh" // TODO: swap to cached pulls when performance is critical.
+#include "Market.types.mqh"
+#include "Market.inputs.mqh"
+#include "../Adapter/AdapterMQL5.mqh"
+#include "../Shared/TSB.math.mqh"
 
-inline bool Market_InitSymbol(const string symbol, ENUM_TIMEFRAMES tf)
+struct MarketMetaEntry
   {
-   // TODO: Preload more than one bar once memory budget is known; 1 bar is enough for compile.
-   SymbolMeta meta; // Assumption: local copy enough; we do not store global cache yet.
-   if(!Adapter_SymbolMeta(symbol, meta))
+   string     symbol;
+   SymbolMeta meta;
+   datetime   fetched_at;
+
+   MarketMetaEntry()
+     : symbol(""),
+       meta(),
+       fetched_at(0)
+     {
+     }
+  };
+
+static MarketMetaEntry g_market_cache[];
+
+inline void Market_ClearCache()
+  {
+   ArrayResize(g_market_cache, 0);
+  }
+
+inline bool Market_GetCachedMeta(const string symbol, const datetime now, SymbolMeta &out)
+  {
+   const int ttl = (INP_MarketMetaCacheSec > 0 ? INP_MarketMetaCacheSec : 0);
+   const int n = ArraySize(g_market_cache);
+   int idx = -1;
+
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_market_cache[i].symbol == symbol)
+        {
+         idx = i;
+         break;
+        }
+     }
+
+   if(idx >= 0 && ttl > 0 && now > 0 && g_market_cache[idx].fetched_at > 0 &&
+      ((long)now - (long)g_market_cache[idx].fetched_at) < ttl &&
+      g_market_cache[idx].meta.point > 0.0 &&
+      g_market_cache[idx].meta.lot_step > 0.0 &&
+      g_market_cache[idx].meta.min_lot > 0.0)
+     {
+      out = g_market_cache[idx].meta;
+      return(true);
+     }
+
+   SymbolMeta fresh;
+   if(!Adapter_SymbolMeta(symbol, fresh))
       return(false);
+
+   if(idx < 0)
+     {
+      idx = n;
+      ArrayResize(g_market_cache, n + 1);
+     }
+   g_market_cache[idx].symbol     = symbol;
+   g_market_cache[idx].meta       = fresh;
+   g_market_cache[idx].fetched_at = now;
+   out = fresh;
+   return(true);
+  }
+
+inline bool Market_InCustomSessionWindow(const datetime now)
+  {
+   if(!INP_MarketUseSessionFilter)
+      return(true);
+   if(now <= 0)
+      return(true);
+
+   const int start_h = (int)TSB::Clamp((double)INP_MarketSessionStartHour, 0.0, 23.0);
+   const int end_h   = (int)TSB::Clamp((double)INP_MarketSessionEndHour, 0.0, 24.0);
+   if(start_h <= 0 && end_h >= 24)
+      return(true);
+   if(start_h == end_h)
+      return(false);
+
+   const int hour = (int)(((long)now % 86400) / 3600);
+   if(start_h < end_h)
+      return(hour >= start_h && hour < end_h);
+
+   // Overnight window (e.g., 22 -> 6).
+   return(hour >= start_h || hour < end_h);
+  }
+
+inline bool Market_InitSymbol(const string symbol, const ENUM_TIMEFRAMES tf)
+  {
+   const datetime now = Adapter_TradeServerTime();
+   SymbolMeta meta;
+   if(!Market_GetCachedMeta(symbol, now, meta))
+      return(false);
+
    MqlRates rates[];
-   ArraySetAsSeries(rates, true);
-   return(Adapter_CopyRates(symbol, tf, 1, rates));
+   const int preload = (INP_MarketDefaultBars > 0 ? INP_MarketDefaultBars : 100);
+   return(Adapter_CopyRates(symbol, tf, preload, rates));
   }
 
 inline bool Market_Snapshot(const string symbol, MarketSnapshot &out)
   {
-   // Assumes synchronous snapshot is acceptable; revisit for async data feed support.
+   out = MarketSnapshot();
    out.symbol = symbol;
-   Adapter_SymbolMeta(symbol, out.meta); // TODO: reuse cached meta if performance becomes an issue.
-   double spread_points = 0.0;
-   Adapter_Spread(symbol, spread_points);
-   out.spread_pts = spread_points;
-   out.session_open = true;  // Assumption: trading allowed by default until session adapter implemented.
-   Adapter_SessionOpen(symbol, out.session_open); // TODO: consult trading calendar once adapter exposes session schedule.
-   double bid = 0.0, ask = 0.0;
-   SymbolInfoDouble(symbol, SYMBOL_BID, bid); // Assumption: terminal updates BID/ASK synchronously.
-   SymbolInfoDouble(symbol, SYMBOL_ASK, ask); // TODO: fallback to Adapter if direct call fails.
-   out.bid = bid;
-   out.ask = ask;
-   out.time = TimeCurrent(); // Assumption: server time acceptable for telemetry; revisit if using external data feed.
+
+   const datetime server_now = Adapter_TradeServerTime();
+   if(!Market_GetCachedMeta(symbol, server_now, out.meta))
+      return(false);
+   Adapter_RefreshDynamicLevels(symbol, out.meta);
+
+   TickInfo tick;
+   if(!Adapter_Tick(symbol, tick))
+     {
+      out.latency_ms = tick.latency_ms;
+      out.time       = server_now;
+      return(false);
+     }
+
+   out.time         = (tick.time > 0 ? tick.time : server_now);
+   out.bid          = tick.bid;
+   out.ask          = tick.ask;
+   out.latency_ms   = tick.latency_ms;
+   out.spread_pts   = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
+   out.account_mode = Adapter_AccountMode();
+
+   bool broker_open = false;
+   Adapter_SessionOpen(symbol, broker_open);
+   out.session_open = (broker_open && Market_InCustomSessionWindow(server_now));
+
+   bool stale = false;
+   if(INP_MarketMaxStaleSec > 0 && server_now > 0 && tick.time > 0)
+     {
+      const long age = (long)server_now - (long)tick.time;
+      if(age > (long)INP_MarketMaxStaleSec)
+         stale = true;
+     }
+
+   out.data_valid = (tick.valid && out.meta.point > 0.0 && !stale);
    return(true);
   }
 
-inline bool Market_GetRates(const string symbol, ENUM_TIMEFRAMES tf, const int bars, MqlRates &out[])
+inline bool Market_GetRates(const string symbol,
+                            const ENUM_TIMEFRAMES tf,
+                            const int bars,
+                            MqlRates &out[])
   {
-   // TODO: Add validation for bars <= available history; currently relies on CopyRates to clamp.
-   ArraySetAsSeries(out, true);
-   return(Adapter_CopyRates(symbol, tf, bars, out)); // TODO: propagate failure reason back to caller via RetInfo.
+   return(Adapter_CopyRates(symbol, tf, bars, out));
   }
 
 #endif // MARKETDATAPLATFORM_MQH

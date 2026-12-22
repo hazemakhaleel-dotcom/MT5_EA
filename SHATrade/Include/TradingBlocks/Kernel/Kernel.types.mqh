@@ -1,11 +1,10 @@
 //+------------------------------------------------------------------+
-//| Kernel.types.mqh                                              |
-//| Placeholder for Kernel.types.                                 |
+//| Kernel.types.mqh                                                 |
+//| Runtime Kernel context DTO                                       |
 //+------------------------------------------------------------------+
 #ifndef KERNEL_TYPES_MQH
 #define KERNEL_TYPES_MQH
 
-// Assumption: minimal context is enough for scaffolding; extend when Kernel logic wired.
 struct KernelContext
   {
    datetime        now;
@@ -13,15 +12,19 @@ struct KernelContext
    ENUM_TIMEFRAMES timeframe;
    bool            is_session_open;
    double          spread;
+   string          run_id;
+   bool            initialized;
 
    KernelContext()
      : now(0),
        symbol(""),
        timeframe(PERIOD_CURRENT),
        is_session_open(false),
-       spread(0.0)
-   {
-   }
+       spread(0.0),
+       run_id(""),
+       initialized(false)
+     {
+     }
   };
 
 #endif // KERNEL_TYPES_MQH
