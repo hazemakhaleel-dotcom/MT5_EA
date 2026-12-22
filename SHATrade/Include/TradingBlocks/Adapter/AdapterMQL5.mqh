@@ -188,7 +188,7 @@ inline datetime Adapter_BarTime(const string symbol,
    return(iTime(symbol, tf, shift));
   }
 
-// Counts completed trading bars between open_time and now (excludes weekends/holidays).
+// Counts completed trading bars between open_time and now (mid-bar safe, excludes weekends/holidays).
 inline int Adapter_BarsSince(const string symbol,
                              const ENUM_TIMEFRAMES tf,
                              const datetime from_time,
@@ -196,6 +196,10 @@ inline int Adapter_BarsSince(const string symbol,
   {
    if(symbol == "" || from_time <= 0 || to_time < from_time)
       return(-1);
+   const int from_shift = iBarShift(symbol, tf, from_time, false);
+   const int to_shift   = iBarShift(symbol, tf, to_time, false);
+   if(from_shift >= 0 && to_shift >= 0 && from_shift >= to_shift)
+      return(from_shift - to_shift);
    const int bars = Bars(symbol, tf, from_time, to_time);
    if(bars <= 0)
       return(-1);
@@ -294,15 +298,18 @@ inline bool Adapter_SessionOpen(const string symbol, bool &out_open)
 
 inline bool Adapter_AccountInfo(double &equity, double &balance, double &margin_free)
   {
-   ResetLastError();
    equity      = 0.0;
    balance     = 0.0;
    margin_free = 0.0;
-   if(!AccountInfoDouble(ACCOUNT_EQUITY, equity))
+   ResetLastError();
+   equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(GetLastError() != 0)
       return(false);
-   if(!AccountInfoDouble(ACCOUNT_BALANCE, balance))
+   balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(GetLastError() != 0)
       return(false);
-   if(!AccountInfoDouble(ACCOUNT_MARGIN_FREE, margin_free))
+   margin_free = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   if(GetLastError() != 0)
       return(false);
    return(equity >= 0.0 && balance >= 0.0);
   }
@@ -393,50 +400,88 @@ inline RetInfo Adapter_Send(const SendRequest &req, SendResult &out)
                             req.type == ORDER_TYPE_BUY_STOP ||
                             req.type == ORDER_TYPE_SELL_STOP);
 
+   ENUM_ORDER_TYPE_FILLING fill_candidates[];
+   int fill_count = 0;
    if(req.auto_filling)
      {
-      const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
-         (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
-      if(is_pending && exec_mode != SYMBOL_TRADE_EXECUTION_MARKET)
-         trade.SetTypeFilling(ORDER_FILLING_RETURN);
-      else if(!trade.SetTypeFillingBySymbol(req.symbol))
-         trade.SetTypeFilling(Adapter_ResolveFilling(req.symbol, req.filling, true));
+      const ENUM_ORDER_TYPE_FILLING primary = is_pending
+         ? ORDER_FILLING_RETURN
+         : Adapter_ResolveFilling(req.symbol, req.filling, true);
+      ArrayResize(fill_candidates, 1);
+      fill_candidates[fill_count++] = primary;
+      if(is_pending)
+        {
+         const ENUM_ORDER_TYPE_FILLING alt = Adapter_ResolveFilling(req.symbol, req.filling, true);
+         if(alt != primary)
+           {
+            ArrayResize(fill_candidates, fill_count + 1);
+            fill_candidates[fill_count++] = alt;
+           }
+        }
+      const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
+      for(int fi = 0; fi < 3; ++fi)
+        {
+         bool exists = false;
+         for(int fj = 0; fj < fill_count; ++fj)
+           {
+            if(fill_candidates[fj] == fallbacks[fi])
+              {
+               exists = true;
+               break;
+              }
+           }
+         if(!exists)
+           {
+            ArrayResize(fill_candidates, fill_count + 1);
+            fill_candidates[fill_count++] = fallbacks[fi];
+           }
+        }
      }
    else
      {
-      trade.SetTypeFilling(req.filling);
+      ArrayResize(fill_candidates, 1);
+      fill_candidates[fill_count++] = req.filling;
      }
 
    const ENUM_ORDER_TYPE_TIME time_type = (req.expiration > 0 ? ORDER_TIME_SPECIFIED : ORDER_TIME_GTC);
 
-   ResetLastError();
    bool sent = false;
-   switch(req.type)
+   uint retcode = 0;
+   for(int fc = 0; fc < fill_count; ++fc)
      {
-      case ORDER_TYPE_BUY:
-         sent = trade.Buy(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
+      trade.SetTypeFilling(fill_candidates[fc]);
+      ResetLastError();
+      sent = false;
+      switch(req.type)
+        {
+         case ORDER_TYPE_BUY:
+            sent = trade.Buy(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
+            break;
+         case ORDER_TYPE_SELL:
+            sent = trade.Sell(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
+            break;
+         case ORDER_TYPE_BUY_LIMIT:
+            sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+            break;
+         case ORDER_TYPE_SELL_LIMIT:
+            sent = trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+            break;
+         case ORDER_TYPE_BUY_STOP:
+            sent = trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+            break;
+         case ORDER_TYPE_SELL_STOP:
+            sent = trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+            break;
+         default:
+            out.ret = RetMake(RC_FATAL, GetLastError(), "UNSUPPORTED_ORDER_TYPE");
+            return(out.ret);
+        }
+
+      retcode = trade.ResultRetcode();
+      if(retcode != TRADE_RETCODE_INVALID_FILL || !req.auto_filling || !is_pending)
          break;
-      case ORDER_TYPE_SELL:
-         sent = trade.Sell(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
-         break;
-      case ORDER_TYPE_BUY_LIMIT:
-         sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
-         break;
-      case ORDER_TYPE_SELL_LIMIT:
-         sent = trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
-         break;
-      case ORDER_TYPE_BUY_STOP:
-         sent = trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
-         break;
-      case ORDER_TYPE_SELL_STOP:
-         sent = trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
-         break;
-      default:
-         out.ret = RetMake(RC_FATAL, GetLastError(), "UNSUPPORTED_ORDER_TYPE");
-         return(out.ret);
      }
 
-   const uint retcode = trade.ResultRetcode();
    out.raw_retcode    = retcode;
    out.order_ticket   = trade.ResultOrder();
    out.deal_ticket    = trade.ResultDeal();
@@ -465,6 +510,9 @@ inline RetInfo Adapter_PositionModifyByTicket(const ulong ticket, const double s
   {
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+
+   if(!PositionSelectByTicket(ticket))
+      return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
    CTrade trade;
    trade.SetAsyncMode(false);
@@ -495,10 +543,7 @@ inline RetInfo Adapter_PositionCloseByTicket(const ulong ticket, const int devia
    trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
 
    if(sym != "")
-     {
-      if(!trade.SetTypeFillingBySymbol(sym))
-         trade.SetTypeFilling(Adapter_ResolveFilling(sym, ORDER_FILLING_IOC, true));
-     }
+      trade.SetTypeFilling(Adapter_ResolveFilling(sym, ORDER_FILLING_IOC, true));
 
    ResetLastError();
    const bool sent = trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
@@ -619,7 +664,7 @@ inline bool Adapter_GetPositionOpenMagic(const ulong position_id, ulong &magic_o
    magic_out = 0;
    if(position_id == 0)
       return(false);
-   if(!HistorySelectByPosition(position_id))
+   if(!HistorySelectByPosition((long)position_id))
       return(false);
 
    const int total = HistoryDealsTotal();

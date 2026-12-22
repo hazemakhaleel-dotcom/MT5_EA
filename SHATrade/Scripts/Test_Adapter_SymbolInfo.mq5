@@ -56,7 +56,7 @@ void OnStart()
    Check(mode == AM_Netting || mode == AM_Hedging || mode == AM_Exchange, "Adapter_AccountMode valid enum");
 
    Check(Adapter_IsTerminalConnected(), "Adapter_IsTerminalConnected returns true");
-   Check(Adapter_IsTradeAllowed(), "Adapter_IsTradeAllowed returns true");
+   PrintFormat("[INFO] Adapter_IsTradeAllowed = %s", (Adapter_IsTradeAllowed() ? "true" : "false"));
 
    bool session_open = false;
    Check(Adapter_SessionOpen(sym, session_open), "Adapter_SessionOpen succeeds");

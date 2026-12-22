@@ -25,12 +25,6 @@ inline void Exec_SetScope(const string symbol_filter,
    g_exec_filter_magic  = filter_magic;
   }
 
-inline void Exec_SetMagicFilter(const ulong magic_base, const bool filter_magic)
-  {
-   g_exec_magic_base   = magic_base;
-   g_exec_filter_magic = filter_magic;
-  }
-
 inline void Exec_ClearCache()
   {
    ArrayResize(g_oms_positions, 0);
@@ -117,13 +111,16 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
                                     const double sl_at_defer,
                                     const double tp_at_defer)
   {
-   const double tol = 1e-5;
+   const double tol = 1e-8;
    bool sl_ok = true;
+   bool manual_override = false;
    if(desired_sl > 0.0)
      {
       const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
       const bool externally_set  = (actual_sl > 0.0 && sl_at_defer <= 0.0);
       const bool externally_mod  = (actual_sl > 0.0 && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
+      if(!matches_desired && (externally_set || externally_mod))
+         manual_override = true;
       sl_ok = (matches_desired || externally_set || externally_mod);
      }
 
@@ -133,10 +130,13 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
       const bool matches_desired = (actual_tp > 0.0 && MathAbs(actual_tp - desired_tp) <= tol);
       const bool externally_set  = (actual_tp > 0.0 && tp_at_defer <= 0.0);
       const bool externally_mod  = (actual_tp > 0.0 && tp_at_defer > 0.0 && MathAbs(actual_tp - tp_at_defer) > tol);
+      if(!matches_desired && (externally_set || externally_mod))
+         manual_override = true;
       tp_ok = (matches_desired || externally_set || externally_mod);
      }
 
-   return(sl_ok && tp_ok);
+   // Respect explicit manual intervention even when only one leg (SL or TP) was changed.
+   return((sl_ok && tp_ok) || manual_override);
   }
 
 // Pure diff: adopts orphans, purges ghosts, syncs external SL/TP, preserves deferred brackets.

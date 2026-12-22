@@ -1,6 +1,6 @@
 # SHATrade — Block Interfaces (Single Source of Truth)
 
-**Version:** v3.1 • **Updated:** December 22, 2026
+**Version:** v3.2 • **Updated:** December 22, 2026
 
 ## Conventions
 
@@ -98,8 +98,8 @@ enum ExitReason {
 }
 
 struct RetInfo { RC code; int last_error; string msg; void Reset(); }
-const ulong TSB_MAGIC_BASE = 900000;
-const ulong TSB_MAGIC_SPAN = 100;
+#define TSB_MAGIC_BASE ((ulong)900000)
+#define TSB_MAGIC_SPAN ((ulong)100)
 ```
 
 **Universal DTOs (`Shared/TSB.types.mqh`, all with `Reset()`):**
@@ -172,7 +172,7 @@ DTOs (`Adapter.types.mqh`): `SendRequest`, `SendResult`, `DealInfo` (all with `R
 **Deps:** `Shared`, `Adapter`
 
 - DTOs: `RiskContext`, `SizingDecision` (`ret, lots, sl_price, tp_price, rr`), `OrderIntent` (`sig, sizing, magic, comment`)
-- API: `Risk_Bootstrap(ctx, risk_pct, min_rr, min_stop_pts, max_margin_pct)`, `Risk_BuildOrderWithMeta(rc, sig, meta)`, `Risk_BuildOrder(rc, sig, &margin_used_out)`, `Risk_BuildOrder(rc, sig)`, `Risk_BuildIntents(rc, signals[], magic_base, &out_intents[])`
+- API: `Risk_Bootstrap(&ctx, risk_pct, min_rr, min_stop_pts, max_margin_pct)`, `Risk_BuildOrderWithMeta(rc, sig, meta)`, `Risk_BuildOrder(rc, sig, &margin_used_out)`, `Risk_BuildOrder(rc, sig)`, `Risk_BuildIntents(rc, signals[], magic_base, &out_intents[], &any_retryable)`, `Risk_BuildIntents(rc, signals[], magic_base, &out_intents[])`
 
 ### Execution (OMS)
 **Files:** `Execution/Execution.types.mqh`, `Execution/Execution.retry.mqh`, `Execution/Execution.brackets.mqh`, `Execution/Execution.reconcile.mqh`, `Execution/ExecutionOMS.mqh`  
@@ -181,7 +181,7 @@ DTOs (`Adapter.types.mqh`): `SendRequest`, `SendResult`, `DealInfo` (all with `R
 - Enum & DTOs: `BracketStatus`, `BracketCheckResult` (`BRK_CHK_OK`, `BRK_CHK_DEFER`, `BRK_CHK_INVALID`), `ExecPolicy`, `ExecRequest`, `ExecReport`, `DeferredBracket`, `ReconcileReport`
 - Retry: `Exec_IsRetryable(RC)`, `Exec_RetryDelay(attempt, base_ms)`
 - Brackets: `Exec_CheckBracketGeometry(is_long, sl, tp, mkt)`, `Exec_CanAttachBracket(is_long, sl, tp, mkt)`, `Exec_ValidatePendingOrder(type, price, sl, tp, mkt)`, `Exec_ValidateModifyFreeze(is_long, current_sl, current_tp, mkt)`
-- Reconcile & Cache: `Exec_SetScope(symbol_filter, magic_base, filter_magic)`, `Exec_SetMagicFilter(magic_base, filter_magic)`, `Exec_ClearCache()`, `Exec_MarkDirty()`, `Exec_IsDirty()`, `Exec_ReconcileDiff(...)`, `Exec_ReconcileOrdersDiff(...)`, `Exec_GetCachedPositions(symbol, &out[])`, `Exec_GetCachedOrders(symbol, &out[])`, `Exec_PositionCount(symbol="")`, `Exec_OrderCount(symbol="")`, `Exec_HasOpenPosition(symbol)`, `Exec_HasOpenExposure(symbol="")`, `Exec_HasCachedTicket(ticket)`, `Exec_MarkBracketDeferred(ticket, symbol, desired_sl, desired_tp, sl_at_defer=0, tp_at_defer=0)`, `Exec_UpdateBracketRearmState(ticket, succeeded, applied_sl, applied_tp, attempt_time=0)`
+- Reconcile & Cache: `Exec_SetScope(symbol_filter, magic_base, filter_magic)`, `Exec_ClearCache()`, `Exec_MarkDirty()`, `Exec_IsDirty()`, `Exec_ReconcileDiff(...)`, `Exec_ReconcileOrdersDiff(...)`, `Exec_GetCachedPositions(symbol, &out[])`, `Exec_GetCachedOrders(symbol, &out[])`, `Exec_PositionCount(symbol="")`, `Exec_OrderCount(symbol="")`, `Exec_HasOpenPosition(symbol)`, `Exec_HasOpenExposure(symbol="")`, `Exec_HasCachedTicket(ticket)`, `Exec_MarkBracketDeferred(ticket, symbol, desired_sl, desired_tp, sl_at_defer=0, tp_at_defer=0)`, `Exec_UpdateBracketRearmState(ticket, succeeded, applied_sl, applied_tp, attempt_time=0)`
 - OMS API: `Exec_SetPolicy(pol)`, `Exec_PlaceEntry(pol, req)`, `Exec_AttachOrModify(ticket, symbol, sl, tp)`, `Exec_ClosePosition(ticket, symbol, deviation_pts=-1)`, `Exec_CancelOrder(ticket)`, `Exec_Reconcile(&out, symbol_filter, magic_base, filter_magic)`, `Exec_Reconcile(&out)`
 
 ---

@@ -24,6 +24,8 @@ static KernelContext g_kernel_ctx;
 static string        g_kernel_last_gate_reason   = "";
 static bool          g_kernel_latency_high_logged = false;
 static datetime      g_kernel_last_entry_bar     = 0;
+static datetime      g_kernel_no_reentry_bar     = 0;
+static ulong         g_kernel_last_deal_ticket   = 0;
 static datetime      g_kernel_kill_next_try      = 0;
 static int           g_kernel_kill_backoff_sec   = 2;
 
@@ -47,8 +49,11 @@ inline void Kernel_TriggerKill(const string reason)
    if(Exec_HasOpenExposure(g_kernel_ctx.symbol))
      {
       PM_ForceExit(g_kernel_ctx.symbol, XR_Kill, reason);
-      ReconcileReport rep;
-      Exec_Reconcile(rep);
+      if(Exec_IsDirty())
+        {
+         ReconcileReport rep;
+         Exec_Reconcile(rep);
+        }
      }
   }
 
@@ -94,6 +99,8 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_last_gate_reason    = "";
    g_kernel_latency_high_logged = false;
    g_kernel_last_entry_bar      = 0;
+   g_kernel_no_reentry_bar      = 0;
+   g_kernel_last_deal_ticket    = 0;
    g_kernel_kill_next_try       = 0;
    g_kernel_kill_backoff_sec    = 2;
 
@@ -224,10 +231,13 @@ inline bool Kernel_RunCycle(const bool from_timer)
         {
          if(server_now >= g_kernel_kill_next_try)
            {
-            RetInfo fret = PM_ForceExit(sym, XR_Kill, st.kill_reason);
-            ReconcileReport post_kill;
-            Exec_Reconcile(post_kill);
-            if(Exec_HasOpenExposure(sym) && fret.code != RC_OK && fret.code != RC_SKIPPED)
+            PM_ForceExit(sym, XR_Kill, st.kill_reason);
+            if(Exec_IsDirty())
+              {
+               ReconcileReport post_kill;
+               Exec_Reconcile(post_kill);
+              }
+            if(Exec_HasOpenExposure(sym))
               {
                g_kernel_kill_next_try    = server_now + g_kernel_kill_backoff_sec;
                g_kernel_kill_backoff_sec = MathMin(30, g_kernel_kill_backoff_sec * 2);
@@ -247,14 +257,11 @@ inline bool Kernel_RunCycle(const bool from_timer)
       return(true);
      }
 
-   // Skip PM on invalid/unavailable market snapshots to avoid false session-end/re-arm exits.
+   // Always invoke PM_Step so non-quote housekeeping (ErrorStorm exits, pending TTL) runs on stale/quiet symbols.
    PMStepResult pm_res;
-   if(snap_ok && mkt.data_valid)
-     {
-      PMConfig live_pm = g_kernel_cfg.pm_cfg;
-      live_pm.allow_hedging = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
-      PM_Step(sym, tf, mkt, server_now, live_pm, pm_res);
-     }
+   PMConfig live_pm = g_kernel_cfg.pm_cfg;
+   live_pm.allow_hedging = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
+   PM_Step(sym, tf, mkt, server_now, live_pm, pm_res);
 
    // 5. Gate Pass B (before Entry): enforce ALL gates.
    State_Get(st);
@@ -294,13 +301,19 @@ inline bool Kernel_RunCycle(const bool from_timer)
 
    const datetime cur_bar_time = Market_BarTime(sym, tf, 0);
 
-   // Prevent same-bar opposite re-entry when a non-reversal exit just closed a trade.
+   // Prevent same-bar opposite re-entry unconditionally when a non-reversal exit just closed a trade.
    if(pm_res.exits_executed > 0 && !pm_res.reverse_requested)
      {
       if(cur_bar_time > 0)
+        {
          g_kernel_last_entry_bar = cur_bar_time;
+         g_kernel_no_reentry_bar = cur_bar_time;
+        }
       return(true);
      }
+
+   if(cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar && !pm_res.reverse_requested)
+      return(true);
 
    // Bar-gating: skip redundant entry scans intrabar unless a reversal handoff arrived.
    if(g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 &&
@@ -359,9 +372,10 @@ inline bool Kernel_RunCycle(const bool from_timer)
                   g_kernel_cfg.min_stop_pts,
                   g_kernel_cfg.max_margin_pct);
    OrderIntent intents[];
-   if(Risk_BuildIntents(rc, signals, magic_base, intents) <= 0)
+   bool risk_retryable = false;
+   if(Risk_BuildIntents(rc, signals, magic_base, intents, risk_retryable) <= 0)
      {
-      if(cur_bar_time > 0)
+      if(!risk_retryable && cur_bar_time > 0)
          g_kernel_last_entry_bar = cur_bar_time;
       return(true);
      }
@@ -386,7 +400,7 @@ inline bool Kernel_RunCycle(const bool from_timer)
       return(true);
      }
 
-   bool any_retryable = false;
+   bool any_retryable = risk_retryable;
    for(int i = 0; i < approved_count; ++i)
      {
       ExecRequest req;
@@ -403,7 +417,9 @@ inline bool Kernel_RunCycle(const bool from_timer)
 
       ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
       State_RecordExec(report.ret);
-      if(report.ret.code == RC_RETRYABLE || report.ret.msg == "SPREAD_TOO_WIDE")
+      if(report.ret.code == RC_RETRYABLE ||
+         report.ret.msg == "SPREAD_TOO_WIDE" ||
+         report.ret.msg == "SPREAD_TOO_WIDE_RETRY")
          any_retryable = true;
      }
 
@@ -433,54 +449,64 @@ inline void Kernel_OnTradeTransaction(const MqlTradeTransaction &trans,
                                       const MqlTradeRequest &request,
                                       const MqlTradeResult &result)
   {
+   if(!g_kernel_ctx.initialized)
+      return;
+
    Logger_SetTime(Adapter_TradeServerTime());
 
    if(trans.type == TRADE_TRANSACTION_DEAL_ADD && trans.deal > 0)
      {
+      if(trans.deal == g_kernel_last_deal_ticket)
+         return;
+
       DealInfo info;
-      if(Adapter_GetDealInfo(trans.deal, info))
+      if(!Adapter_GetDealInfo(trans.deal, info))
         {
-         if(g_kernel_ctx.symbol != "" && info.symbol != g_kernel_ctx.symbol)
-            return;
-
-         if(g_kernel_cfg.filter_magic)
-           {
-            const ulong magic_base = Kernel_MagicBase();
-            bool owned = TSB::IsOwnedMagic(info.magic, magic_base);
-            if(!owned && info.position_id > 0)
-              {
-               if(Exec_HasCachedTicket(info.position_id))
-                 {
-                  owned = true;
-                 }
-               else
-                 {
-                  ulong open_magic = 0;
-                  if(Adapter_GetPositionOpenMagic(info.position_id, open_magic) &&
-                     TSB::IsOwnedMagic(open_magic, magic_base))
-                     owned = true;
-                 }
-              }
-            if(!owned)
-               return;
-           }
-
          Exec_MarkDirty();
-         if(info.entry == DEAL_ENTRY_IN)
+         return;
+        }
+
+      if(g_kernel_ctx.symbol != "" && info.symbol != g_kernel_ctx.symbol)
+         return;
+
+      if(g_kernel_cfg.filter_magic)
+        {
+         const ulong magic_base = Kernel_MagicBase();
+         bool owned = TSB::IsOwnedMagic(info.magic, magic_base);
+         if(!owned && info.position_id > 0)
            {
-            const double entry_cost = info.swap + info.commission + info.fee;
-            if(entry_cost != 0.0)
-               State_RecordRealizedPnL(entry_cost);
+            if(Exec_HasCachedTicket(info.position_id))
+              {
+               owned = true;
+              }
+            else
+              {
+               ulong open_magic = 0;
+               if(Adapter_GetPositionOpenMagic(info.position_id, open_magic) &&
+                  TSB::IsOwnedMagic(open_magic, magic_base))
+                  owned = true;
+              }
            }
-         else if(info.entry == DEAL_ENTRY_OUT ||
-                 info.entry == DEAL_ENTRY_INOUT ||
-                 info.entry == DEAL_ENTRY_OUT_BY)
-           {
-            const double net_pnl = info.profit + info.swap + info.commission + info.fee;
-            State_RecordRealizedPnL(net_pnl);
-            Kernel_Log("DEAL_CLOSED", StringFormat("sym=%s deal=%llu pos=%llu pnl=%.2f",
-                       info.symbol, info.deal_ticket, info.position_id, net_pnl));
-           }
+         if(!owned)
+            return;
+        }
+
+      g_kernel_last_deal_ticket = trans.deal;
+      Exec_MarkDirty();
+      if(info.entry == DEAL_ENTRY_IN)
+        {
+         const double entry_cost = info.swap + info.commission + info.fee;
+         if(entry_cost != 0.0)
+            State_RecordRealizedPnL(entry_cost);
+        }
+      else if(info.entry == DEAL_ENTRY_OUT ||
+              info.entry == DEAL_ENTRY_INOUT ||
+              info.entry == DEAL_ENTRY_OUT_BY)
+        {
+         const double net_pnl = info.profit + info.swap + info.commission + info.fee;
+         State_RecordRealizedPnL(net_pnl);
+         Kernel_Log("DEAL_CLOSED", StringFormat("sym=%s deal=%llu pos=%llu pnl=%.2f",
+                    info.symbol, info.deal_ticket, info.position_id, net_pnl));
         }
       return;
      }

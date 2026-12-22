@@ -120,7 +120,7 @@ private:
       return(-1);
      }
 
-   bool WasNonCrossEvaluated(const string key, const datetime bar_time)
+   bool WasBarEvaluated(const string key, const datetime bar_time)
      {
       const int idx = FindKeySlot(key);
       if(idx < 0)
@@ -128,7 +128,7 @@ private:
       return(m_eval_bar[idx] == bar_time);
      }
 
-   void MarkNonCrossEvaluated(const string key, const datetime bar_time)
+   void MarkBarEvaluated(const string key, const datetime bar_time)
      {
       int idx = FindKeySlot(key);
       if(idx < 0)
@@ -191,7 +191,7 @@ public:
 
       const string   key      = symbol + "|" + IntegerToString((int)tf);
       const datetime bar_time = rates[1].time;
-      if(WasNonCrossEvaluated(key, bar_time))
+      if(WasBarEvaluated(key, bar_time))
          return(false);
 
       const double fast1 = TSB::CalcEMA(rates, fast_p, 1);
@@ -208,7 +208,7 @@ public:
       if(!bull_cross && !bear_cross)
         {
          // Cache non-cross closed bars so intrabar ticks do not recompute EMA/ATR.
-         MarkNonCrossEvaluated(key, bar_time);
+         MarkBarEvaluated(key, bar_time);
          return(false);
         }
 
@@ -216,7 +216,7 @@ public:
       const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
       if(strength < m_cfg.min_strength)
         {
-         MarkNonCrossEvaluated(key, bar_time);
+         MarkBarEvaluated(key, bar_time);
          return(false);
         }
 
@@ -243,6 +243,9 @@ public:
          out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
         }
+
+      if(m_cfg.once_per_bar)
+         MarkBarEvaluated(key, bar_time);
 
       return(true);
      }

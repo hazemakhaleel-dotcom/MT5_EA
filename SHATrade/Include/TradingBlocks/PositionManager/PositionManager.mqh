@@ -17,11 +17,13 @@
 #include "../Shared/TSB.logger.mqh"
 
 static PMPositionTrack g_pm_tracks[];
-static string          g_pm_atr_symbol   = "";
-static ENUM_TIMEFRAMES g_pm_atr_tf       = PERIOD_CURRENT;
-static int             g_pm_atr_period   = 0;
-static datetime        g_pm_atr_bar_time = 0;
-static double          g_pm_atr_val      = 0.0;
+static string          g_pm_atr_symbol          = "";
+static ENUM_TIMEFRAMES g_pm_atr_tf              = PERIOD_CURRENT;
+static int             g_pm_atr_period          = 0;
+static datetime        g_pm_atr_bar_time        = 0;
+static double          g_pm_atr_val             = 0.0;
+static datetime        g_pm_force_next_try      = 0;
+static int             g_pm_force_backoff_sec   = 2;
 
 inline bool PM_IsLossSideSL(const PositionInfo &pos)
   {
@@ -115,14 +117,36 @@ inline double PM_GetCachedATR(const string symbol, const ENUM_TIMEFRAMES tf, con
 inline void PM_ClearState()
   {
    ArrayResize(g_pm_tracks, 0);
-   g_pm_atr_symbol   = "";
-   g_pm_atr_tf       = PERIOD_CURRENT;
-   g_pm_atr_period   = 0;
-   g_pm_atr_bar_time = 0;
-   g_pm_atr_val      = 0.0;
+   g_pm_atr_symbol        = "";
+   g_pm_atr_tf            = PERIOD_CURRENT;
+   g_pm_atr_period        = 0;
+   g_pm_atr_bar_time      = 0;
+   g_pm_atr_val           = 0.0;
+   g_pm_force_next_try    = 0;
+   g_pm_force_backoff_sec = 2;
   }
 
-// Deterministic waterfall: Forced Exit -> Pending TTL -> Bracket Re-Arm -> Strategy Exit/Reverse -> BE & Trail.
+inline void PM_ExecuteForcedWithBackoff(const string symbol,
+                                        const ExitReason reason,
+                                        const string note,
+                                        const datetime clock_now)
+  {
+   if(clock_now > 0 && g_pm_force_next_try > 0 && clock_now < g_pm_force_next_try)
+      return;
+   PM_ExecuteForcedExit(symbol, reason, note);
+   if(Exec_HasOpenExposure(symbol))
+     {
+      g_pm_force_next_try    = clock_now + g_pm_force_backoff_sec;
+      g_pm_force_backoff_sec = MathMin(30, g_pm_force_backoff_sec * 2);
+     }
+   else
+     {
+      g_pm_force_next_try    = 0;
+      g_pm_force_backoff_sec = 2;
+     }
+  }
+
+// Deterministic waterfall: Forced Exit -> Pending TTL -> (valid quote) Bracket Re-Arm -> Strategy Exit/Reverse -> BE & Trail.
 inline bool PM_Step(const string symbol,
                     const ENUM_TIMEFRAMES tf,
                     const MarketSnapshot &mkt,
@@ -134,6 +158,7 @@ inline bool PM_Step(const string symbol,
    if(symbol == "")
       return(false);
 
+   const datetime clock_now = (server_now > 0 ? server_now : mkt.time);
    Telemetry st;
    State_Get(st);
 
@@ -141,7 +166,12 @@ inline bool PM_Step(const string symbol,
    if(st.kill_active)
      {
       if(Exec_HasOpenExposure(symbol))
-         PM_ExecuteForcedExit(symbol, XR_Kill, st.kill_reason);
+         PM_ExecuteForcedWithBackoff(symbol, XR_Kill, st.kill_reason, clock_now);
+      else
+        {
+         g_pm_force_next_try    = 0;
+         g_pm_force_backoff_sec = 2;
+        }
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -149,28 +179,35 @@ inline bool PM_Step(const string symbol,
    if(cfg.flatten_on_session_end && mkt.data_valid && mkt.broker_session_open &&
       !mkt.session_open && Exec_HasOpenExposure(symbol))
      {
-      PM_ExecuteForcedExit(symbol, XR_SessionEnd, "SESSION_CLOSED");
+      PM_ExecuteForcedWithBackoff(symbol, XR_SessionEnd, "SESSION_CLOSED", clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);
      }
    if(State_HasHealth((uint)HF_ErrorStorm) && Exec_HasOpenExposure(symbol))
      {
-      PM_ExecuteForcedExit(symbol, XR_ErrorStorm, "ERROR_STORM");
+      PM_ExecuteForcedWithBackoff(symbol, XR_ErrorStorm, "ERROR_STORM", clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);
      }
+   g_pm_force_next_try    = 0;
+   g_pm_force_backoff_sec = 2;
 
-   const datetime clock_now = (server_now > 0 ? server_now : mkt.time);
-
-   // 2. Pending order TTL housekeeping (uses server_now so quiet symbols still expire orders).
+   // 2. Pending order TTL housekeeping (uses server_now so quiet/stale symbols still expire orders).
    res.cancels_executed = PM_CancelStaleOrders(symbol, clock_now, cfg.default_pending_ttl_sec);
    if(res.cancels_executed > 0)
      {
       res.worked = true;
       ReconcileReport rep;
       Exec_Reconcile(rep);
+     }
+
+   // Skip quote-dependent position actions on invalid/stale snapshots to avoid false re-arm/exit decisions.
+   if(!mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
+     {
+      PM_PruneTracks();
+      return(res.worked);
      }
 
    PositionInfo positions[];

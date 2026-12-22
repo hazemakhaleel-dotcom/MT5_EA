@@ -19,7 +19,7 @@ inline void PM_RecordModify(PMPositionTrack &track,
                             const bool mark_be = false)
   {
    track.last_modify_time = now;
-   if(track.mod_window_start == 0 || (now - track.mod_window_start) >= 60)
+   if(track.mod_window_start == 0 || ((long)now - (long)track.mod_window_start) >= 60)
      {
       track.mod_window_start    = now;
       track.mod_count_in_window = 1;
@@ -65,7 +65,7 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
      }
 
    if(cfg.modify_throttle_sec > 0 && track.last_modify_time > 0 &&
-      (now - track.last_modify_time) < cfg.modify_throttle_sec)
+      ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
      {
       dec.skip_reason = PM_SKIP_THROTTLE;
       dec.note = "THROTTLED";
@@ -73,7 +73,7 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
      }
 
    if(cfg.max_mod_per_min > 0 && track.mod_window_start > 0 &&
-      (now - track.mod_window_start) < 60 &&
+      ((long)now - (long)track.mod_window_start) < 60 &&
       track.mod_count_in_window >= cfg.max_mod_per_min)
      {
       dec.skip_reason = PM_SKIP_RATE_LIMIT;
@@ -220,12 +220,12 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       return(RetOk("NOT_DEFERRED"));
 
    if(rearm_interval_sec > 0 && pos.last_rearm_time > 0 && now > 0 &&
-      (now - pos.last_rearm_time) < rearm_interval_sec)
+      ((long)now - (long)pos.last_rearm_time) < (long)rearm_interval_sec)
       return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
 
-   const double sl = pos.desired_sl;
-   const double tp = pos.desired_tp;
-   const BracketCheckResult bchk = Exec_CheckBracketGeometry(pos.is_long, sl, tp, mkt);
+   double sl = pos.desired_sl;
+   double tp = pos.desired_tp;
+   BracketCheckResult bchk = Exec_CheckBracketGeometry(pos.is_long, sl, tp, mkt);
 
    // Immediate emergency close if price already breached the intended SL while bracket was deferred.
    if(bchk == BRK_CHK_INVALID)
@@ -241,9 +241,23 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             State_RecordExit(0.0);
          return(close_ret);
         }
+      // If only TP was surpassed in profit, attach SL-only to protect the winning position.
+      if(sl > 0.0 && tp > 0.0)
+        {
+         const BracketCheckResult sl_only_chk = Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt);
+         if(sl_only_chk == BRK_CHK_OK || sl_only_chk == BRK_CHK_DEFER)
+           {
+            tp   = 0.0;
+            bchk = sl_only_chk;
+           }
+        }
      }
-   else if(bchk == BRK_CHK_OK)
+
+   if(bchk == BRK_CHK_OK)
      {
+      if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+         return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
+
       RetInfo mod = Exec_AttachOrModify(pos.ticket, pos.symbol, sl, tp);
       if(mod.code == RC_OK)
         {

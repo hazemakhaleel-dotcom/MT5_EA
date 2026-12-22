@@ -31,8 +31,12 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
      {
       RetInfo cr = Exec_CancelOrder(orders[i].ticket);
       any_action = true;
-      if(cr.code != RC_OK && cr.code != RC_SKIPPED && first_err.code == RC_OK)
-         first_err = cr;
+      if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+        {
+         State_RecordError(cr);
+         if(first_err.code == RC_OK)
+            first_err = cr;
+        }
      }
 
    PositionInfo positions[];

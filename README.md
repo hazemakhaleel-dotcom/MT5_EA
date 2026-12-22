@@ -1,4 +1,4 @@
-# MT5_EA — SHATrade v3.1
+# MT5_EA — SHATrade v3.2
 
 A modular, plug-and-play MetaTrader 5 Expert Advisor framework organized as a **strict layered DAG** of simple, input-free building blocks.
 
@@ -19,6 +19,7 @@ flowchart TD
     L0["Layer 0: Shared (TSB.ids / math / util / logger / types)"]
 
     L6 --> L5
+    L6 -.-> L4PM
     L5 --> L4P
     L5 --> L4PM
     L5 --> L3S
@@ -100,17 +101,28 @@ Trailing policies are selected with `INP_PMTrailMode` (`PM_TRAIL_NONE`, `PM_TRAI
 
 ## Building in MetaEditor 5
 
-1. Copy or symlink the `SHATrade/` folder into `<MT5 Data Folder>/MQL5/Experts/SHATrade` (all includes are relative to `SHATrade/`).
-2. Open `SHATrade/Main/Main.mq5` in MetaEditor 5 (build 5260+) and press **F7** (Compile).
+1. Copy or symlink `SHATrade/Main/` and `SHATrade/Include/` into `<MT5 Data Folder>/MQL5/Experts/SHATrade/` (all includes are relative to `SHATrade/`).
+2. Open `Main/Main.mq5` in MetaEditor 5 (verified on build 6416, `0 errors, 0 warnings`) and press **F7** (Compile).
 3. Attach `Main.ex5` to a chart or run it in the **Strategy Tester**.
 4. Input parameters live in `SHATrade/Main/Inputs.mqh`, ordered logically starting with `Kernel & Runtime`.
 
 ## Running Validation Scripts
 
-Compile and run each script under `SHATrade/Scripts/` in MetaTrader 5 (drag onto a chart — no EA input popup):
+MT5 requires `OnStart()` scripts to live under `MQL5/Scripts/` (not `MQL5/Experts/`). Copy or symlink `SHATrade/Scripts/` and `SHATrade/Include/` into `<MT5 Data Folder>/MQL5/Scripts/SHATrade/`, compile, and drag onto a chart:
 - `Test_Adapter_SymbolInfo.mq5` — validates symbol metadata, tick, spread, account mode, connectivity/trade-allowed split, `BarTime`/`BarsSince`, rates copy, and `TSB_MAGIC_SPAN = 100` isolation.
-- `Test_Portfolio_TieBreak.mq5` — validates strict order-type/side pairing, risk sizing (flooring, SL/TP direction, RR, min stop), `margin_free <= 0` rejection, pending margin projection, cumulative multi-intent margin deduction, `BUY_STOP_LIMIT`, and portfolio tie-breaking.
-- `Test_PM_Trailing.mq5` — validates BE hop (`min_move_pts` exemption, `be_applied`), Fixed/ATR/Percent trailing, tighten-only, throttle, rate limit, `StopLevel` vs `FreezeLevel`, `Exec_CheckBracketGeometry`, and throttled `PM_RearmBrackets` / SL-breach emergency close.
-- `Test_Reconcile.mq5` — validates dynamic-array reconcile diffs, skeleton-free deferred bracket registry, NETTING pre-existing SL/TP preservation, strict `HF_ErrorStorm` latch, `DailyDD` kill escalation, and Kill-switch gating with local `OrderSelect` cancel guard.
+- `Test_Portfolio_TieBreak.mq5` — validates strict order-type/side pairing, risk sizing (flooring, SL/TP direction, RR, min stop), broker-agnostic margin checks (`_Symbol`), strength-first cumulative margin deduction, `BUY_STOP_LIMIT`, and portfolio tie-breaking.
+- `Test_PM_Trailing.mq5` — validates BE hop (`min_move_pts` exemption, `be_applied`), Fixed/ATR/Percent trailing, tighten-only, throttle, rate limit, `StopLevel` vs `FreezeLevel`, `Exec_CheckBracketGeometry`, and throttled `PM_RearmBrackets` / SL-breach / TP-surpass SL-only protection.
+- `Test_Reconcile.mq5` — validates dynamic-array reconcile diffs, skeleton-free deferred bracket registry, NETTING pre-existing SL/TP preservation, `1e-8` tolerance & manual override, strict `HF_ErrorStorm` latch, `DailyDD` kill escalation, and Kill-switch gating with `ULONG_MAX` sentinel tickets.
+- `Test_E2E_Integration.mq5` — broker-safe 9-scenario integration test covering `Kernel_Init`/`Tick`, `once_per_bar`, reversal vs non-reversal exit, deferred brackets, stale-tick PM safety, `PositionModify` closed-ticket guard, `ErrorStorm` latch/reset, `DailyDD`→Kill recovery, mid-bar `BarsSince`, and Portfolio tie-break.
 
 Each script prints assertion counts and ends with `PASS` or `FAIL`.
+
+## Headless E2E & Real-History Backtest Suite
+
+Run the self-contained C++20 verification & real historical FX backtest runner (no MT5 terminal needed):
+
+```bash
+python3 tests/run_e2e_backtest.py
+```
+
+This runs strict DAG/MQL5 static checks, compiles and executes all 5 `.mq5` test scripts against a lightweight MQL5 simulator (`tests/mql5_shim.hpp`), executes multi-scenario end-to-end Kernel simulations (including Kill, ErrorStorm backoff, stale-tick housekeeping, bracket defer/TP-surpass/SL-breach, unconditional same-bar exit suppression, and reversals), and backtests the full `RuntimeKernel` pipeline over real historical H1 bars (`tests/data/EURUSD_H1.csv`, `GBPUSD_H1.csv`, `USDJPY_H1.csv`).

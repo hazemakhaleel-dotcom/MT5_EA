@@ -277,24 +277,54 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc, const EntrySignal &
 inline int Risk_BuildIntents(const RiskContext &rc,
                              const EntrySignal &signals[],
                              const ulong magic_base,
-                             OrderIntent &out_intents[])
+                             OrderIntent &out_intents[],
+                             bool &any_retryable)
   {
    ArrayResize(out_intents, 0);
+   any_retryable = false;
    const int n = ArraySize(signals);
+   if(n <= 0)
+      return(0);
+
+   // Rank by strength_0_100 (desc), preserving input order on ties, so top signals get margin first.
+   int order[];
+   ArrayResize(order, n);
+   for(int i = 0; i < n; ++i)
+      order[i] = i;
+   for(int i = 0; i < n - 1; ++i)
+     {
+      int best = i;
+      for(int j = i + 1; j < n; ++j)
+        {
+         if(signals[order[j]].strength_0_100 > signals[order[best]].strength_0_100 ||
+            (signals[order[j]].strength_0_100 == signals[order[best]].strength_0_100 && order[j] < order[best]))
+            best = j;
+        }
+      if(best != i)
+        {
+         const int tmp = order[i];
+         order[i] = order[best];
+         order[best] = tmp;
+        }
+     }
+
    int count = 0;
    RiskContext live_rc = rc;
 
-   for(int i = 0; i < n; ++i)
+   for(int k = 0; k < n; ++k)
      {
-      if(signals[i].side != ES_Long && signals[i].side != ES_Short)
+      const int idx = order[k];
+      if(signals[idx].side != ES_Long && signals[idx].side != ES_Short)
          continue;
 
       double margin_used = 0.0;
-      SizingDecision sz = Risk_BuildOrder(live_rc, signals[i], margin_used);
+      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used);
       if(sz.ret.code != RC_OK)
         {
+         if(sz.ret.code == RC_RETRYABLE)
+            any_retryable = true;
          Kernel_Log("RISK_REJECT", StringFormat("sym=%s tag=%s reason=%s",
-                    signals[i].symbol, signals[i].strategy_tag, sz.ret.msg));
+                    signals[idx].symbol, signals[idx].strategy_tag, sz.ret.msg));
          continue;
         }
 
@@ -307,14 +337,23 @@ inline int Risk_BuildIntents(const RiskContext &rc,
 
       ArrayResize(out_intents, count + 1);
       out_intents[count].Reset();
-      out_intents[count].sig     = signals[i];
+      out_intents[count].sig     = signals[idx];
       out_intents[count].sizing  = sz;
-      out_intents[count].magic   = TSB::MagicFor(signals[i].strategy_tag, magic_base);
-      out_intents[count].comment = StringSubstr("SHA|" + signals[i].strategy_tag, 0, 31);
+      out_intents[count].magic   = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
+      out_intents[count].comment = StringSubstr("SHA|" + signals[idx].strategy_tag, 0, 31);
       count++;
      }
 
    return(count);
+  }
+
+inline int Risk_BuildIntents(const RiskContext &rc,
+                             const EntrySignal &signals[],
+                             const ulong magic_base,
+                             OrderIntent &out_intents[])
+  {
+   bool any_retryable = false;
+   return(Risk_BuildIntents(rc, signals, magic_base, out_intents, any_retryable));
   }
 
 #endif // RISKMANAGEMENT_MQH

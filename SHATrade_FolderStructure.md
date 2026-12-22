@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v3.1)
+# SHATrade — Folder Structure (v3.2)
 
 ```text
 SHATrade/
@@ -71,7 +71,14 @@ SHATrade/
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
-   └─ Test_Reconcile.mq5
+   ├─ Test_Reconcile.mq5
+   └─ Test_E2E_Integration.mq5
+
+tests/                                # Headless C++20 E2E & real-history backtest runner
+├─ run_e2e_backtest.py                # Static DAG check + unit + E2E + real FX backtests
+├─ mql5_shim.hpp                      # Lightweight MQL5 runtime/broker simulator
+└─ data/                              # Real historical H1 FX bars (EURUSD/GBPUSD/USDJPY)
+   └─ *.csv
 ```
 
 ## Workspace & Include Graph
@@ -80,6 +87,7 @@ SHATrade/
 flowchart LR
     MAIN["Main/Main.mq5"] --> MAINH["Main/Main.mqh"]
     MAINH --> INP["Main/Inputs.mqh"]
+    INP -.-> L4PM["PositionManager/PM.types.mqh"]
     MAINH --> K["Kernel (Layer 5)"]
     K --> L4["Portfolio & PositionManager (Layer 4)"]
     K --> L3["Signals, Risk & Execution (Layer 3)"]
@@ -94,6 +102,7 @@ flowchart LR
     T3["Scripts/Test_PM_Trailing.mq5"] --> L4
     T4["Scripts/Test_Reconcile.mq5"] --> L3
     T4 --> L2
+    T5["Scripts/Test_E2E_Integration.mq5"] --> K
 ```
 
 ## Optional Folders

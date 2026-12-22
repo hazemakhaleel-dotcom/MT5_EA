@@ -100,37 +100,37 @@ class CExitEMACross : public IExitSignalBlock
   {
 private:
    EMACrossConfig m_cfg;
-   ulong          m_tickets[];
+   string         m_keys[];
    datetime       m_non_exit_bar[];
 
-   int FindTicketSlot(const ulong ticket)
+   int FindKeySlot(const string key)
      {
-      const int n = ArraySize(m_tickets);
+      const int n = ArraySize(m_keys);
       for(int i = 0; i < n; ++i)
         {
-         if(m_tickets[i] == ticket)
+         if(m_keys[i] == key)
             return(i);
         }
       return(-1);
      }
 
-   bool WasBarCleared(const ulong ticket, const datetime bar_time)
+   bool WasBarCleared(const string key, const datetime bar_time)
      {
-      const int idx = FindTicketSlot(ticket);
+      const int idx = FindKeySlot(key);
       if(idx < 0)
          return(false);
       return(m_non_exit_bar[idx] == bar_time);
      }
 
-   void MarkBarCleared(const ulong ticket, const datetime bar_time)
+   void MarkBarCleared(const string key, const datetime bar_time)
      {
-      int idx = FindTicketSlot(ticket);
+      int idx = FindKeySlot(key);
       if(idx < 0)
         {
-         idx = ArraySize(m_tickets);
-         ArrayResize(m_tickets, idx + 1);
+         idx = ArraySize(m_keys);
+         ArrayResize(m_keys, idx + 1);
          ArrayResize(m_non_exit_bar, idx + 1);
-         m_tickets[idx] = ticket;
+         m_keys[idx] = key;
         }
       m_non_exit_bar[idx] = bar_time;
      }
@@ -148,7 +148,7 @@ public:
 
    void ResetCache()
      {
-      ArrayResize(m_tickets, 0);
+      ArrayResize(m_keys, 0);
       ArrayResize(m_non_exit_bar, 0);
      }
 
@@ -187,8 +187,9 @@ public:
       if(ArraySize(rates) < min_needed)
          return(false);
 
+      const string   key      = pos.symbol + "|" + IntegerToString((int)tf) + "|" + (pos.is_long ? "L" : "S");
       const datetime bar_time = rates[1].time;
-      if(pos.ticket > 0 && WasBarCleared(pos.ticket, bar_time))
+      if(WasBarCleared(key, bar_time))
          return(false);
 
       const double fast1 = TSB::CalcEMA(rates, fast_p, 1);
@@ -204,8 +205,7 @@ public:
       const bool should_exit = (pos.is_long && bear_cross) || (!pos.is_long && bull_cross);
       if(!should_exit)
         {
-         if(pos.ticket > 0)
-            MarkBarCleared(pos.ticket, bar_time);
+         MarkBarCleared(key, bar_time);
          return(false);
         }
 

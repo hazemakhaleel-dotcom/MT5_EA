@@ -176,7 +176,7 @@ void OnStart()
 
    // 14. Deferred bracket re-arm throttle & StopLevel-wait returns RC_SKIPPED (never trips ErrorStorm).
    PositionInfo dpos;
-   dpos.ticket                 = 777;
+   dpos.ticket                 = ULONG_MAX;
    dpos.symbol                 = "EURUSD";
    dpos.is_long                = true;
    dpos.sl                     = 0.0;
@@ -200,6 +200,13 @@ void OnStart()
    dpos.last_rearm_time = 0;
    PM_RearmBrackets(dpos, mkt, mkt.time + 10, 3, 2, emg);
    Check(emg, "SL-breached deferred bracket triggers immediate emergency close");
+
+   // TP already surpassed in profit while SL is still valid -> attaches SL-only (no emergency close).
+   dpos.desired_sl      = mkt.bid - 0.00050;
+   dpos.desired_tp      = mkt.bid - 0.00010;
+   dpos.last_rearm_time = 0;
+   PM_RearmBrackets(dpos, mkt, mkt.time + 20, 3, 2, emg);
+   Check(!emg, "TP-surpassed deferred bracket with valid SL avoids emergency close");
 
    // 15. Disabled mode skips cleanly.
    cfg.mode = PM_TRAIL_NONE;

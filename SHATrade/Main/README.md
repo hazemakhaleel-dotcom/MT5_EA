@@ -6,7 +6,7 @@ This folder hosts the centralized EA inputs (`Inputs.mqh`), the thin MetaTrader 
 
 - **`Inputs.mqh`**: Consolidates all user `input` groups (starting with `Kernel & Runtime`) so every block under `Include/TradingBlocks/` stays pure, config-driven, and testable without EA input popups.
 - **`Main.mqh`**: Includes `Inputs.mqh` and `Kernel/RuntimeKernel.mqh`.
-- **`Main.mq5`**: Declares EA metadata (`#property version "3.10"`), builds `KernelConfig`, configures default plug-and-play signal blocks (`CEntryEMACross`, `CExitEMACross` bound to `EMA_CROSS` magic, `CExitMaxHoldBars`), registers them with `Signals`, and forwards MT5 lifecycle events to `RuntimeKernel`.
+- **`Main.mq5`**: Declares EA metadata (`#property version "3.20"`), builds `KernelConfig`, configures default plug-and-play signal blocks (`CEntryEMACross`, `CExitEMACross` bound to `EMA_CROSS` magic, `CExitMaxHoldBars`), registers them with `Signals`, and forwards MT5 lifecycle events to `RuntimeKernel`.
 
 ## MT5 Lifecycle Event Routing
 

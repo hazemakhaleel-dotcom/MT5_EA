@@ -73,7 +73,7 @@ inline RetInfo RetMake(const RC code, const int err, const string msg)
    return(r);
   }
 
-const ulong TSB_MAGIC_BASE = 900000;
-const ulong TSB_MAGIC_SPAN = 100;
+#define TSB_MAGIC_BASE ((ulong)900000)
+#define TSB_MAGIC_SPAN ((ulong)100)
 
 #endif // TSB_IDS_MQH

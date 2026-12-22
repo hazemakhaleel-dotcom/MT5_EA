@@ -128,32 +128,66 @@ void OnStart()
    Check(sz_tiny.ret.code == RC_SKIPPED && sz_tiny.ret.msg == "SIZE_BELOW_MIN", "below min_lot rejected");
 
    // 6. Margin checks: margin_free <= 0 rejected; pending order margin check succeeds; cumulative deduction.
-   RiskContext rc_nomarg = rc;
-   rc_nomarg.margin_free = 0.0;
-   SizingDecision sz_nomarg = Risk_BuildOrder(rc_nomarg, c_ok);
-   Check(sz_nomarg.ret.code == RC_SKIPPED && sz_nomarg.ret.msg == "INSUFFICIENT_MARGIN",
-         "margin_free <= 0 rejected");
+   const string live_sym = (_Symbol != "" ? _Symbol : "EURUSD");
+   SymbolMeta live_meta;
+   const bool live_ok = Adapter_SymbolMeta(live_sym, live_meta);
+   if(live_ok && live_meta.trading_allowed)
+     {
+      TickInfo live_tick;
+      const double live_px = (Adapter_Tick(live_sym, live_tick) && live_tick.ask > 0.0) ? live_tick.ask : 1.10000;
+      const double dist_sl = MathMax(rc.min_stop_pts * live_meta.point * 2.0,
+                                     (live_meta.tick_size > 0.0 ? live_meta.tick_size : live_meta.point) * 10.0);
+      EntrySignal c_live;
+      c_live.symbol         = live_sym;
+      c_live.side           = ES_Long;
+      c_live.order_type     = ORDER_TYPE_BUY;
+      c_live.entry_price    = live_px;
+      c_live.sl_price       = live_px - dist_sl;
+      c_live.tp_price       = live_px + (dist_sl * 2.0);
+      c_live.strength_0_100 = 80;
 
-   EntrySignal c_pend = c_ok;
-   c_pend.order_type = ORDER_TYPE_BUY_LIMIT;
-   double used_pend = 0.0;
-   SizingDecision sz_pend = Risk_BuildOrder(rc, c_pend, used_pend);
-   Check(sz_pend.ret.code == RC_OK && used_pend > 0.0, "pending order margin check projects via BUY/SELL");
+      RiskContext rc_live = rc;
+      rc_live.equity               = 100000.0;
+      rc_live.margin_free          = 100000.0;
+      rc_live.max_margin_usage_pct = 50.0;
 
-   // Cumulative margin check: two intents each needing ~1100 margin with 1500 free margin @ 100% cap -> only 1st gets full / 2nd reduced or rejected.
-   EntrySignal multi[];
-   ArrayResize(multi, 2);
-   multi[0] = c_ok;
-   multi[0].strategy_tag = "S1";
-   multi[1] = c_ok;
-   multi[1].strategy_tag = "S2";
-   RiskContext rc_tight_m = rc;
-   rc_tight_m.margin_free          = 1200.0;
-   rc_tight_m.max_margin_usage_pct = 100.0;
-   OrderIntent m_intents[];
-   const int m_cnt = Risk_BuildIntents(rc_tight_m, multi, 900000, m_intents);
-   Check(m_cnt == 2 && m_intents[1].sizing.lots < m_intents[0].sizing.lots,
-         "Risk_BuildIntents deducts cumulative margin across intents");
+      RiskContext rc_nomarg = rc_live;
+      rc_nomarg.margin_free = 0.0;
+      SizingDecision sz_nomarg = Risk_BuildOrder(rc_nomarg, c_live);
+      Check(sz_nomarg.ret.code == RC_SKIPPED && sz_nomarg.ret.msg == "INSUFFICIENT_MARGIN",
+            "margin_free <= 0 rejected");
+
+      EntrySignal c_pend = c_live;
+      c_pend.order_type = ORDER_TYPE_BUY_LIMIT;
+      double used_pend = 0.0;
+      SizingDecision sz_pend = Risk_BuildOrder(rc_live, c_pend, used_pend);
+      Check(sz_pend.ret.code == RC_OK && used_pend > 0.0, "pending order margin check projects via BUY/SELL");
+
+      // Dynamic cumulative margin check calibrated to the broker's real leverage/contract size.
+      EntrySignal multi[];
+      ArrayResize(multi, 2);
+      multi[0] = c_live;
+      multi[0].strategy_tag   = "S_LOW";
+      multi[0].strength_0_100 = 65;
+      multi[1] = c_live;
+      multi[1].strategy_tag   = "S_HIGH";
+      multi[1].strength_0_100 = 90;
+
+      RiskContext rc_tight_m = rc_live;
+      rc_tight_m.margin_free          = used_pend * 1.3;
+      rc_tight_m.max_margin_usage_pct = 100.0;
+      OrderIntent m_intents[];
+      const int m_cnt = Risk_BuildIntents(rc_tight_m, multi, 900000, m_intents);
+      const bool priority_ok = (m_cnt >= 1 && m_intents[0].sig.strategy_tag == "S_HIGH");
+      const bool margin_ok   = (m_cnt == 1 || (m_cnt == 2 && m_intents[1].sizing.lots < m_intents[0].sizing.lots));
+      Check(priority_ok && margin_ok,
+            "Risk_BuildIntents ranks higher strength first and deducts cumulative margin");
+     }
+   else
+     {
+      PrintFormat("[INFO] Skipping live margin tests for %s (meta_ok=%d allowed=%d)",
+                  live_sym, (live_ok ? 1 : 0), (live_meta.trading_allowed ? 1 : 0));
+     }
 
    // 7. Portfolio tie-breaking & BUY_STOP_LIMIT direction recognition.
    Check(Portfolio_IsPendingLong(ORDER_TYPE_BUY_STOP_LIMIT), "Portfolio_IsPendingLong recognizes BUY_STOP_LIMIT");

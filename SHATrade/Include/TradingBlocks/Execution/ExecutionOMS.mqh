@@ -304,6 +304,10 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
               }
            }
         }
+      else
+        {
+         pos_verified = false;
+        }
 
       if(poll_ms == 0 || (Adapter_GetTickCountMs() - start_ms) >= poll_ms)
          break;

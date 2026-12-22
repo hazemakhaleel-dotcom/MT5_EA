@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Thin MT5 entrypoint & plug-and-play block wiring    |
 //+------------------------------------------------------------------+
-#property version     "3.10"
-#property description "SHATrade v3.1 Modular Plug-and-Play Expert Advisor"
+#property version     "3.20"
+#property description "SHATrade v3.2 Modular Plug-and-Play Expert Advisor"
 
 #include "Main.mqh"
 

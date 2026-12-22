@@ -1,6 +1,6 @@
-# SHATrade — Architecture v3.1 (Strict DAG, Simple Plug-and-Play Blocks)
+# SHATrade — Architecture v3.2 (Strict DAG, Simple Plug-and-Play Blocks)
 
-**Date:** December 22, 2026
+**Date:** December 22, 2026 • **Compiler Verified:** MetaEditor64 build 6416 (`0 errors, 0 warnings`)
 
 ## 1. Overview
 
@@ -43,6 +43,7 @@ flowchart TD
     BRK["MT5 Terminal / Broker Server"]
 
     L6 --> L5
+    L6 -.-> L4PM
     L5 --> L4P
     L5 --> L4PM
     L5 --> L3S

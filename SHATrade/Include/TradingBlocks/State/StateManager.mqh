@@ -204,7 +204,7 @@ inline void State_MaybeLogTelemetry(const datetime now)
       return;
    const int interval = (g_state_cfg.telemetry_interval_sec > 0 ? g_state_cfg.telemetry_interval_sec : 60);
    if(g_state_telemetry.last_telemetry_log_time > 0 &&
-      (now - g_state_telemetry.last_telemetry_log_time) < interval)
+      ((long)now - (long)g_state_telemetry.last_telemetry_log_time) < (long)interval)
       return;
    g_state_telemetry.last_telemetry_log_time = now;
    Kernel_Log("TELEMETRY",

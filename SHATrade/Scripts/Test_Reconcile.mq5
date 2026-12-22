@@ -139,11 +139,19 @@ void OnStart()
    RetInfo mr = Exec_AttachOrModify(10, "EURUSD", 1.09500, 1.11500);
    Check(mr.code == RC_KILL_ACTIVE, "Exec_AttachOrModify rejects with RC_KILL_ACTIVE");
 
-   RetInfo clr = Exec_ClosePosition(999999, "EURUSD");
+   RetInfo clr = Exec_ClosePosition(ULONG_MAX, "EURUSD");
    Check(clr.code != RC_KILL_ACTIVE, "Exec_ClosePosition allowed during Kill");
-   RetInfo cnr = Exec_CancelOrder(999999);
+   RetInfo cnr = Exec_CancelOrder(ULONG_MAX);
    Check(cnr.code == RC_SKIPPED && cnr.msg == "ORDER_NOT_FOUND",
          "Exec_CancelOrder allowed during Kill and skips missing order locally");
+
+   // 7b. Exact 1e-8 tolerance and manual partial SL edit clearing deferred bracket.
+   Check(Exec_IsBracketSatisfied(1.09499, 1.11500, 1.09500, 1.11500, 0.0, 0.0),
+         "Exec_IsBracketSatisfied handles manual override");
+   Check(!Exec_IsBracketSatisfied(1.09499, 1.11000, 1.09500, 1.11500, 1.09499, 1.11000),
+         "Exec_IsBracketSatisfied 1e-8 tol distinguishes 1-point delta");
+   Check(Exec_IsBracketSatisfied(1.09400, 0.0, 1.09500, 1.11500, 0.0, 0.0),
+         "partial manual SL edit clears deferred bracket");
 
    // 8. Daily DD latches until next day rollover & kill_on_daily_dd triggers Kill.
    const datetime day1 = (datetime)1700000000;
