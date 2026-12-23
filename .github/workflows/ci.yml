@@ -1,0 +1,29 @@
+name: SHATrade CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Static Gate, Unit Scripts, E2E Stress & MTF Backtests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check toolchain
+        run: |
+          g++ --version
+          python3 --version
+
+      - name: Run SHATrade headless verification suite
+        run: python3 tests/run_e2e_backtest.py
