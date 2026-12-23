@@ -11,7 +11,7 @@
 #include "../Execution/Execution.reconcile.mqh"
 #include "../Execution/ExecutionOMS.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
-#include "../Signals/ExitSignals.mqh"
+#include "../Signals/SignalRegistry.mqh"
 #include "../State/StateManager.mqh"
 #include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
@@ -192,13 +192,19 @@ inline bool PM_Step(const string symbol,
    if(State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
       return(false);
 
+   // Only suppress forced close/cancel spam when broker explicitly reports session closed.
+   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
+
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(st.kill_active)
      {
-      if(Exec_HasOpenExposure(symbol))
-         PM_ExecuteForcedWithBackoff(symbol, XR_Kill, st.kill_reason, clock_now);
-      else
-         PM_ResetForcedBackoff();
+      if(!broker_closed)
+        {
+         if(Exec_HasOpenExposure(symbol))
+            PM_ExecuteForcedWithBackoff(symbol, XR_Kill, st.kill_reason, clock_now);
+         else
+            PM_ResetForcedBackoff();
+        }
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -221,7 +227,8 @@ inline bool PM_Step(const string symbol,
      }
    if(State_HasHealth((uint)HF_ErrorStorm) && Exec_HasOpenExposure(symbol))
      {
-      PM_ExecuteForcedWithBackoff(symbol, XR_ErrorStorm, "ERROR_STORM", clock_now);
+      if(!broker_closed)
+         PM_ExecuteForcedWithBackoff(symbol, XR_ErrorStorm, "ERROR_STORM", clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -258,13 +265,15 @@ inline bool PM_Step(const string symbol,
    for(int i = 0; i < np; ++i)
      {
       PositionInfo pos = positions[i];
+      bool skip_trail = false;
 
-      // 3. Deferred bracket re-arming.
+      // 3. Deferred bracket re-arming (still allow Strategy Exits below if re-arm is waiting).
       if(pos.bracket_deferred)
         {
          if(State_IsKillActive())
            {
-            PM_ExecuteForcedExit(symbol, XR_Kill, "KILL_DURING_REARM");
+            if(!broker_closed)
+               PM_ExecuteForcedExit(symbol, XR_Kill, "KILL_DURING_REARM");
             res.worked = true;
             break;
            }
@@ -282,21 +291,24 @@ inline bool PM_Step(const string symbol,
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);
+            continue;
            }
-         else if(rearm_ret.code == RC_OK)
+         if(rearm_ret.code == RC_OK)
            {
             res.rearms_executed++;
             ReconcileReport rep;
             Exec_Reconcile(rep);
+            pos.bracket_deferred = false;
            }
-         else if(rearm_ret.code != RC_SKIPPED && rearm_ret.code != RC_KILL_ACTIVE)
+         else
            {
-            State_RecordError(rearm_ret);
+            if(rearm_ret.code != RC_SKIPPED && rearm_ret.code != RC_KILL_ACTIVE)
+               State_RecordError(rearm_ret);
+            skip_trail = true;
            }
-         continue;
         }
 
-      // 4. Strategy exit / reverse advice (takes precedence over trailing).
+      // 4. Strategy exit / reverse advice (takes precedence over trailing and still runs while bracket waits).
       ExitAdvice adv;
       if(Signals_AdviseExit(pos, tf, mkt, adv) && adv.exit_now)
         {
@@ -304,10 +316,14 @@ inline bool PM_Step(const string symbol,
          continue;
         }
 
+      if(skip_trail)
+         continue;
+
       // 5. Break-even & trailing stop update.
       if(State_IsKillActive())
         {
-         PM_ExecuteForcedExit(symbol, XR_Kill, "KILL_DURING_TRAIL");
+         if(!broker_closed)
+            PM_ExecuteForcedExit(symbol, XR_Kill, "KILL_DURING_TRAIL");
          res.worked = true;
          break;
         }
@@ -351,11 +367,6 @@ inline bool PM_Step(const string symbol,
      }
 
    return(res.worked);
-  }
-
-inline RetInfo PM_ForceExit(const string symbol, const ExitReason reason, const string note)
-  {
-   return(PM_ExecuteForcedExit(symbol, reason, note));
   }
 
 #endif // POSITIONMANAGER_MQH

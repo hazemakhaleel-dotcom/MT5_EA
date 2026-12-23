@@ -14,8 +14,7 @@ interface IPlatformAdapter
    bool              GetSymbolMeta(const string symbol, SymbolMeta &out);
    void              RefreshDynamicLevels(const string symbol, SymbolMeta &meta);
    bool              GetTick(const string symbol, TickInfo &out);
-   bool              CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[]);
-   bool              CopyBarsAtLeast(const string symbol, const Timeframe tf, const int desired, const int min_count, Bar &bars[]);
+   int               CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[]);
    datetime          GetBarTime(const string symbol, const Timeframe tf, const int shift);
    int               GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time);
    bool              IsSessionOpen(const string symbol, bool &out_open);
@@ -25,7 +24,6 @@ interface IPlatformAdapter
    bool              IsTradeAllowed();
    bool              CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required);
    datetime          GetServerTime();
-   int               GetTimeframeSeconds(const Timeframe tf);
    string            GetDefaultSymbol();
    Timeframe         GetDefaultTimeframe();
    ulong             GetTickCountMs();
@@ -39,6 +37,195 @@ interface IPlatformAdapter
    bool              GetPositionOpenMagic(const ulong position_id, ulong &magic_out);
    bool              GetDealInfo(const ulong deal_ticket, DealInfo &out);
    int               GetLastErrorCode();
+  };
+
+// Reusable pass-through decorator base class so broker wrappers override only custom methods.
+class CPlatformAdapterDecorator : public IPlatformAdapter
+  {
+protected:
+   IPlatformAdapter *m_inner;
+
+   bool HasInner()
+     {
+      return(m_inner != NULL && CheckPointer(m_inner) != POINTER_INVALID);
+     }
+
+public:
+   CPlatformAdapterDecorator()
+     {
+      m_inner = NULL;
+     }
+
+   void SetInner(IPlatformAdapter *inner)
+     {
+      m_inner = inner;
+     }
+
+   IPlatformAdapter *Inner()
+     {
+      return(m_inner);
+     }
+
+   void ClearInner()
+     {
+      m_inner = NULL;
+     }
+
+   bool GetSymbolMeta(const string symbol, SymbolMeta &out)
+     {
+      out.Reset();
+      return(HasInner() ? m_inner.GetSymbolMeta(symbol, out) : false);
+     }
+
+   void RefreshDynamicLevels(const string symbol, SymbolMeta &meta)
+     {
+      if(HasInner())
+         m_inner.RefreshDynamicLevels(symbol, meta);
+     }
+
+   bool GetTick(const string symbol, TickInfo &out)
+     {
+      out.Reset();
+      return(HasInner() ? m_inner.GetTick(symbol, out) : false);
+     }
+
+   int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
+     {
+      ArrayResize(bars, 0);
+      return(HasInner() ? m_inner.CopyBars(symbol, tf, count, bars) : 0);
+     }
+
+   datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
+     {
+      return(HasInner() ? m_inner.GetBarTime(symbol, tf, shift) : 0);
+     }
+
+   int GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time)
+     {
+      return(HasInner() ? m_inner.GetBarsSince(symbol, tf, from_time, to_time) : -1);
+     }
+
+   bool IsSessionOpen(const string symbol, bool &out_open)
+     {
+      out_open = false;
+      return(HasInner() ? m_inner.IsSessionOpen(symbol, out_open) : false);
+     }
+
+   bool GetAccountInfo(double &equity, double &balance, double &margin_free)
+     {
+      equity      = 0.0;
+      balance     = 0.0;
+      margin_free = 0.0;
+      return(HasInner() ? m_inner.GetAccountInfo(equity, balance, margin_free) : false);
+     }
+
+   AccountMarginMode GetAccountMode()
+     {
+      return(HasInner() ? m_inner.GetAccountMode() : AM_Netting);
+     }
+
+   bool IsConnected()
+     {
+      return(HasInner() ? m_inner.IsConnected() : false);
+     }
+
+   bool IsTradeAllowed()
+     {
+      return(HasInner() ? m_inner.IsTradeAllowed() : false);
+     }
+
+   bool CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required)
+     {
+      margin_required = 0.0;
+      return(HasInner() ? m_inner.CheckMargin(symbol, side, volume, price, margin_required) : false);
+     }
+
+   datetime GetServerTime()
+     {
+      return(HasInner() ? m_inner.GetServerTime() : 0);
+     }
+
+   string GetDefaultSymbol()
+     {
+      return(HasInner() ? m_inner.GetDefaultSymbol() : "");
+     }
+
+   Timeframe GetDefaultTimeframe()
+     {
+      return(HasInner() ? m_inner.GetDefaultTimeframe() : TF_CURRENT);
+     }
+
+   ulong GetTickCountMs()
+     {
+      return(HasInner() ? m_inner.GetTickCountMs() : 0);
+     }
+
+   void SleepMs(const uint ms)
+     {
+      if(HasInner())
+         m_inner.SleepMs(ms);
+     }
+
+   RetInfo SendOrder(const SendRequest &req, SendResult &out)
+     {
+      out.Reset();
+      if(!HasInner())
+        {
+         out.ret = RetMake(RC_FATAL, 0, "NO_INNER_ADAPTER");
+         return(out.ret);
+        }
+      return(m_inner.SendOrder(req, out));
+     }
+
+   RetInfo ModifyPosition(const ulong ticket, const double sl, const double tp)
+     {
+      if(!HasInner())
+         return(RetMake(RC_FATAL, 0, "NO_INNER_ADAPTER"));
+      return(m_inner.ModifyPosition(ticket, sl, tp));
+     }
+
+   RetInfo ClosePosition(const ulong ticket, const int deviation_pts)
+     {
+      if(!HasInner())
+         return(RetMake(RC_FATAL, 0, "NO_INNER_ADAPTER"));
+      return(m_inner.ClosePosition(ticket, deviation_pts));
+     }
+
+   RetInfo CancelOrder(const ulong ticket)
+     {
+      if(!HasInner())
+         return(RetMake(RC_FATAL, 0, "NO_INNER_ADAPTER"));
+      return(m_inner.CancelOrder(ticket));
+     }
+
+   int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
+     {
+      ArrayResize(out, 0);
+      return(HasInner() ? m_inner.GetOpenPositions(symbol_filter, magic_base, filter_magic, out) : 0);
+     }
+
+   int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
+     {
+      ArrayResize(out, 0);
+      return(HasInner() ? m_inner.GetOpenOrders(symbol_filter, magic_base, filter_magic, out) : 0);
+     }
+
+   bool GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
+     {
+      magic_out = 0;
+      return(HasInner() ? m_inner.GetPositionOpenMagic(position_id, magic_out) : false);
+     }
+
+   bool GetDealInfo(const ulong deal_ticket, DealInfo &out)
+     {
+      out.Reset();
+      return(HasInner() ? m_inner.GetDealInfo(deal_ticket, out) : false);
+     }
+
+   int GetLastErrorCode()
+     {
+      return(HasInner() ? m_inner.GetLastErrorCode() : 0);
+     }
   };
 
 static IPlatformAdapter *g_platform_adapter = NULL;
@@ -84,17 +271,17 @@ inline bool Platform_GetTick(const string symbol, TickInfo &out)
 inline bool Platform_CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
   {
    ArrayResize(bars, 0);
-   if(!Platform_HasAdapter())
+   if(!Platform_HasAdapter() || count <= 0)
       return(false);
-   return(g_platform_adapter.CopyBars(symbol, tf, count, bars));
+   return(g_platform_adapter.CopyBars(symbol, tf, count, bars) == count);
   }
 
 inline bool Platform_CopyBarsAtLeast(const string symbol, const Timeframe tf, const int desired, const int min_count, Bar &bars[])
   {
    ArrayResize(bars, 0);
-   if(!Platform_HasAdapter())
+   if(!Platform_HasAdapter() || desired <= 0 || min_count <= 0)
       return(false);
-   return(g_platform_adapter.CopyBarsAtLeast(symbol, tf, desired, min_count, bars));
+   return(g_platform_adapter.CopyBars(symbol, tf, desired, bars) >= min_count);
   }
 
 inline datetime Platform_GetBarTime(const string symbol, const Timeframe tf, const int shift = 0)
@@ -165,13 +352,6 @@ inline datetime Platform_GetServerTime()
    return(g_platform_adapter.GetServerTime());
   }
 
-inline int Platform_GetTimeframeSeconds(const Timeframe tf)
-  {
-   if(!Platform_HasAdapter())
-      return(TSB::TimeframeSeconds(tf));
-   return(g_platform_adapter.GetTimeframeSeconds(tf));
-  }
-
 inline string Platform_GetDefaultSymbol()
   {
    if(!Platform_HasAdapter())
@@ -184,6 +364,12 @@ inline Timeframe Platform_GetDefaultTimeframe()
    if(!Platform_HasAdapter())
       return(TF_CURRENT);
    return(g_platform_adapter.GetDefaultTimeframe());
+  }
+
+inline int Platform_GetTimeframeSeconds(const Timeframe tf)
+  {
+   const Timeframe eff = (tf != TF_CURRENT ? tf : Platform_GetDefaultTimeframe());
+   return(TSB::TimeframeSeconds(eff));
   }
 
 inline ulong Platform_GetTickCountMs()

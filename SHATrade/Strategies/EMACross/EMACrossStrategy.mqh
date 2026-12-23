@@ -57,6 +57,34 @@ public:
      }
   };
 
+// Shared EMA crossover + ATR separation helper used by entry and exit blocks.
+inline bool EMACross_EvalCross(const EMACrossConfig &cfg,
+                               const Bar &bars[],
+                               bool &bull_cross,
+                               bool &bear_cross,
+                               double &fast1,
+                               double &slow1)
+  {
+   bull_cross = false;
+   bear_cross = false;
+   fast1      = 0.0;
+   slow1      = 0.0;
+   if(cfg.fast_ema <= 0 || cfg.slow_ema <= 0 || cfg.fast_ema >= cfg.slow_ema || cfg.atr_period <= 0)
+      return(false);
+   const int min_needed = MathMax(cfg.slow_ema, cfg.atr_period) + 3;
+   if(ArraySize(bars) < min_needed)
+      return(false);
+   double fast2 = 0.0, slow2 = 0.0;
+   if(!TSB::CalcEMAPair(bars, cfg.fast_ema, fast1, fast2) ||
+      !TSB::CalcEMAPair(bars, cfg.slow_ema, slow1, slow2))
+      return(false);
+   if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
+      return(false);
+   bull_cross = (fast2 <= slow2 && fast1 > slow1);
+   bear_cross = (fast2 >= slow2 && fast1 < slow1);
+   return(true);
+  }
+
 // Pure-bar EMA crossover entry block (zero indicator handles, zero MT5 types).
 class CEntryEMACross : public IEntrySignalBlock
   {
@@ -111,14 +139,9 @@ public:
       if(!m_cfg.enable_entry)
          return(false);
 
-      const int fast_p = m_cfg.fast_ema;
-      const int slow_p = m_cfg.slow_ema;
-      const int atr_p  = m_cfg.atr_period;
-      if(fast_p <= 0 || slow_p <= 0 || fast_p >= slow_p || atr_p <= 0)
-         return(false);
-
-      const int min_needed = MathMax(slow_p, atr_p) + 3;
-      if(ArraySize(bars) < min_needed)
+      const int min_needed = MathMax(m_cfg.slow_ema, m_cfg.atr_period) + 3;
+      if(m_cfg.fast_ema <= 0 || m_cfg.slow_ema <= 0 || m_cfg.fast_ema >= m_cfg.slow_ema ||
+         m_cfg.atr_period <= 0 || ArraySize(bars) < min_needed)
          return(false);
 
       const string   key      = symbol + "|" + IntegerToString((int)tf);
@@ -126,23 +149,20 @@ public:
       if(m_cache.Has(key, bar_time))
          return(false);
 
-      double fast1 = 0.0, fast2 = 0.0, slow1 = 0.0, slow2 = 0.0;
-      if(!TSB::CalcEMAPair(bars, fast_p, fast1, fast2) ||
-         !TSB::CalcEMAPair(bars, slow_p, slow1, slow2))
+      bool bull_cross = false, bear_cross = false;
+      double fast1 = 0.0, slow1 = 0.0;
+      if(!EMACross_EvalCross(m_cfg, bars, bull_cross, bear_cross, fast1, slow1))
          return(false);
-      const double atr1 = TSB::CalcATR(bars, atr_p, 1);
-
-      if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0 || atr1 <= 0.0)
-         return(false);
-
-      const bool bull_cross = (fast2 <= slow2 && fast1 > slow1);
-      const bool bear_cross = (fast2 >= slow2 && fast1 < slow1);
       if(!bull_cross && !bear_cross)
         {
          // Cache non-cross closed bars so intrabar ticks do not recompute EMA/ATR.
          m_cache.Mark(key, bar_time);
          return(false);
         }
+
+      const double atr1 = TSB::CalcATR(bars, m_cfg.atr_period, 1);
+      if(atr1 <= 0.0)
+         return(false);
 
       const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
       const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
@@ -245,14 +265,9 @@ public:
       if(m_cfg.owned_magic != 0 && pos.magic != m_cfg.owned_magic)
          return(false);
 
-      const int fast_p = m_cfg.fast_ema;
-      const int slow_p = m_cfg.slow_ema;
-      const int atr_p  = m_cfg.atr_period;
-      if(fast_p <= 0 || slow_p <= 0 || fast_p >= slow_p || atr_p <= 0)
-         return(false);
-
-      const int min_needed = MathMax(slow_p, atr_p) + 3;
-      if(ArraySize(bars) < min_needed)
+      const int min_needed = MathMax(m_cfg.slow_ema, m_cfg.atr_period) + 3;
+      if(m_cfg.fast_ema <= 0 || m_cfg.slow_ema <= 0 || m_cfg.fast_ema >= m_cfg.slow_ema ||
+         m_cfg.atr_period <= 0 || ArraySize(bars) < min_needed)
          return(false);
 
       const string   key      = pos.symbol + "|" + IntegerToString((int)tf) + "|" + (pos.is_long ? "L" : "S");
@@ -260,15 +275,10 @@ public:
       if(m_cache.Has(key, bar_time))
          return(false);
 
-      double fast1 = 0.0, fast2 = 0.0, slow1 = 0.0, slow2 = 0.0;
-      if(!TSB::CalcEMAPair(bars, fast_p, fast1, fast2) ||
-         !TSB::CalcEMAPair(bars, slow_p, slow1, slow2))
+      bool bull_cross = false, bear_cross = false;
+      double fast1 = 0.0, slow1 = 0.0;
+      if(!EMACross_EvalCross(m_cfg, bars, bull_cross, bear_cross, fast1, slow1))
          return(false);
-      if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
-         return(false);
-
-      const bool bull_cross = (fast2 <= slow2 && fast1 > slow1);
-      const bool bear_cross = (fast2 >= slow2 && fast1 < slow1);
 
       const bool should_exit = (pos.is_long && bear_cross) || (!pos.is_long && bull_cross);
       if(!should_exit)
@@ -286,7 +296,7 @@ public:
          return(true);
         }
 
-      const double atr1 = TSB::CalcATR(bars, atr_p, 1);
+      const double atr1 = TSB::CalcATR(bars, m_cfg.atr_period, 1);
       if(atr1 <= 0.0)
         {
          out_adv.reason = XR_Signal;

@@ -221,9 +221,14 @@ inline int MT5_BuildFillCandidates(const string symbol,
          cands[count++] = alt;
      }
 
+   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
+      (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
+   const bool allow_return = (is_pending || exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE);
    const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
    for(int fi = 0; fi < 3 && count < 3; ++fi)
      {
+      if(fallbacks[fi] == ORDER_FILLING_RETURN && !allow_return)
+         continue;
       bool exists = false;
       for(int fj = 0; fj < count; ++fj)
         {
@@ -316,7 +321,7 @@ private:
          bars[i].high   = raw[i].high;
          bars[i].low    = raw[i].low;
          bars[i].close  = raw[i].close;
-         bars[i].volume = (long)raw[i].tick_volume;
+         bars[i].volume = (raw[i].real_volume > 0 ? (long)raw[i].real_volume : (long)raw[i].tick_volume);
          bars[i].spread = raw[i].spread;
         }
      }
@@ -396,36 +401,20 @@ public:
       return(true);
      }
 
-   bool CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
+   int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
      {
       ArrayResize(bars, 0);
       if(symbol == "" || count <= 0)
-         return(false);
+         return(0);
 
       MqlRates raw[];
       ResetLastError();
       const int copied = CopyRates(symbol, MT5_FromTimeframe(tf), 0, count, raw);
-      if(copied != count)
-         return(false);
+      if(copied <= 0)
+         return(0);
       ArraySetAsSeries(raw, true);
       ConvertRatesToBars(raw, copied, bars);
-      return(true);
-     }
-
-   bool CopyBarsAtLeast(const string symbol, const Timeframe tf, const int desired, const int min_count, Bar &bars[])
-     {
-      ArrayResize(bars, 0);
-      if(symbol == "" || desired <= 0 || min_count <= 0)
-         return(false);
-
-      MqlRates raw[];
-      ResetLastError();
-      const int copied = CopyRates(symbol, MT5_FromTimeframe(tf), 0, desired, raw);
-      if(copied < min_count)
-         return(false);
-      ArraySetAsSeries(raw, true);
-      ConvertRatesToBars(raw, copied, bars);
-      return(true);
+      return(copied);
      }
 
    datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
@@ -580,11 +569,6 @@ public:
       return(t > 0 ? t : TimeCurrent());
      }
 
-   int GetTimeframeSeconds(const Timeframe tf)
-     {
-      return(PeriodSeconds(MT5_FromTimeframe(tf)));
-     }
-
    string GetDefaultSymbol()
      {
       return(_Symbol);
@@ -690,6 +674,11 @@ public:
                out.price_filled = HistoryDealGetDouble(out.deal_ticket, DEAL_PRICE);
             if(out.volume_filled <= 0.0)
                out.volume_filled = HistoryDealGetDouble(out.deal_ticket, DEAL_VOLUME);
+           }
+         else if(!is_pending && retcode == TRADE_RETCODE_PLACED && out.deal_ticket == 0)
+           {
+            // Async exchange market placement: force OMS 2-step fill/bracket verification.
+            out.bracket_deferred = true;
            }
         }
 

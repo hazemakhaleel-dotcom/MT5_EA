@@ -13,9 +13,7 @@
 #include "../Platform/PlatformContract.mqh"
 #include "../State/StateManager.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
-#include "../Signals/EntrySignals.mqh"
-#include "../Signals/ExitSignals.mqh"
-#include "../Signals/StrategyRegistry.mqh"
+#include "../Signals/SignalRegistry.mqh"
 #include "../Risk/RiskManagement.mqh"
 #include "../Portfolio/Portfolio.mqh"
 #include "../Execution/ExecutionOMS.mqh"
@@ -27,41 +25,28 @@ static string        g_kernel_last_gate_reason    = "";
 static bool          g_kernel_latency_high_logged = false;
 static datetime      g_kernel_last_entry_bar      = 0;
 static datetime      g_kernel_no_reentry_bar      = 0;
-static ulong         g_kernel_last_deal_ticket    = 0;
+static ulong         g_kernel_seen_deals[16];
+static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
 static string        g_kernel_last_saved_core     = "";
 static double        g_kernel_last_saved_peak     = 0.0;
 static datetime      g_kernel_last_save_time      = 0;
 
-inline void Kernel_ApplyAssetClassProfile(KernelConfig &cfg)
+inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
-   if(cfg.asset_class == AC_Futures)
+   for(int i = 0; i < 16; ++i)
      {
-      if(cfg.distance_unit == DU_Auto)
-         cfg.distance_unit = DU_Ticks;
-      cfg.portfolio_allow_hedging         = false;
-      cfg.enforce_single_strategy_netting = true;
-      cfg.require_integer_volume          = true;
+      if(g_kernel_seen_deals[i] == deal_ticket)
+         return(true);
      }
-   else if(cfg.asset_class == AC_Stocks)
-     {
-      if(cfg.distance_unit == DU_Auto)
-         cfg.distance_unit = DU_Ticks;
-      cfg.portfolio_allow_hedging         = false;
-      cfg.enforce_single_strategy_netting = true;
-      cfg.require_integer_volume          = true;
-     }
-   else if(cfg.asset_class == AC_Forex)
-     {
-      if(cfg.distance_unit == DU_Auto)
-         cfg.distance_unit = DU_Points;
-     }
+   return(false);
+  }
 
-   cfg.market_cfg.distance_unit   = cfg.distance_unit;
-   cfg.exec_pol.distance_unit     = cfg.distance_unit;
-   cfg.pm_cfg.trail.distance_unit = cfg.distance_unit;
-   cfg.pm_cfg.allow_hedging       = cfg.portfolio_allow_hedging;
+inline void Kernel_MarkSeenDeal(const ulong deal_ticket)
+  {
+   g_kernel_seen_deals[g_kernel_seen_deal_head] = deal_ticket;
+   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 16;
   }
 
 inline string Kernel_SafePersistText(const string raw)
@@ -70,7 +55,6 @@ inline string Kernel_SafePersistText(const string raw)
    StringReplace(out, "\r", " ");
    StringReplace(out, "\n", " ");
    StringReplace(out, ";", "_");
-   StringReplace(out, "=", "_");
    return(out);
   }
 
@@ -117,13 +101,6 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st)
                               (long)defs[i].last_rearm_time);
      }
    return(payload);
-  }
-
-inline string Kernel_BuildStatePayload()
-  {
-   Telemetry st;
-   State_Get(st);
-   return(Kernel_BuildStateCorePayload(st) + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity));
   }
 
 inline ulong Kernel_MagicBase()
@@ -267,7 +244,7 @@ inline bool Kernel_LoadState(const datetime now)
    if(!has_ver)
       return(false);
 
-   // Allow user to clear input-driven start_paused / start_kill via EA Inputs without lockout.
+   // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.
    if(paused && pause_reason == "INPUT_START_PAUSED" && !g_kernel_cfg.start_paused)
      {
       paused       = false;
@@ -297,11 +274,6 @@ inline bool Kernel_LoadState(const datetime now)
    return(true);
   }
 
-inline void Kernel_GetContext(KernelContext &out)
-  {
-   out = g_kernel_ctx;
-  }
-
 inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const EntrySignal &cand)
   {
    for(int i = 0; i < sig_count; ++i)
@@ -319,6 +291,19 @@ inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const Ent
    sig_count++;
   }
 
+inline void Kernel_QueueRetrySignal(const EntrySignal &sig, const datetime bar_time)
+  {
+   if(bar_time <= 0)
+      return;
+   if(g_kernel_retry_bar != bar_time)
+     {
+      ArrayResize(g_kernel_retry_signals, 0);
+      g_kernel_retry_bar = bar_time;
+     }
+   int rq = ArraySize(g_kernel_retry_signals);
+   Kernel_MergeSignal(g_kernel_retry_signals, rq, sig);
+  }
+
 inline void Kernel_TriggerKill(const string reason)
   {
    State_SetKill(true, reason);
@@ -330,7 +315,9 @@ inline void Kernel_TriggerKill(const string reason)
      {
       ReconcileReport rep;
       Exec_Reconcile(rep);
-      if(Platform_IsTradeAllowed() && Exec_HasOpenExposure(g_kernel_ctx.symbol))
+      bool bs_open = true;
+      const bool closed = (Platform_IsSessionOpen(g_kernel_ctx.symbol, bs_open) && !bs_open);
+      if(!closed && Platform_IsTradeAllowed() && Exec_HasOpenExposure(g_kernel_ctx.symbol))
          PM_ExecuteForcedWithBackoff(g_kernel_ctx.symbol, XR_Kill, reason, now);
      }
    Kernel_SaveState(true);
@@ -394,7 +381,9 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_latency_high_logged = false;
    g_kernel_last_entry_bar      = 0;
    g_kernel_no_reentry_bar      = 0;
-   g_kernel_last_deal_ticket    = 0;
+   g_kernel_seen_deal_head      = 0;
+   for(int i = 0; i < 16; ++i)
+      g_kernel_seen_deals[i] = 0;
    g_kernel_last_saved_core     = "";
    g_kernel_last_saved_peak     = 0.0;
    g_kernel_last_save_time      = 0;
@@ -416,19 +405,23 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    const bool valid_init_eq = (acc_ok && (connected || equity > 0.0));
    State_Init(g_kernel_cfg.state_cfg, (valid_init_eq ? equity : 0.0), now);
 
-   if(g_kernel_cfg.start_paused)
+   // Load persisted latches BEFORE applying start_paused/start_kill so input toggles cannot erase real latches.
+   if(g_kernel_cfg.persist_state)
+      Kernel_LoadState(now);
+
+   Telemetry st_loaded;
+   State_Get(st_loaded);
+   if(g_kernel_cfg.start_paused && !st_loaded.paused)
      {
       State_SetPause(true, "INPUT_START_PAUSED");
       Kernel_Log("PAUSE_TOGGLE", "paused=1 reason=INPUT_START_PAUSED");
      }
-   if(g_kernel_cfg.start_kill)
+   if(g_kernel_cfg.start_kill && !st_loaded.kill_active)
      {
       State_SetKill(true, "INPUT_START_KILL");
       Kernel_Log("KILL_ON", "reason=INPUT_START_KILL");
      }
 
-   if(g_kernel_cfg.persist_state)
-      Kernel_LoadState(now);
    if(valid_init_eq)
       State_UpdateAccount(equity, now);
 
@@ -502,7 +495,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       State_ClearHealth(HF_TradeDisabled);
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
-   if(Platform_GetAccountInfo(equity, balance, margin_free) && (connected || equity > 0.0))
+   const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
+   if(acc_ok && (connected || equity > 0.0))
       State_UpdateAccount(equity, server_now);
 
    // 3. Snapshot market data & log tick latency transitions (edge-triggered).
@@ -536,18 +530,16 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    else if(snap_ok)
       State_ClearHealth(HF_ContractExpiring);
 
-   g_kernel_ctx.now             = (mkt.time > 0 ? mkt.time : server_now);
-   g_kernel_ctx.is_session_open = mkt.session_open;
-   g_kernel_ctx.spread          = mkt.spread_units;
-
+   g_kernel_ctx.now = (mkt.time > 0 ? mkt.time : server_now);
    State_MaybeLogTelemetry(server_now);
 
-   // 4. Gate Pass A (before PM): Kill flattens scoped exposure with shared retry backoff when online.
+   // 4. Gate Pass A (before PM): Kill flattens scoped exposure with backoff when online & session open.
+   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
    Telemetry st;
    State_Get(st);
    if(st.kill_active)
      {
-      if(!State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
+      if(!State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled) && !broker_closed)
         {
          if(Exec_HasOpenExposure(sym))
             PM_ExecuteForcedWithBackoff(sym, XR_Kill, st.kill_reason, server_now);
@@ -638,7 +630,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    EntrySignal signals[];
    int sig_count = 0;
    if(!bar_blocked)
+     {
       sig_count = Signals_FindEntries(sym, tf, mkt, signals);
+      // Mark bar evaluated immediately so partial retries cannot double-enter non-retryable strategies.
+      if(cur_bar_time > 0)
+         g_kernel_last_entry_bar = cur_bar_time;
+     }
 
    // Merge reversal signals without creating duplicate same-bar entries.
    if(pm_res.reverse_requested)
@@ -676,11 +673,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
      }
 
    if(sig_count <= 0)
-     {
-      if(cur_bar_time > 0)
-         g_kernel_last_entry_bar = cur_bar_time;
       return(true);
-     }
 
    for(int i = 0; i < sig_count; ++i)
      {
@@ -698,24 +691,17 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                   g_kernel_cfg.distance_unit,
                   g_kernel_cfg.max_volume_cap,
                   g_kernel_cfg.require_integer_volume,
-                  g_kernel_cfg.round_turn_cost_per_lot);
+                  g_kernel_cfg.round_turn_cost_per_lot,
+                  (acc_ok ? equity : -1.0),
+                  (acc_ok ? margin_free : -1.0));
    OrderIntent intents[];
-   bool risk_retryable = false;
-   if(Risk_BuildIntents(rc, signals, magic_base, intents, risk_retryable) <= 0)
-     {
-      if(risk_retryable && cur_bar_time > 0)
-        {
-         ArrayResize(g_kernel_retry_signals, sig_count);
-         for(int qi = 0; qi < sig_count; ++qi)
-            g_kernel_retry_signals[qi] = signals[qi];
-         g_kernel_retry_bar = cur_bar_time;
-        }
-      else if(cur_bar_time > 0)
-        {
-         g_kernel_last_entry_bar = cur_bar_time;
-        }
+   EntrySignal risk_retry_signals[];
+   const int intent_cnt = Risk_BuildIntents(rc, signals, magic_base, intents, risk_retry_signals);
+   const int rr_cnt     = ArraySize(risk_retry_signals);
+   for(int qi = 0; qi < rr_cnt; ++qi)
+      Kernel_QueueRetrySignal(risk_retry_signals[qi], cur_bar_time);
+   if(intent_cnt <= 0)
       return(true);
-     }
 
    PositionInfo existing[];
    Exec_GetCachedPositions("", existing);
@@ -752,13 +738,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    OrderIntent approved[];
    const int approved_count = Portfolio_SelectIntents(intents, ps, existing, pending, approved);
    if(approved_count <= 0)
-     {
-      if(cur_bar_time > 0)
-         g_kernel_last_entry_bar = cur_bar_time;
       return(true);
-     }
 
-   bool any_retryable = risk_retryable;
    for(int i = 0; i < approved_count; ++i)
      {
       ExecRequest req;
@@ -780,20 +761,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       if(report.ret.code == RC_RETRYABLE ||
          report.ret.msg == "SPREAD_TOO_WIDE" ||
          report.ret.msg == "SPREAD_TOO_WIDE_RETRY")
-        {
-         any_retryable = true;
-         if(cur_bar_time > 0)
-           {
-            const int rq = ArraySize(g_kernel_retry_signals);
-            ArrayResize(g_kernel_retry_signals, rq + 1);
-            g_kernel_retry_signals[rq] = approved[i].sig;
-            g_kernel_retry_bar = cur_bar_time;
-           }
-        }
+         Kernel_QueueRetrySignal(approved[i].sig, cur_bar_time);
      }
-
-   if(!any_retryable && cur_bar_time > 0)
-      g_kernel_last_entry_bar = cur_bar_time;
 
    if(Exec_IsDirty())
      {
@@ -836,7 +805,7 @@ inline void Kernel_OnTradeEvent(const TradeEvent &ev)
 
    if(ev.type == TE_DealAdded && ev.deal_ticket > 0)
      {
-      if(ev.deal_ticket == g_kernel_last_deal_ticket)
+      if(Kernel_HasSeenDeal(ev.deal_ticket))
          return;
 
       DealInfo info;
@@ -871,7 +840,7 @@ inline void Kernel_OnTradeEvent(const TradeEvent &ev)
             return;
         }
 
-      g_kernel_last_deal_ticket = ev.deal_ticket;
+      Kernel_MarkSeenDeal(ev.deal_ticket);
       Exec_MarkDirty();
       if(info.direction == DEAL_DIR_IN)
         {

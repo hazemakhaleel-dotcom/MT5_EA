@@ -36,29 +36,4 @@ struct PortfolioState
      }
   };
 
-enum PortfolioVerdict
-  {
-   PV_Reject = 0,
-   PV_Accept = 1
-  };
-
-struct PortfolioDecision
-  {
-   PortfolioVerdict verdict;
-   int              priority;
-   string           reason;
-
-   PortfolioDecision()
-     {
-      Reset();
-     }
-
-   void Reset()
-     {
-      verdict  = PV_Reject;
-      priority = 0;
-      reason   = "";
-     }
-  };
-
 #endif // PORTFOLIO_TYPES_MQH

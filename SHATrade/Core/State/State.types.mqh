@@ -17,6 +17,7 @@ struct StateConfig
    bool   kill_on_total_dd;
    int    error_storm_count;
    int    latency_warn_ms;
+   int    day_rollover_offset_min;
 
    StateConfig()
      {
@@ -25,14 +26,15 @@ struct StateConfig
 
    void Reset()
      {
-      log_telemetry          = true;
-      telemetry_interval_sec = 60;
-      max_daily_dd_pct       = 5.0;
-      kill_on_daily_dd       = false;
-      max_total_dd_pct       = 0.0;
-      kill_on_total_dd       = false;
-      error_storm_count      = 5;
-      latency_warn_ms        = 2000;
+      log_telemetry           = true;
+      telemetry_interval_sec  = 60;
+      max_daily_dd_pct        = 5.0;
+      kill_on_daily_dd        = false;
+      max_total_dd_pct        = 0.0;
+      kill_on_total_dd        = false;
+      error_storm_count       = 5;
+      latency_warn_ms         = 2000;
+      day_rollover_offset_min = 0;
      }
   };
 
@@ -54,7 +56,6 @@ struct Telemetry
    int        total_errors;
    int        reconcile_mismatches;
    uint       health_mask;
-   HealthFlag hf;
    bool       paused;
    bool       kill_active;
    string     pause_reason;
@@ -86,7 +87,6 @@ struct Telemetry
       total_errors            = 0;
       reconcile_mismatches    = 0;
       health_mask             = (uint)HF_None;
-      hf                      = HF_None;
       paused                  = false;
       kill_active             = false;
       pause_reason            = "";

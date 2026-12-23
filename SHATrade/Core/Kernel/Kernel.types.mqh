@@ -86,8 +86,6 @@ struct KernelContext
    datetime  now;
    string    symbol;
    Timeframe timeframe;
-   bool      is_session_open;
-   double    spread;
    string    run_id;
    bool      initialized;
 
@@ -98,14 +96,35 @@ struct KernelContext
 
    void Reset()
      {
-      now             = 0;
-      symbol          = "";
-      timeframe       = TF_CURRENT;
-      is_session_open = false;
-      spread          = 0.0;
-      run_id          = "";
-      initialized     = false;
+      now         = 0;
+      symbol      = "";
+      timeframe   = TF_CURRENT;
+      run_id      = "";
+      initialized = false;
      }
   };
+
+inline void Kernel_ApplyAssetClassProfile(KernelConfig &cfg)
+  {
+   if(cfg.asset_class == AC_Futures || cfg.asset_class == AC_Stocks)
+     {
+      if(cfg.distance_unit == DU_Auto)
+         cfg.distance_unit = DU_Ticks;
+      cfg.portfolio_allow_hedging         = false;
+      cfg.enforce_single_strategy_netting = true;
+      cfg.require_integer_volume          = true;
+     }
+   else if(cfg.asset_class == AC_Forex)
+     {
+      if(cfg.distance_unit == DU_Auto)
+         cfg.distance_unit = DU_Points;
+     }
+
+   cfg.market_cfg.distance_unit          = cfg.distance_unit;
+   cfg.exec_pol.distance_unit            = cfg.distance_unit;
+   cfg.pm_cfg.trail.distance_unit        = cfg.distance_unit;
+   cfg.pm_cfg.allow_hedging              = cfg.portfolio_allow_hedging;
+   cfg.state_cfg.day_rollover_offset_min = cfg.market_cfg.session_tz_offset_min;
+  }
 
 #endif // KERNEL_TYPES_MQH
