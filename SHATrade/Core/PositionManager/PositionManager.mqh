@@ -34,11 +34,13 @@ inline bool PM_IsLossSideSL(const PositionInfo &pos)
 
 inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
   {
+   const ulong pkey = TSB::PositionKey(pos);
    const int n = ArraySize(g_pm_tracks);
    for(int i = 0; i < n; ++i)
      {
-      if(g_pm_tracks[i].ticket == pos.ticket)
+      if(g_pm_tracks[i].ticket == pkey || g_pm_tracks[i].ticket == pos.ticket)
         {
+         g_pm_tracks[i].ticket = pkey;
          if(g_pm_tracks[i].initial_risk_dist <= 0.0 && PM_IsLossSideSL(pos))
             g_pm_tracks[i].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
          return(i);
@@ -47,7 +49,7 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
 
    ArrayResize(g_pm_tracks, n + 1);
    g_pm_tracks[n].Reset();
-   g_pm_tracks[n].ticket = pos.ticket;
+   g_pm_tracks[n].ticket = pkey;
    if(PM_IsLossSideSL(pos))
       g_pm_tracks[n].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
    return(n);
@@ -68,7 +70,7 @@ inline void PM_PruneTracks()
       bool alive = false;
       for(int j = 0; j < np; ++j)
         {
-         if(all_pos[j].ticket == g_pm_tracks[i].ticket)
+         if(TSB::PositionKey(all_pos[j]) == g_pm_tracks[i].ticket || all_pos[j].ticket == g_pm_tracks[i].ticket)
            {
             alive = true;
             break;
@@ -123,6 +125,23 @@ inline void PM_ResetForcedBackoff()
    g_pm_force_backoff_sec = 2;
   }
 
+inline int PM_ExportTracks(PMPositionTrack &out[])
+  {
+   const int n = ArraySize(g_pm_tracks);
+   ArrayResize(out, n);
+   for(int i = 0; i < n; ++i)
+      out[i] = g_pm_tracks[i];
+   return(n);
+  }
+
+inline void PM_RestoreTracks(const PMPositionTrack &in[])
+  {
+   const int n = ArraySize(in);
+   ArrayResize(g_pm_tracks, n);
+   for(int i = 0; i < n; ++i)
+      g_pm_tracks[i] = in[i];
+  }
+
 inline void PM_ClearState()
   {
    ArrayResize(g_pm_tracks, 0);
@@ -169,12 +188,9 @@ inline bool PM_Step(const string symbol,
    Telemetry st;
    State_Get(st);
 
-   // Never send broker mutations or accumulate ErrorStorm faults while offline or trading is disabled.
+   // Never send broker mutations or prune tracks while offline or trading is disabled.
    if(State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
-     {
-      PM_PruneTracks();
       return(false);
-     }
 
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(st.kill_active)
@@ -188,9 +204,17 @@ inline bool PM_Step(const string symbol,
       return(true);
      }
    if(cfg.flatten_on_session_end && mkt.data_valid && mkt.broker_session_open &&
-      !mkt.session_open && Exec_HasOpenExposure(symbol))
+      mkt.flatten_window_active && Exec_HasOpenExposure(symbol))
      {
       PM_ExecuteForcedWithBackoff(symbol, XR_SessionEnd, "SESSION_CLOSED", clock_now);
+      res.worked = true;
+      PM_PruneTracks();
+      return(true);
+     }
+   if(mkt.data_valid && mkt.broker_session_open &&
+      mkt.expiry_flatten_active && Exec_HasOpenExposure(symbol))
+     {
+      PM_ExecuteForcedWithBackoff(symbol, XR_ContractExpiry, "CONTRACT_EXPIRING", clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);

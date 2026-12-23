@@ -59,7 +59,8 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(cfg.max_spread_pts > 0.0 && mkt.spread_pts > cfg.max_spread_pts)
+   const double eff_spread = (mkt.spread_units > 0.0 ? mkt.spread_units : mkt.spread_pts);
+   if(cfg.max_spread_pts > 0.0 && eff_spread > cfg.max_spread_pts)
      {
       dec.skip_reason = PM_SKIP_SPREAD;
       return(dec);
@@ -88,6 +89,11 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
+   const double dist_unit = TSB::DistanceUnit(mkt.meta, cfg.distance_unit);
+   const double ref_px    = ((cfg.trigger_price_mode == TPM_LastOrBidAsk && mkt.last > 0.0)
+                             ? mkt.last
+                             : (pos.is_long ? mkt.bid : mkt.ask));
+
    double best_sl      = 0.0;
    bool   has_cand     = false;
    bool   be_triggered = false;
@@ -95,10 +101,10 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    // Break-even hop at +R (available in all enabled trailing modes).
    if(cfg.be_trigger_r > 0.0 && track.initial_risk_dist > 0.0)
      {
-      const double gain = pos.is_long ? (mkt.bid - pos.open_price) : (pos.open_price - mkt.ask);
+      const double gain = pos.is_long ? (ref_px - pos.open_price) : (pos.open_price - ref_px);
       if((gain + 1e-12) >= (cfg.be_trigger_r * track.initial_risk_dist))
         {
-         const double buf = MathMax(0.0, cfg.be_buffer_pts) * mkt.meta.point;
+         const double buf = MathMax(0.0, cfg.be_buffer_pts) * dist_unit;
          best_sl      = pos.is_long ? (pos.open_price + buf) : (pos.open_price - buf);
          has_cand     = (best_sl > 0.0);
          be_triggered = has_cand;
@@ -110,20 +116,20 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    if(cfg.mode == PM_TRAIL_FIXED && cfg.fixed_pts > 0.0)
      {
       trail_sl = pos.is_long
-                 ? (mkt.bid - cfg.fixed_pts * mkt.meta.point)
-                 : (mkt.ask + cfg.fixed_pts * mkt.meta.point);
+                 ? (ref_px - cfg.fixed_pts * dist_unit)
+                 : (ref_px + cfg.fixed_pts * dist_unit);
      }
    else if(cfg.mode == PM_TRAIL_ATR && atr_value > 0.0 && cfg.atr_mult > 0.0)
      {
       trail_sl = pos.is_long
-                 ? (mkt.bid - atr_value * cfg.atr_mult)
-                 : (mkt.ask + atr_value * cfg.atr_mult);
+                 ? (ref_px - atr_value * cfg.atr_mult)
+                 : (ref_px + atr_value * cfg.atr_mult);
      }
    else if(cfg.mode == PM_TRAIL_PERCENT && cfg.percent > 0.0)
      {
       trail_sl = pos.is_long
-                 ? (mkt.bid * (1.0 - cfg.percent * 0.01))
-                 : (mkt.ask * (1.0 + cfg.percent * 0.01));
+                 ? (ref_px * (1.0 - cfg.percent * 0.01))
+                 : (ref_px * (1.0 + cfg.percent * 0.01));
      }
 
    bool is_be_hop = (be_triggered && !track.be_applied);
@@ -173,8 +179,8 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       // Exempt the initial break-even hop from min_move_pts so small-R trades still lock BE.
       if(!is_be_hop)
         {
-         const double move_pts = MathAbs(norm_sl - pos.sl) / mkt.meta.point;
-         if(cfg.min_move_pts > 0.0 && (move_pts + 1e-6) < cfg.min_move_pts)
+         const double move_units = (dist_unit > 0.0 ? MathAbs(norm_sl - pos.sl) / dist_unit : 0.0);
+         if(cfg.min_move_pts > 0.0 && (move_units + 1e-6) < cfg.min_move_pts)
            {
             dec.skip_reason = PM_SKIP_MIN_MOVE;
             return(dec);
@@ -216,6 +222,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 
    // Snapshot fields before mutating OMS cache to avoid reference-aliasing double counts.
    const ulong  ticket        = pos.ticket;
+   const ulong  pkey          = TSB::PositionKey(pos);
    const string sym           = pos.symbol;
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
@@ -258,7 +265,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       RetInfo mod = Exec_AttachOrModify(ticket, sym, sl, tp);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(ticket, true, sl, tp, now);
+         Exec_UpdateBracketRearmState(pkey, true, sl, tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
                     sym, ticket, sl, tp));
          return(mod);
@@ -273,7 +280,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          bool matched    = false;
          for(int k = 0; k < nl; ++k)
            {
-            if(live[k].ticket == ticket)
+            if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
               {
                still_open = true;
                matched = !live[k].bracket_deferred;
@@ -282,7 +289,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            }
          if(!still_open || matched)
            {
-            Exec_UpdateBracketRearmState(ticket, true, 0.0, 0.0, now);
+            Exec_UpdateBracketRearmState(pkey, true, 0.0, 0.0, now);
             return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
            }
         }
@@ -290,7 +297,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          return(mod);
 
       // Broker rejected the attach: count failure toward emergency close and surface error.
-      Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+      Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
       if(next_failures >= limit)
         {
          emergency_closed = true;
@@ -305,7 +312,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      }
 
    // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
-   Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+   Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
    if(next_failures >= limit)
      {
       emergency_closed = true;

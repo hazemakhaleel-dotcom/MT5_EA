@@ -26,7 +26,30 @@ enum HealthFlag
    HF_DataStale         = 16,
    HF_LatencyHigh       = 32,
    HF_Disconnected      = 64,
-   HF_TradeDisabled     = 128
+   HF_TradeDisabled     = 128,
+   HF_TotalDDReached    = 256,
+   HF_ContractExpiring  = 512
+  };
+
+enum AssetClass
+  {
+   AC_Auto    = 0,
+   AC_Forex   = 1,
+   AC_Futures = 2,
+   AC_Stocks  = 3
+  };
+
+enum DistanceUnitMode
+  {
+   DU_Auto   = 0,
+   DU_Points = 1,
+   DU_Ticks  = 2
+  };
+
+enum TriggerPriceMode
+  {
+   TPM_BidAsk       = 0,
+   TPM_LastOrBidAsk = 1
   };
 
 enum AccountMarginMode

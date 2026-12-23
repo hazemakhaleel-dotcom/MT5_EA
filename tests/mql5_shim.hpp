@@ -117,7 +117,8 @@ enum ENUM_TRADE_TRANSACTION_TYPE {
 // Property enums
 enum ENUM_SYMBOL_INFO_INTEGER {
     SYMBOL_DIGITS, SYMBOL_TRADE_STOPS_LEVEL, SYMBOL_TRADE_FREEZE_LEVEL,
-    SYMBOL_FILLING_MODE, SYMBOL_TRADE_EXEMODE, SYMBOL_TRADE_MODE
+    SYMBOL_FILLING_MODE, SYMBOL_TRADE_EXEMODE, SYMBOL_TRADE_MODE,
+    SYMBOL_EXPIRATION_TIME
 };
 enum ENUM_SYMBOL_INFO_DOUBLE {
     SYMBOL_POINT, SYMBOL_TRADE_TICK_SIZE, SYMBOL_TRADE_TICK_VALUE,
@@ -130,7 +131,7 @@ enum ENUM_ACCOUNT_INFO_INTEGER { ACCOUNT_MARGIN_MODE, ACCOUNT_TRADE_ALLOWED, ACC
 enum ENUM_TERMINAL_INFO_INTEGER { TERMINAL_CONNECTED, TERMINAL_TRADE_ALLOWED, TERMINAL_PING_LAST };
 enum ENUM_MQL_INFO_INTEGER { MQL_TRADE_ALLOWED, MQL_TESTER };
 enum ENUM_POSITION_PROPERTY_INTEGER {
-    POSITION_TICKET, POSITION_TYPE, POSITION_TIME, POSITION_MAGIC
+    POSITION_TICKET, POSITION_IDENTIFIER, POSITION_TYPE, POSITION_TIME, POSITION_MAGIC
 };
 enum ENUM_POSITION_PROPERTY_DOUBLE {
     POSITION_VOLUME, POSITION_PRICE_OPEN, POSITION_SL, POSITION_TP,
@@ -145,7 +146,7 @@ enum ENUM_ORDER_PROPERTY_DOUBLE {
 };
 enum ENUM_ORDER_PROPERTY_STRING { ORDER_SYMBOL, ORDER_COMMENT };
 enum ENUM_DEAL_PROPERTY_INTEGER {
-    DEAL_ORDER, DEAL_POSITION_ID, DEAL_ENTRY, DEAL_MAGIC, DEAL_TIME
+    DEAL_ORDER, DEAL_POSITION_ID, DEAL_ENTRY, DEAL_TYPE, DEAL_MAGIC, DEAL_TIME
 };
 enum ENUM_DEAL_PROPERTY_DOUBLE {
     DEAL_VOLUME, DEAL_PRICE, DEAL_PROFIT, DEAL_SWAP, DEAL_COMMISSION, DEAL_FEE
@@ -159,6 +160,9 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define ACCOUNT_MARGIN_MODE_RETAIL_HEDGING 2
 #define POSITION_TYPE_BUY 0
 #define POSITION_TYPE_SELL 1
+#define DEAL_TYPE_BUY 0
+#define DEAL_TYPE_SELL 1
+#define DEAL_TYPE_BALANCE 2
 #define INIT_SUCCEEDED 0
 #define INIT_FAILED 1
 #define TIME_DATE 1
@@ -167,6 +171,9 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define FILE_CSV 2
 #define FILE_ANSI 4
 #define FILE_SHARE_READ 8
+#define FILE_READ 16
+#define FILE_TXT 32
+#define FILE_REWRITE 64
 
 // Trade return codes
 #define TRADE_RETCODE_REQUOTE 10004
@@ -175,6 +182,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define TRADE_RETCODE_DONE_PARTIAL 10010
 #define TRADE_RETCODE_TIMEOUT 10012
 #define TRADE_RETCODE_INVALID_STOPS 10016
+#define TRADE_RETCODE_MARKET_CLOSED 10018
 #define TRADE_RETCODE_PRICE_CHANGED 10020
 #define TRADE_RETCODE_PRICE_OFF 10021
 #define TRADE_RETCODE_TOO_MANY_REQUESTS 10024
@@ -243,6 +251,40 @@ inline string StringSubstr(const string& s, int start_pos, int length = -1) {
     if (length < 0) return s.substr(static_cast<size_t>(start_pos));
     return s.substr(static_cast<size_t>(start_pos), static_cast<size_t>(length));
 }
+inline int StringFind(const string& s, const string& match, int start_pos = 0) {
+    if (start_pos < 0 || static_cast<size_t>(start_pos) > s.size()) return -1;
+    size_t p = s.find(match, static_cast<size_t>(start_pos));
+    return (p == string::npos ? -1 : static_cast<int>(p));
+}
+inline int StringSplit(const string& s, unsigned short sep, MqlArray<string>& out) {
+    out.resize(0);
+    if (s.empty()) return 0;
+    char ch = static_cast<char>(sep);
+    size_t pos = 0;
+    while (true) {
+        size_t next = s.find(ch, pos);
+        int idx = out.size();
+        out.resize(idx + 1);
+        if (next == string::npos) {
+            out[idx] = s.substr(pos);
+            break;
+        }
+        out[idx] = s.substr(pos, next - pos);
+        pos = next + 1;
+    }
+    return out.size();
+}
+inline double StringToDouble(const string& s) {
+    return std::strtod(s.c_str(), nullptr);
+}
+inline long long StringToInteger(const string& s) {
+    return std::strtoll(s.c_str(), nullptr, 10);
+}
+inline string DoubleToString(double v, int digits = 8) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%.*f", std::max(0, digits), v);
+    return string(buf);
+}
 inline auto mql_fmt_arg(const string& s) { return s.c_str(); }
 template <typename T>
 inline auto mql_fmt_arg(const T& v) { return v; }
@@ -288,7 +330,7 @@ inline bool TimeToStruct(datetime t, MqlDateTime& dt) {
 }
 // Mock broker state
 struct MockPos {
-    ulong ticket = 0; string symbol = "EURUSD"; long type = POSITION_TYPE_BUY;
+    ulong ticket = 0; ulong position_id = 0; string symbol = "EURUSD"; long type = POSITION_TYPE_BUY;
     double volume = 0.1, open_price = 1.10000, sl = 0, tp = 0, profit = 0, swap = 0;
     datetime time = 1700000000; ulong magic = 900000; string comment = "";
 };
@@ -299,8 +341,14 @@ struct MockOrd {
 };
 struct MockDeal {
     ulong ticket = 0, order = 0, position_id = 0; string symbol = "EURUSD";
-    ENUM_DEAL_ENTRY entry = DEAL_ENTRY_IN; double volume = 0.1, price = 1.10000;
+    ENUM_DEAL_ENTRY entry = DEAL_ENTRY_IN; long type = DEAL_TYPE_BUY; double volume = 0.1, price = 1.10000;
     double profit = 0, swap = 0, commission = 0, fee = 0; ulong magic = 900000; datetime time = 1700000000;
+};
+struct MockFileHandle {
+    string path;
+    bool writable = false;
+    string content;
+    size_t read_pos = 0;
 };
 
 struct MockEnv {
@@ -308,6 +356,7 @@ struct MockEnv {
     ENUM_TIMEFRAMES chart_tf = PERIOD_H1;
     datetime server_time = 1700000000;
     datetime tick_time = 0;
+    datetime expiration_time = 0;
     ulong tick_ms = 1000;
     int digits = 5;
     double point = 0.00001;
@@ -321,7 +370,8 @@ struct MockEnv {
     long filling_modes = SYMBOL_FILLING_FOK | SYMBOL_FILLING_IOC;
     ENUM_SYMBOL_TRADE_EXECUTION exec_mode = SYMBOL_TRADE_EXECUTION_MARKET;
     ENUM_SYMBOL_TRADE_MODE trade_mode = SYMBOL_TRADE_MODE_FULL;
-    double bid = 1.10000, ask = 1.10010;
+    double bid = 1.10000, ask = 1.10010, last = 0.0;
+    double fill_slippage_price = 0.0;
     double equity = 10000.0, balance = 10000.0, margin_free = 10000.0;
     long account_mode = ACCOUNT_MARGIN_MODE_RETAIL_NETTING;
     int connected = 1, trade_allowed = 1, account_trade_allowed = 1, account_trade_expert = 1, is_tester = 1;
@@ -336,6 +386,7 @@ struct MockEnv {
     bool enforce_stop_level_on_modify = false;
     bool deal_info_fail = false;
     bool partial_close_once = false;
+    bool zero_result_price = false;
     bool session_defined = false;
     long session_from_sec = 0;
     long session_to_sec = 86400;
@@ -346,6 +397,7 @@ struct MockEnv {
     std::vector<uint> send_retcode_queue;
     std::vector<uint> modify_retcode_queue;
     std::vector<uint> close_retcode_queue;
+    std::vector<uint> cancel_retcode_queue;
     ulong next_ticket = 1000;
     ulong last_close_magic = 999999;
     ENUM_ORDER_TYPE_FILLING last_filling = ORDER_FILLING_FOK;
@@ -360,6 +412,10 @@ struct MockEnv {
     ulong sel_deal_ticket = 0;
     int send_calls = 0, modify_calls = 0, close_calls = 0, cancel_calls = 0;
     double commission_per_lot = 0.0;
+    double margin_per_lot = 0.0;
+    std::map<string, string> files;
+    std::map<int, MockFileHandle> open_files;
+    int next_file_handle = 1;
 };
 
 inline MockEnv& g_env() {
@@ -381,9 +437,84 @@ inline void Sleep(uint /*ms*/) {}
 inline bool EventSetMillisecondTimer(int /*ms*/) { return true; }
 inline void EventKillTimer() {}
 inline bool FolderCreate(const string) { return true; }
-inline int FileOpen(const string, int, char) { return INVALID_HANDLE; }
-inline void FileClose(int) {}
-inline void FileFlush(int) {}
+inline int FileOpen(const string path, int flags, char /*delim*/ = '\t') {
+    if ((flags & FILE_CSV) != 0) return INVALID_HANDLE;
+    bool is_write = (flags & FILE_WRITE) != 0;
+    bool is_read = (flags & FILE_READ) != 0;
+    if (is_read && !is_write) {
+        auto it = g_env().files.find(path);
+        if (it == g_env().files.end()) return INVALID_HANDLE;
+        int h = g_env().next_file_handle++;
+        MockFileHandle fh;
+        fh.path = path; fh.writable = false; fh.content = it->second; fh.read_pos = 0;
+        g_env().open_files[h] = fh;
+        return h;
+    }
+    if (is_write) {
+        int h = g_env().next_file_handle++;
+        MockFileHandle fh;
+        fh.path = path; fh.writable = true; fh.content = ""; fh.read_pos = 0;
+        g_env().open_files[h] = fh;
+        return h;
+    }
+    return INVALID_HANDLE;
+}
+inline uint FileWriteString(int h, const string& s) {
+    auto it = g_env().open_files.find(h);
+    if (it == g_env().open_files.end() || !it->second.writable) return 0;
+    it->second.content += s;
+    return static_cast<uint>(s.size());
+}
+inline bool FileIsEnding(int h) {
+    auto it = g_env().open_files.find(h);
+    if (it == g_env().open_files.end()) return true;
+    return it->second.read_pos >= it->second.content.size();
+}
+inline string FileReadString(int h) {
+    auto it = g_env().open_files.find(h);
+    if (it == g_env().open_files.end()) return "";
+    string& c = it->second.content;
+    size_t& p = it->second.read_pos;
+    if (p >= c.size()) return "";
+    size_t nl = c.find('\n', p);
+    string line;
+    if (nl == string::npos) {
+        line = c.substr(p);
+        p = c.size();
+    } else {
+        line = c.substr(p, nl - p);
+        p = nl + 1;
+    }
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+inline void FileFlush(int h) {
+    auto it = g_env().open_files.find(h);
+    if (it != g_env().open_files.end() && it->second.writable)
+        g_env().files[it->second.path] = it->second.content;
+}
+inline void FileClose(int h) {
+    auto it = g_env().open_files.find(h);
+    if (it != g_env().open_files.end()) {
+        if (it->second.writable)
+            g_env().files[it->second.path] = it->second.content;
+        g_env().open_files.erase(it);
+    }
+}
+inline bool FileIsExist(const string& path) {
+    return g_env().files.find(path) != g_env().files.end();
+}
+inline bool FileMove(const string& src, int /*common_flag*/, const string& dst, int mode_flags) {
+    auto it = g_env().files.find(src);
+    if (it == g_env().files.end()) return false;
+    if ((mode_flags & FILE_REWRITE) == 0 && g_env().files.find(dst) != g_env().files.end()) return false;
+    g_env().files[dst] = it->second;
+    g_env().files.erase(it);
+    return true;
+}
+inline bool FileDelete(const string& path) {
+    return g_env().files.erase(path) > 0;
+}
 template <typename... Args>
 inline void FileWrite(int, const Args&...) {}
 
@@ -396,6 +527,7 @@ inline long SymbolInfoInteger(const string&, ENUM_SYMBOL_INFO_INTEGER p) {
         case SYMBOL_FILLING_MODE: return g_env().filling_modes;
         case SYMBOL_TRADE_EXEMODE: return g_env().exec_mode;
         case SYMBOL_TRADE_MODE: return g_env().trade_mode;
+        case SYMBOL_EXPIRATION_TIME: return static_cast<long>(g_env().expiration_time);
     }
     return 0;
 }
@@ -423,7 +555,7 @@ inline bool SymbolInfoTick(const string&, MqlTick& t) {
     t.time_msc = static_cast<ulong>(t.time) * 1000ULL;
     t.bid = g_env().bid;
     t.ask = g_env().ask;
-    t.last = g_env().bid;
+    t.last = (g_env().last > 0.0 ? g_env().last : g_env().bid);
     return true;
 }
 inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK, uint idx, datetime& f, datetime& t) {
@@ -512,6 +644,10 @@ inline long MQLInfoInteger(ENUM_MQL_INFO_INTEGER p) {
 }
 inline bool OrderCalcMargin(ENUM_ORDER_TYPE t, const string& sym, double vol, double price, double& out) {
     if (t != ORDER_TYPE_BUY && t != ORDER_TYPE_SELL) return false;
+    if (g_env().margin_per_lot > 0.0) {
+        out = vol * g_env().margin_per_lot;
+        return true;
+    }
     if (sym.size() >= 3 && sym.substr(0, 3) == "USD")
         out = vol * 1000.0;
     else
@@ -537,6 +673,7 @@ inline bool PositionSelectByTicket(ulong t) {
 inline long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER p) {
     const auto& pos = g_env().positions[static_cast<size_t>(g_env().sel_pos_idx)];
     if (p == POSITION_TICKET) return static_cast<long>(pos.ticket);
+    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos.position_id > 0 ? pos.position_id : pos.ticket);
     if (p == POSITION_TYPE) return pos.type;
     if (p == POSITION_TIME) return static_cast<long>(pos.time);
     return static_cast<long>(pos.magic);
@@ -616,6 +753,7 @@ inline long HistoryDealGetInteger(ulong t, ENUM_DEAL_PROPERTY_INTEGER p) {
     if (p == DEAL_ORDER) return static_cast<long>(d.order);
     if (p == DEAL_POSITION_ID) return static_cast<long>(d.position_id);
     if (p == DEAL_ENTRY) return d.entry;
+    if (p == DEAL_TYPE) return d.type;
     if (p == DEAL_MAGIC) return static_cast<long>(d.magic);
     return static_cast<long>(d.time);
 }
@@ -691,16 +829,18 @@ public:
         double fill_vol = (m_ret == TRADE_RETCODE_DONE_PARTIAL)
             ? std::max(0.01, std::floor(vol * g_env().partial_fill_ratio * 100.0) / 100.0)
             : vol;
+        double base_px = (price > 0.0 ? price : (is_long ? g_env().ask : g_env().bid));
+        double fill_px = base_px + (is_long ? g_env().fill_slippage_price : -g_env().fill_slippage_price);
         ulong t = g_env().next_ticket++;
-        m_order = t; m_deal = t + 10000; m_price = price; m_vol = fill_vol;
+        m_order = t; m_deal = t + 10000; m_price = (g_env().zero_result_price ? 0.0 : fill_px); m_vol = fill_vol;
         MockPos p;
-        p.ticket = t; p.symbol = sym; p.type = is_long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
-        p.volume = fill_vol; p.open_price = price; p.sl = sl; p.tp = tp;
+        p.ticket = t; p.position_id = t; p.symbol = sym; p.type = is_long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+        p.volume = fill_vol; p.open_price = fill_px; p.sl = sl; p.tp = tp;
         p.time = g_env().server_time; p.magic = m_magic; p.comment = comment;
         g_env().positions.push_back(p);
         MockDeal d;
         d.ticket = m_deal; d.order = t; d.position_id = t; d.symbol = sym;
-        d.entry = DEAL_ENTRY_IN; d.volume = fill_vol; d.price = price;
+        d.entry = DEAL_ENTRY_IN; d.type = (is_long ? DEAL_TYPE_BUY : DEAL_TYPE_SELL); d.volume = fill_vol; d.price = fill_px;
         d.commission = -g_env().commission_per_lot * fill_vol * 0.5;
         d.magic = m_magic; d.time = p.time;
         g_env().deals[d.ticket] = d;
@@ -807,9 +947,10 @@ public:
                 MockDeal d;
                 d.ticket = g_env().next_ticket++ + 20000;
                 d.order = d.ticket;
-                d.position_id = ticket;
+                d.position_id = (it->position_id > 0 ? it->position_id : ticket);
                 d.symbol = it->symbol;
                 d.entry = DEAL_ENTRY_OUT;
+                d.type = (it->type == POSITION_TYPE_BUY ? DEAL_TYPE_SELL : DEAL_TYPE_BUY);
                 d.volume = it->volume;
                 d.price = close_px;
                 d.profit = pnl;
@@ -833,6 +974,11 @@ public:
     }
     bool OrderDelete(ulong ticket) {
         g_env().cancel_calls++;
+        uint forced = pop_rc(g_env().cancel_retcode_queue, 0);
+        if (forced != 0 && forced != TRADE_RETCODE_DONE) {
+            m_ret = forced;
+            return false;
+        }
         for (auto it = g_env().orders.begin(); it != g_env().orders.end(); ++it) {
             if (it->ticket == ticket) {
                 g_env().orders.erase(it);

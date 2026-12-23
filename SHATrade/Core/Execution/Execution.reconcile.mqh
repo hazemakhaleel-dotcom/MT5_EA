@@ -6,6 +6,7 @@
 #define EXECUTION_RECONCILE_MQH
 
 #include "Execution.types.mqh"
+#include "../Shared/TSB.util.mqh"
 
 static PositionInfo    g_oms_positions[];
 static OrderInfo       g_oms_orders[];
@@ -49,7 +50,7 @@ inline int Exec_FindCachedPosIndex(const PositionInfo &cache[], const ulong tick
    const int n = ArraySize(cache);
    for(int i = 0; i < n; ++i)
      {
-      if(cache[i].ticket == ticket)
+      if(cache[i].ticket == ticket || (cache[i].position_id > 0 && cache[i].position_id == ticket))
          return(i);
      }
    return(-1);
@@ -161,8 +162,8 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
       tp_ok = (matches_desired || externally_set || externally_mod);
      }
 
-   // Respect explicit manual intervention even when only one leg (SL or TP) was changed.
-   return((sl_ok && tp_ok) || manual_override);
+   // Respect manual intervention only when stop-loss protection is satisfied (never drop SL for TP-only edit).
+   return((sl_ok && tp_ok) || (manual_override && sl_ok));
   }
 
 // Pure diff: adopts orphans, purges ghosts, syncs external SL/TP, preserves deferred brackets.
@@ -179,8 +180,18 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int b = 0; b < b_count; ++b)
      {
       next[b] = broker[b];
-      const int idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
-      int def_idx     = Exec_FindDeferredIndex(broker[b].ticket);
+      const ulong pkey = TSB::PositionKey(broker[b]);
+      int idx          = Exec_FindCachedPosIndex(cache, pkey);
+      if(idx < 0 && broker[b].ticket != pkey)
+         idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+
+      int def_idx = Exec_FindDeferredIndex(pkey);
+      if(def_idx < 0 && broker[b].ticket != pkey)
+        {
+         def_idx = Exec_FindDeferredIndex(broker[b].ticket);
+         if(def_idx >= 0)
+            g_oms_deferred[def_idx].ticket = pkey;
+        }
 
       if(idx < 0)
         {
@@ -206,7 +217,7 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
          if(u_idx >= 0)
            {
             def_idx = u_idx;
-            g_oms_deferred[def_idx].ticket   = broker[b].ticket;
+            g_oms_deferred[def_idx].ticket   = pkey;
             g_oms_deferred[def_idx].failures = 0;
            }
         }
@@ -248,7 +259,9 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
    for(int c = 0; c < c_count; ++c)
      {
-      if(Exec_FindCachedPosIndex(broker, cache[c].ticket) < 0)
+      const ulong ckey = TSB::PositionKey(cache[c]);
+      if(Exec_FindCachedPosIndex(broker, ckey) < 0 &&
+         (cache[c].ticket == ckey || Exec_FindCachedPosIndex(broker, cache[c].ticket) < 0))
         {
          rep.purged++;
          rep.mismatches++;
@@ -484,6 +497,23 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
             g_oms_positions[idx].last_rearm_time = attempt_time;
         }
      }
+  }
+
+inline int Exec_GetDeferredBrackets(DeferredBracket &out[])
+  {
+   const int n = ArraySize(g_oms_deferred);
+   ArrayResize(out, n);
+   for(int i = 0; i < n; ++i)
+      out[i] = g_oms_deferred[i];
+   return(n);
+  }
+
+inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
+  {
+   const int n = ArraySize(in);
+   ArrayResize(g_oms_deferred, n);
+   for(int i = 0; i < n; ++i)
+      g_oms_deferred[i] = in[i];
   }
 
 #endif // EXECUTION_RECONCILE_MQH

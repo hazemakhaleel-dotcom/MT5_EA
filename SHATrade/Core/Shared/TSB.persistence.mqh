@@ -1,0 +1,61 @@
+//+------------------------------------------------------------------+
+//| TSB.persistence.mqh                                              |
+//| Platform-neutral key-value state persistence port (IStateStore)  |
+//+------------------------------------------------------------------+
+#ifndef TSB_PERSISTENCE_MQH
+#define TSB_PERSISTENCE_MQH
+
+#include "TSB.util.mqh"
+
+interface IStateStore
+  {
+   bool Save(const string key, const string payload);
+   bool Load(const string key, string &payload);
+   bool Remove(const string key);
+  };
+
+static IStateStore *g_state_store = NULL;
+
+inline void StateStore_Set(IStateStore *store)
+  {
+   g_state_store = store;
+  }
+
+inline void StateStore_Clear()
+  {
+   g_state_store = NULL;
+  }
+
+inline bool StateStore_HasStore()
+  {
+   return(g_state_store != NULL && CheckPointer(g_state_store) != POINTER_INVALID);
+  }
+
+inline bool StateStore_Save(const string key, const string payload)
+  {
+   if(!StateStore_HasStore() || key == "")
+      return(false);
+   return(g_state_store.Save(key, payload));
+  }
+
+inline bool StateStore_Load(const string key, string &payload)
+  {
+   payload = "";
+   if(!StateStore_HasStore() || key == "")
+      return(false);
+   return(g_state_store.Load(key, payload));
+  }
+
+inline bool StateStore_Remove(const string key)
+  {
+   if(!StateStore_HasStore() || key == "")
+      return(false);
+   return(g_state_store.Remove(key));
+  }
+
+inline string StateStore_MakeKey(const string symbol, const ulong magic_base)
+  {
+   return(StringFormat("shatrade_%s_%llu", TSB::SanitizeKey(symbol), magic_base));
+  }
+
+#endif // TSB_PERSISTENCE_MQH

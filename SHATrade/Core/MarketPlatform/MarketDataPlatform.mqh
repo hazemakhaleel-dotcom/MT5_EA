@@ -165,26 +165,163 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
    return(broker_open);
   }
 
+inline datetime Market_AdjustedTime(const datetime now)
+  {
+   if(now <= 0)
+      return(0);
+   return((datetime)((long)now + (long)g_market_cfg.session_tz_offset_min * 60));
+  }
+
+inline int Market_MinuteOfDay(const datetime ts)
+  {
+   if(ts <= 0)
+      return(0);
+   long sod = (long)ts % 86400;
+   if(sod < 0)
+      sod += 86400;
+   return((int)(sod / 60));
+  }
+
+inline bool Market_InMinuteRange(const int mod_min, const int start_m, const int end_m)
+  {
+   if(start_m <= 0 && end_m >= 1440)
+      return(true);
+   if(start_m == end_m)
+      return(false);
+   if(start_m < end_m)
+      return(mod_min >= start_m && mod_min < end_m);
+   // Overnight wrap-around window (e.g., 17:00 -> 15:45 or 22:00 -> 06:00).
+   return(mod_min >= start_m || mod_min < end_m);
+  }
+
+inline int Market_ClampEndMinutes(const int hour, const int minute)
+  {
+   if(hour >= 24)
+      return(1440);
+   return((int)TSB::Clamp((double)hour, 0.0, 23.0) * 60 + (int)TSB::Clamp((double)minute, 0.0, 59.0));
+  }
+
 inline bool Market_InCustomSessionWindow(const datetime now)
   {
-   if(!g_market_cfg.use_session_filter)
-      return(true);
-   if(now <= 0)
+   if(!g_market_cfg.use_session_filter || now <= 0)
       return(true);
 
-   const int start_h = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0);
-   const int end_h   = (int)TSB::Clamp((double)g_market_cfg.session_end_hour, 0.0, 24.0);
-   if(start_h <= 0 && end_h >= 24)
-      return(true);
-   if(start_h == end_h)
+   const datetime adj     = Market_AdjustedTime(now);
+   const int      start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
+                            (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
+   const int      end_m   = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+   return(Market_InMinuteRange(Market_MinuteOfDay(adj), start_m, end_m));
+  }
+
+inline bool Market_InDailyBreak(const datetime now)
+  {
+   if(!g_market_cfg.use_daily_break || now <= 0)
       return(false);
 
-   const int hour = (int)(((long)now % 86400) / 3600);
-   if(start_h < end_h)
-      return(hour >= start_h && hour < end_h);
+   const datetime adj     = Market_AdjustedTime(now);
+   const int      start_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
+                            (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
+   const int      end_m   = Market_ClampEndMinutes(g_market_cfg.daily_break_end_hour, g_market_cfg.daily_break_end_min);
+   return(Market_InMinuteRange(Market_MinuteOfDay(adj), start_m, end_m));
+  }
 
-   // Overnight window (e.g., 22 -> 6).
-   return(hour >= start_h || hour < end_h);
+inline void Market_EvalSchedule(const datetime now,
+                                const bool broker_open,
+                                bool &out_session_open,
+                                bool &out_entry_open,
+                                bool &out_flatten_active)
+  {
+   const bool in_custom = Market_InCustomSessionWindow(now);
+   const bool in_break  = Market_InDailyBreak(now);
+   out_session_open     = (broker_open && in_custom && !in_break);
+   out_entry_open       = out_session_open;
+   out_flatten_active   = false;
+
+   const datetime adj     = Market_AdjustedTime(now);
+   const int      mod_min = Market_MinuteOfDay(adj);
+   const int      dow     = (adj > 0 ? TSB::DayOfWeek(adj) : -1);
+
+   if(out_session_open && g_market_cfg.use_entry_cutoff && now > 0)
+     {
+      const int cutoff_m = (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_hour, 0.0, 23.0) * 60 +
+                           (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_min, 0.0, 59.0);
+      int end_m = 1440;
+      bool full_day_session = true;
+      if(g_market_cfg.use_session_filter)
+        {
+         const int start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
+                             (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
+         end_m = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+         full_day_session = (start_m <= 0 && end_m >= 1440);
+        }
+      if(g_market_cfg.use_daily_break)
+        {
+         const int brk_start_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
+                                 (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
+         if(!g_market_cfg.use_session_filter || full_day_session ||
+            (cutoff_m != end_m && Market_InMinuteRange(brk_start_m, cutoff_m, end_m)))
+            end_m = brk_start_m;
+        }
+
+      if(cutoff_m != end_m && Market_InMinuteRange(mod_min, cutoff_m, end_m))
+         out_entry_open = false;
+     }
+
+   bool in_fri_window = false;
+   if(g_market_cfg.friday_flatten_hour >= 0 && now > 0 && dow == 5)
+     {
+      const int fri_m = (int)TSB::Clamp((double)g_market_cfg.friday_flatten_hour, 0.0, 23.0) * 60 +
+                        (int)TSB::Clamp((double)g_market_cfg.friday_flatten_min, 0.0, 59.0);
+      if(mod_min >= fri_m)
+        {
+         in_fri_window    = true;
+         out_entry_open   = false;
+         out_session_open = false;
+        }
+     }
+
+   if(g_market_cfg.flatten_friday_only)
+     {
+      if(g_market_cfg.friday_flatten_hour >= 0)
+        {
+         out_flatten_active = in_fri_window;
+        }
+      else if(g_market_cfg.use_session_filter)
+        {
+         const int start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
+                             (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
+         const int end_m   = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+         out_flatten_active = (dow == 5 && !in_custom && (start_m >= end_m || mod_min >= end_m));
+        }
+      else
+        {
+         out_flatten_active = false;
+        }
+     }
+   else
+     {
+      out_flatten_active = (!in_custom || in_break || in_fri_window);
+     }
+  }
+
+inline void Market_EvalExpiry(const SymbolMeta &meta,
+                              const datetime now,
+                              bool &out_expiring,
+                              bool &out_flatten)
+  {
+   out_expiring = false;
+   out_flatten  = false;
+   if(meta.expiration_time <= 0 || now <= 0)
+      return;
+
+   const long secs_left = (long)meta.expiration_time - (long)now;
+   if(g_market_cfg.expiry_block_days > 0 && secs_left <= (long)g_market_cfg.expiry_block_days * 86400)
+      out_expiring = true;
+   if(g_market_cfg.expiry_flatten_hours > 0 && secs_left <= (long)g_market_cfg.expiry_flatten_hours * 3600)
+     {
+      out_flatten  = true;
+      out_expiring = true;
+     }
   }
 
 inline bool Market_InitSymbol(const string symbol, const Timeframe tf)
@@ -218,11 +355,14 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
       return(false);
      }
 
-   out.time       = (tick.time > 0 ? tick.time : server_now);
-   out.bid        = tick.bid;
-   out.ask        = tick.ask;
-   out.latency_ms = tick.latency_ms;
-   out.spread_pts = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
+   const double dist_unit = TSB::DistanceUnit(out.meta, g_market_cfg.distance_unit);
+   out.time         = (tick.time > 0 ? tick.time : server_now);
+   out.bid          = tick.bid;
+   out.ask          = tick.ask;
+   out.last         = tick.last;
+   out.latency_ms   = tick.latency_ms;
+   out.spread_pts   = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
+   out.spread_units = (dist_unit > 0.0 ? (tick.ask - tick.bid) / dist_unit : out.spread_pts);
    if(g_cycle_cache_active && g_cycle_mode_valid)
      {
       out.account_mode = g_cycle_mode;
@@ -237,14 +377,23 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
         }
      }
    out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now);
-   out.session_open        = (out.broker_session_open && Market_InCustomSessionWindow(server_now));
+   Market_EvalSchedule(server_now, out.broker_session_open,
+                       out.session_open, out.entry_window_open, out.flatten_window_active);
+   Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);
 
    bool stale = false;
-   if(g_market_cfg.max_stale_sec > 0 && server_now > 0 && tick.time > 0)
+   if(g_market_cfg.max_stale_sec > 0 && server_now > 0)
      {
-      const long age = (long)server_now - (long)tick.time;
-      if(age > (long)g_market_cfg.max_stale_sec)
+      if(tick.time <= 0)
+        {
          stale = true;
+        }
+      else
+        {
+         const long age = (long)server_now - (long)tick.time;
+         if(age > (long)g_market_cfg.max_stale_sec)
+            stale = true;
+        }
      }
 
    out.data_valid = (tick.valid && out.meta.point > 0.0 && !stale);

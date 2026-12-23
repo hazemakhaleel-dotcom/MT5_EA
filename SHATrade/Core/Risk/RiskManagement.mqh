@@ -15,12 +15,20 @@ inline void Risk_Bootstrap(RiskContext &ctx,
                            const double risk_pct,
                            const double min_rr,
                            const double min_stop_pts,
-                           const double max_margin_pct)
+                           const double max_margin_pct,
+                           const DistanceUnitMode distance_unit = DU_Auto,
+                           const double max_volume_cap = 0.0,
+                           const bool require_integer_volume = false,
+                           const double round_turn_cost_per_lot = 0.0)
   {
-   ctx.risk_per_trade       = risk_pct;
-   ctx.min_rr               = min_rr;
-   ctx.min_stop_pts         = min_stop_pts;
-   ctx.max_margin_usage_pct = max_margin_pct;
+   ctx.risk_per_trade          = risk_pct;
+   ctx.min_rr                  = min_rr;
+   ctx.min_stop_pts            = min_stop_pts;
+   ctx.max_margin_usage_pct    = max_margin_pct;
+   ctx.distance_unit           = distance_unit;
+   ctx.max_volume_cap          = max_volume_cap;
+   ctx.require_integer_volume  = require_integer_volume;
+   ctx.round_turn_cost_per_lot = round_turn_cost_per_lot;
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    if(Platform_GetAccountInfo(equity, balance, margin_free))
@@ -129,13 +137,24 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
-   // Compare minimum stop distance in meta.point units (never tick_size).
-   const double min_stop_dist = rc.min_stop_pts * meta.point;
+   // Compare minimum stop distance in active user distance units (points vs ticks).
+   const double dist_unit     = TSB::DistanceUnit(meta, rc.distance_unit);
+   const double min_stop_dist = rc.min_stop_pts * dist_unit;
    if(rc.min_stop_pts > 0.0 && (stop_distance + 1e-12) < min_stop_dist)
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "STOP_TOO_TIGHT");
       return(decision);
      }
+
+   const double tick_val      = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(tick_val <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_ZERO");
+      return(decision);
+     }
+   const double rt_cost       = MathMax(0.0, rc.round_turn_cost_per_lot);
+   const double ticks_to_stop = stop_distance / tick_size;
+   const double risk_per_lot  = (ticks_to_stop * tick_val) + rt_cost;
 
    if(rc.min_rr > 0.0)
      {
@@ -144,7 +163,16 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
          decision.ret = RetMake(RC_SKIPPED, 0, "NO_TP");
          return(decision);
         }
-      const double rr = MathAbs(tp - entry) / stop_distance;
+      double rr = 0.0;
+      if(rt_cost > 0.0 && tick_val > 0.0)
+        {
+         const double reward_per_lot = ((MathAbs(tp - entry) / tick_size) * tick_val) - rt_cost;
+         rr = (risk_per_lot > 0.0 ? (reward_per_lot / risk_per_lot) : 0.0);
+        }
+      else
+        {
+         rr = MathAbs(tp - entry) / stop_distance;
+        }
       decision.rr = rr;
       if((rr + 1e-12) < rc.min_rr)
         {
@@ -154,13 +182,18 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
      }
    else if(tp > 0.0)
      {
-      decision.rr = MathAbs(tp - entry) / stop_distance;
+      if(rt_cost > 0.0 && tick_val > 0.0)
+        {
+         const double reward_per_lot = ((MathAbs(tp - entry) / tick_size) * tick_val) - rt_cost;
+         decision.rr = (risk_per_lot > 0.0 ? (reward_per_lot / risk_per_lot) : 0.0);
+        }
+      else
+        {
+         decision.rr = MathAbs(tp - entry) / stop_distance;
+        }
      }
 
-   const double tick_val        = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
    const double capital_at_risk = rc.equity * (rc.risk_per_trade * 0.01);
-   const double ticks_to_stop   = stop_distance / tick_size;
-   const double risk_per_lot    = ticks_to_stop * tick_val;
 
    if(risk_per_lot <= 0.0 || capital_at_risk <= 0.0)
      {
@@ -169,11 +202,19 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
      }
 
    const double raw_lots = capital_at_risk / risk_per_lot;
-   const double step     = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
-   const double min_lot  = (meta.min_lot > 0.0 ? meta.min_lot : step);
-   const double max_lot  = (meta.max_lot > 0.0 ? meta.max_lot : raw_lots);
+   double step           = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
+   double min_lot        = (meta.min_lot > 0.0 ? meta.min_lot : step);
+   double max_lot        = (meta.max_lot > 0.0 ? meta.max_lot : raw_lots);
 
-   // Floor to lot_step so actual dollar risk never exceeds the configured risk %.
+   if(rc.require_integer_volume)
+     {
+      step    = MathMax(step, 1.0);
+      min_lot = MathMax(min_lot, 1.0);
+     }
+   if(rc.max_volume_cap > 0.0 && rc.max_volume_cap < max_lot)
+      max_lot = rc.max_volume_cap;
+
+   // Floor to step so actual dollar risk never exceeds the configured risk %.
    double floored = TSB::FloorToStep(raw_lots, step);
    if(floored > max_lot)
       floored = TSB::FloorToStep(max_lot, step);
@@ -184,9 +225,48 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
-   decision.lots = NormalizeDouble(floored, TSB::StepDigits(step));
-   decision.ret  = RetOk("OK");
+   decision.lots        = NormalizeDouble(floored, TSB::StepDigits(step));
+   decision.risk_amount = decision.lots * risk_per_lot;
+   decision.ret         = RetOk("OK");
    return(decision);
+  }
+
+inline double Risk_CalcPositionRiskAmount(const PositionInfo &pos,
+                                          const SymbolMeta &meta,
+                                          const double rt_cost_per_lot = 0.0)
+  {
+   if(pos.volume <= 0.0 || pos.open_price <= 0.0)
+      return(0.0);
+   const double eff_sl = (pos.sl > 0.0 ? pos.sl : (pos.bracket_deferred ? pos.desired_sl : 0.0));
+   if(eff_sl <= 0.0)
+      return(0.0);
+   // SL at or past break-even carries zero initial downside stop risk.
+   const bool loss_side = (pos.is_long ? (eff_sl < pos.open_price) : (eff_sl > pos.open_price));
+   if(!loss_side)
+      return(0.0);
+   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double tick_val  = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(tick_size <= 0.0 || tick_val <= 0.0)
+      return(0.0);
+   const double stop_dist = MathAbs(pos.open_price - eff_sl);
+   return(pos.volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
+  }
+
+inline double Risk_CalcOrderRiskAmount(const OrderInfo &ord,
+                                       const SymbolMeta &meta,
+                                       const double rt_cost_per_lot = 0.0)
+  {
+   if(ord.volume <= 0.0 || ord.price_open <= 0.0 || ord.sl <= 0.0)
+      return(0.0);
+   const bool loss_side = (ord.side == ES_Long ? (ord.sl < ord.price_open) : (ord.sl > ord.price_open));
+   if(!loss_side)
+      return(0.0);
+   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double tick_val  = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(tick_size <= 0.0 || tick_val <= 0.0)
+      return(0.0);
+   const double stop_dist = MathAbs(ord.price_open - ord.sl);
+   return(ord.volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
   }
 
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
@@ -211,8 +291,9 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
      {
       if(rc.margin_free <= 0.0)
         {
-         decision.lots = 0.0;
-         decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+         decision.lots        = 0.0;
+         decision.risk_amount = 0.0;
+         decision.ret         = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
          return(decision);
         }
 
@@ -223,33 +304,42 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
                                  : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
       if(max_margin <= 0.0)
         {
-         decision.lots = 0.0;
-         decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+         decision.lots        = 0.0;
+         decision.risk_amount = 0.0;
+         decision.ret         = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
          return(decision);
         }
       // Margin reflects projected filled exposure by side (EntrySide), independent of pending kind.
       double margin_req = 0.0;
       if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, margin_req))
         {
-         decision.lots = 0.0;
-         decision.ret  = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+         decision.lots        = 0.0;
+         decision.risk_amount = 0.0;
+         decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
          return(decision);
         }
       if(margin_req > max_margin && margin_req > 0.0)
         {
          const double orig_lots = decision.lots;
-         const double step      = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
-         const double min_lot   = (meta.min_lot > 0.0 ? meta.min_lot : step);
-         const double scaled    = orig_lots * (max_margin / margin_req);
-         const double floored   = TSB::FloorToStep(scaled, step);
+         double step            = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
+         double min_lot         = (meta.min_lot > 0.0 ? meta.min_lot : step);
+         if(rc.require_integer_volume)
+           {
+            step    = MathMax(step, 1.0);
+            min_lot = MathMax(min_lot, 1.0);
+           }
+         const double scaled  = orig_lots * (max_margin / margin_req);
+         const double floored = TSB::FloorToStep(scaled, step);
          if((floored + 1e-12) < min_lot)
            {
-            decision.lots = 0.0;
-            decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+            decision.lots        = 0.0;
+            decision.risk_amount = 0.0;
+            decision.ret         = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
             return(decision);
            }
-         decision.lots   = NormalizeDouble(floored, TSB::StepDigits(step));
-         margin_used_out = margin_req * (decision.lots / orig_lots);
+         decision.lots        = NormalizeDouble(floored, TSB::StepDigits(step));
+         decision.risk_amount = (orig_lots > 0.0 ? decision.risk_amount * (decision.lots / orig_lots) : 0.0);
+         margin_used_out      = margin_req * (decision.lots / orig_lots);
         }
       else
         {

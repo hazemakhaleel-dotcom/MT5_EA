@@ -101,7 +101,34 @@ inline bool Portfolio_HasOppositeExposure(const string symbol,
    return(false);
   }
 
-// Ranks valid intents by strength (desc), then rr (desc), enforcing caps and hedging policy.
+inline bool Portfolio_HasDifferentMagicOnSymbol(const string symbol,
+                                                const ulong magic,
+                                                const PositionInfo &existing[],
+                                                const OrderInfo &pending[],
+                                                const OrderIntent &approved[],
+                                                const int approved_count)
+  {
+   const int ne = ArraySize(existing);
+   for(int i = 0; i < ne; ++i)
+     {
+      if(existing[i].symbol == symbol && existing[i].magic != magic)
+         return(true);
+     }
+   const int np = ArraySize(pending);
+   for(int i = 0; i < np; ++i)
+     {
+      if(pending[i].symbol == symbol && pending[i].magic != magic)
+         return(true);
+     }
+   for(int i = 0; i < approved_count; ++i)
+     {
+      if(approved[i].sig.symbol == symbol && approved[i].magic != magic)
+         return(true);
+     }
+   return(false);
+  }
+
+// Ranks valid intents by strength (desc), then rr (desc), enforcing caps, open risk, and hedging/netting policy.
 inline int Portfolio_SelectIntents(const OrderIntent &intents[],
                                    const PortfolioState &ps,
                                    const PositionInfo &existing[],
@@ -146,8 +173,32 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
         }
      }
 
-   const int total_existing = ArraySize(existing) + ArraySize(pending);
-   const int base_open = MathMax(ps.open_positions, total_existing);
+   const int    total_existing = ArraySize(existing) + ArraySize(pending);
+   const int    base_open      = MathMax(ps.open_positions, total_existing);
+   const bool   risk_cap_on    = (ps.max_total_open_risk_pct > 0.0);
+   if(risk_cap_on)
+     {
+      if(ps.account_equity <= 0.0)
+        {
+         Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=NO_EQUITY_FOR_RISK_CAP", n, n));
+         return(0);
+        }
+      const int ne = ArraySize(existing);
+      for(int i = 0; i < ne; ++i)
+        {
+         const double eff_sl = (existing[i].sl > 0.0
+                                ? existing[i].sl
+                                : (existing[i].bracket_deferred ? existing[i].desired_sl : 0.0));
+         if(eff_sl <= 0.0)
+           {
+            Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=UNBOUNDED_OPEN_RISK", n, n));
+            return(0);
+           }
+        }
+     }
+   const double max_risk_usd   = (risk_cap_on ? (ps.account_equity * (ps.max_total_open_risk_pct * 0.01)) : 0.0);
+   double running_risk         = MathMax(0.0, ps.open_risk_amount);
+
    ArrayResize(approved, n);
    int approved_count = 0;
    int pruned_count   = 0;
@@ -163,6 +214,18 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
                                                   intents[idx].sizing,
                                                   live_ps);
       if(eval.verdict != PV_Accept)
+        {
+         pruned_count++;
+         continue;
+        }
+
+      if(ps.enforce_single_strategy_netting && !ps.allow_hedging_symbol &&
+         Portfolio_HasDifferentMagicOnSymbol(intents[idx].sig.symbol,
+                                             intents[idx].magic,
+                                             existing,
+                                             pending,
+                                             approved,
+                                             approved_count))
         {
          pruned_count++;
          continue;
@@ -194,13 +257,21 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
         }
 
+      if(max_risk_usd > 0.0 && intents[idx].sizing.risk_amount > 0.0 &&
+         (running_risk + intents[idx].sizing.risk_amount) > (max_risk_usd + 1e-6))
+        {
+         pruned_count++;
+         continue;
+        }
+
+      running_risk += MathMax(0.0, intents[idx].sizing.risk_amount);
       approved[approved_count] = intents[idx];
       approved_count++;
      }
 
    ArrayResize(approved, approved_count);
-   Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=%d pruned=%d",
-              n, approved_count, pruned_count));
+   Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=%d pruned=%d open_risk=%.2f",
+              n, approved_count, pruned_count, running_risk));
    return(approved_count);
   }
 

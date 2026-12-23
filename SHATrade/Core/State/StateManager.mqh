@@ -19,7 +19,9 @@ inline HealthFlag State_PrimaryHealth(const uint mask)
    if((mask & (uint)HF_TradeDisabled)     != 0) return(HF_TradeDisabled);
    if((mask & (uint)HF_ErrorStorm)        != 0) return(HF_ErrorStorm);
    if((mask & (uint)HF_DailyDDReached)    != 0) return(HF_DailyDDReached);
+   if((mask & (uint)HF_TotalDDReached)    != 0) return(HF_TotalDDReached);
    if((mask & (uint)HF_ReconcileMismatch) != 0) return(HF_ReconcileMismatch);
+   if((mask & (uint)HF_ContractExpiring)  != 0) return(HF_ContractExpiring);
    if((mask & (uint)HF_DataStale)         != 0) return(HF_DataStale);
    if((mask & (uint)HF_LatencyHigh)       != 0) return(HF_LatencyHigh);
    if((mask & (uint)HF_SpreadTooWide)     != 0) return(HF_SpreadTooWide);
@@ -73,6 +75,7 @@ inline bool State_Init(const StateConfig &cfg,
    if(initial_equity > 0.0)
      {
       g_state_telemetry.day_start_equity = initial_equity;
+      g_state_telemetry.peak_equity      = initial_equity;
       g_state_telemetry.current_equity   = initial_equity;
      }
    if(now > 0)
@@ -81,6 +84,49 @@ inline bool State_Init(const StateConfig &cfg,
       g_state_telemetry.last_update_time = now;
      }
    return(true);
+  }
+
+inline void State_RestorePersisted(const long saved_day_key,
+                                   const double saved_day_start_eq,
+                                   const double saved_peak_eq,
+                                   const bool daily_dd_latched,
+                                   const bool total_dd_latched,
+                                   const bool error_storm_latched,
+                                   const bool kill_active,
+                                   const string kill_reason,
+                                   const bool paused,
+                                   const string pause_reason,
+                                   const datetime now)
+  {
+   if(saved_peak_eq > g_state_telemetry.peak_equity)
+      g_state_telemetry.peak_equity = saved_peak_eq;
+
+   const long cur_day_key = (now > 0 ? TSB::DayKey(now) : 0);
+   if(saved_day_key > 0 && saved_day_start_eq > 0.0)
+     {
+      if(cur_day_key <= 0 || cur_day_key == saved_day_key)
+        {
+         g_state_telemetry.current_day_key  = saved_day_key;
+         g_state_telemetry.day_start_equity = saved_day_start_eq;
+         if(daily_dd_latched)
+            State_AddHealth(HF_DailyDDReached);
+        }
+      else if(cur_day_key > saved_day_key)
+        {
+         // A new day rolled over while offline; clear the intraday DD latch.
+         State_ClearHealth(HF_DailyDDReached);
+        }
+     }
+
+   if(total_dd_latched)
+      State_AddHealth(HF_TotalDDReached);
+   if(error_storm_latched)
+      State_AddHealth(HF_ErrorStorm);
+
+   if(kill_active && !g_state_telemetry.kill_active)
+      State_SetKill(true, (kill_reason != "" ? kill_reason : "RESTORED_KILL"));
+   if(paused && !g_state_telemetry.paused)
+      State_SetPause(true, (pause_reason != "" ? pause_reason : "RESTORED_PAUSE"));
   }
 
 inline void State_IncTick()
@@ -93,11 +139,11 @@ inline void State_UpdateAccount(const double equity, const datetime now)
    if(now > 0)
       g_state_telemetry.last_update_time = now;
 
-   if(equity <= 0.0 && g_state_telemetry.day_start_equity <= 0.0)
+   if(equity <= 0.0 && g_state_telemetry.day_start_equity <= 0.0 && g_state_telemetry.peak_equity <= 0.0)
       return;
 
    const long day_key = (now > 0 ? TSB::DayKey(now) : g_state_telemetry.current_day_key);
-   if(g_state_telemetry.day_start_equity <= 0.0)
+   if(g_state_telemetry.day_start_equity <= 0.0 && equity > 0.0)
      {
       g_state_telemetry.day_start_equity = equity;
       g_state_telemetry.current_day_key  = day_key;
@@ -119,12 +165,21 @@ inline void State_UpdateAccount(const double equity, const datetime now)
         }
      }
 
+   if(equity > g_state_telemetry.peak_equity)
+      g_state_telemetry.peak_equity = equity;
+
    g_state_telemetry.current_equity = equity;
    if(g_state_telemetry.day_start_equity > 0.0)
      {
       const double dd = (g_state_telemetry.day_start_equity - equity) /
                         g_state_telemetry.day_start_equity * 100.0;
       g_state_telemetry.daily_dd_pct = (dd > 0.0 ? dd : 0.0);
+     }
+   if(g_state_telemetry.peak_equity > 0.0)
+     {
+      const double tdd = (g_state_telemetry.peak_equity - equity) /
+                         g_state_telemetry.peak_equity * 100.0;
+      g_state_telemetry.total_dd_pct = (tdd > 0.0 ? tdd : 0.0);
      }
 
    // Latch HF_DailyDDReached until the next day rollover to prevent intraday flapping.
@@ -137,6 +192,31 @@ inline void State_UpdateAccount(const double equity, const datetime now)
          Kernel_Log("KILL_ON", "reason=DAILY_DD_REACHED");
         }
      }
+
+   // Latch HF_TotalDDReached across day rollovers until explicit reset.
+   if(g_state_cfg.max_total_dd_pct > 0.0 && g_state_telemetry.total_dd_pct >= g_state_cfg.max_total_dd_pct)
+     {
+      State_AddHealth(HF_TotalDDReached);
+      if(g_state_cfg.kill_on_total_dd && !g_state_telemetry.kill_active)
+        {
+         State_SetKill(true, "TOTAL_DD_REACHED");
+         Kernel_Log("KILL_ON", "reason=TOTAL_DD_REACHED");
+        }
+     }
+  }
+
+// Explicit manual reset API for latched HF_TotalDDReached and peak-equity high-water mark.
+inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
+  {
+   g_state_telemetry.peak_equity  = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
+   g_state_telemetry.total_dd_pct = 0.0;
+   State_ClearHealth(HF_TotalDDReached);
+  }
+
+inline void State_RecordSlippage(const double slip_units)
+  {
+   g_state_telemetry.slippage_fills++;
+   g_state_telemetry.cum_slippage_units += slip_units;
   }
 
 // Clears consecutive error counter without clearing a latched HF_ErrorStorm fault.
@@ -218,14 +298,19 @@ inline void State_MaybeLogTelemetry(const datetime now)
       ((long)now - (long)g_state_telemetry.last_telemetry_log_time) < (long)interval)
       return;
    g_state_telemetry.last_telemetry_log_time = now;
+   const double avg_slip = (g_state_telemetry.slippage_fills > 0
+                            ? (g_state_telemetry.cum_slippage_units / (double)g_state_telemetry.slippage_fills)
+                            : 0.0);
    Kernel_Log("TELEMETRY",
-              StringFormat("ticks=%d entries=%d exits=%d pnl=%.2f eq=%.2f dd=%.2f%% health=%s paused=%d kill=%d",
+              StringFormat("ticks=%d entries=%d exits=%d pnl=%.2f eq=%.2f dd=%.2f%% tdd=%.2f%% avg_slip=%.2f health=%s paused=%d kill=%d",
                            g_state_telemetry.ticks_processed,
                            g_state_telemetry.entries_sent,
                            g_state_telemetry.exits_sent,
                            g_state_telemetry.cum_pnl,
                            g_state_telemetry.current_equity,
                            g_state_telemetry.daily_dd_pct,
+                           g_state_telemetry.total_dd_pct,
+                           avg_slip,
                            TSB::HealthMaskToString(g_state_telemetry.health_mask),
                            (g_state_telemetry.paused ? 1 : 0),
                            (g_state_telemetry.kill_active ? 1 : 0)));
