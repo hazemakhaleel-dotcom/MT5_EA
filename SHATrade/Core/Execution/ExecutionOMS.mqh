@@ -1,0 +1,564 @@
+//+------------------------------------------------------------------+
+//| ExecutionOMS.mqh                                                 |
+//| Single source of truth for broker order placement, modify, close |
+//+------------------------------------------------------------------+
+#ifndef EXECUTIONOMS_MQH
+#define EXECUTIONOMS_MQH
+
+#include "Execution.types.mqh"
+#include "Execution.retry.mqh"
+#include "Execution.brackets.mqh"
+#include "Execution.reconcile.mqh"
+#include "../Platform/PlatformContract.mqh"
+#include "../MarketPlatform/MarketDataPlatform.mqh"
+#include "../State/StateManager.mqh"
+#include "../Shared/TSB.math.mqh"
+#include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.logger.mqh"
+
+static ExecPolicy g_exec_policy;
+
+inline void Exec_SetPolicy(const ExecPolicy &pol)
+  {
+   g_exec_policy = pol;
+  }
+
+inline bool Exec_IsPendingOrderKind(const OrderKind kind)
+  {
+   return(kind == OK_Limit || kind == OK_Stop);
+  }
+
+inline OrderKind Exec_ResolveOrderKind(const EntrySignal &sig)
+  {
+   if(Exec_IsPendingOrderKind(sig.order_kind))
+      return(sig.order_kind);
+   return(OK_Market);
+  }
+
+inline bool Exec_TicketInList(const ulong &tickets[], const ulong ticket)
+  {
+   const int n = ArraySize(tickets);
+   for(int i = 0; i < n; ++i)
+     {
+      if(tickets[i] == ticket)
+         return(true);
+     }
+   return(false);
+  }
+
+// Risk-adding operation: ALWAYS rejected immediately when Kill is active.
+inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
+  {
+   ExecReport report;
+
+   if(State_IsKillActive())
+     {
+      report.ret = RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=KILL_ACTIVE", req.sig.symbol));
+      return(report);
+     }
+
+   if(req.sig.symbol == "" || (req.sig.side != ES_Long && req.sig.side != ES_Short))
+     {
+      report.ret = RetMake(RC_FATAL, 0, "INVALID_SIDE_OR_SYMBOL");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_SIDE_OR_SYMBOL", req.sig.symbol));
+      return(report);
+     }
+
+   if(req.lots <= 0.0)
+     {
+      report.ret = RetMake(RC_FATAL, 0, "INVALID_VOLUME");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_VOLUME", req.sig.symbol));
+      return(report);
+     }
+
+   MarketSnapshot mkt;
+   if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
+     {
+      report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "SNAPSHOT_UNAVAILABLE");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SNAPSHOT_UNAVAILABLE", req.sig.symbol));
+      return(report);
+     }
+
+   if(pol.max_spread_pts > 0.0 && mkt.spread_pts > pol.max_spread_pts)
+     {
+      report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SPREAD spread=%.1f max=%.1f",
+                 req.sig.symbol, mkt.spread_pts, pol.max_spread_pts));
+      return(report);
+     }
+
+   const bool      is_long         = (req.sig.side == ES_Long);
+   const OrderKind o_kind          = Exec_ResolveOrderKind(req.sig);
+   const bool      is_pending      = Exec_IsPendingOrderKind(o_kind);
+   const double    norm_sl         = (req.sl > 0.0 ? TSB::NormalizePrice(req.sl, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
+   const double    norm_tp         = (req.tp > 0.0 ? TSB::NormalizePrice(req.tp, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
+   const double    norm_pending_px = (is_pending ? TSB::NormalizePrice(req.price, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
+
+   if(is_pending && !Exec_ValidatePendingOrder(req.sig.side, o_kind, norm_pending_px, norm_sl, norm_tp, mkt))
+     {
+      report.ret = RetMake(RC_SKIPPED, 0, "PENDING_STOP_LEVEL_INVALID");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PENDING_STOP_LEVEL price=%.5f",
+                 req.sig.symbol, norm_pending_px));
+      return(report);
+     }
+
+   const bool has_bracket = (norm_sl > 0.0 || norm_tp > 0.0);
+   bool defer_bracket = false;
+   if(!is_pending && has_bracket)
+     {
+      const BracketCheckResult bchk = Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, mkt);
+      if(bchk == BRK_CHK_INVALID)
+        {
+         report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_WRONG_SIDE");
+         Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=BRACKET_WRONG_SIDE sl=%.5f tp=%.5f",
+                    req.sig.symbol, norm_sl, norm_tp));
+         return(report);
+        }
+      defer_bracket = (bchk == BRK_CHK_DEFER);
+     }
+
+   // Snapshot existing broker tickets on this symbol before sending (HEDGING-safe post-fill & retry dedup).
+   PositionInfo pre_open[];
+   const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
+   ulong pre_tickets[];
+   ArrayResize(pre_tickets, pre_count);
+   for(int k = 0; k < pre_count; ++k)
+      pre_tickets[k] = pre_open[k].ticket;
+
+   ulong pre_order_tickets[];
+   if(is_pending)
+     {
+      OrderInfo pre_ord[];
+      const int pre_ord_count = Platform_GetOpenOrders(req.sig.symbol, 0, false, pre_ord);
+      ArrayResize(pre_order_tickets, pre_ord_count);
+      for(int k = 0; k < pre_ord_count; ++k)
+         pre_order_tickets[k] = pre_ord[k].ticket;
+     }
+
+   const int max_attempts = MathMax(1, pol.max_retries + 1);
+   SendResult last_res;
+
+   for(int attempt = 1; attempt <= max_attempts; ++attempt)
+     {
+      if(State_IsKillActive())
+        {
+         report.ret = RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE");
+         Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=KILL_ACTIVE attempt=%d", req.sig.symbol, attempt));
+         return(report);
+        }
+
+      report.attempts = attempt;
+      SendRequest send;
+      send.symbol       = req.sig.symbol;
+      send.side         = req.sig.side;
+      send.kind         = o_kind;
+      send.volume       = req.lots;
+      send.price        = is_pending
+                          ? norm_pending_px
+                          : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
+      send.sl           = (defer_bracket ? 0.0 : norm_sl);
+      send.tp           = (defer_bracket ? 0.0 : norm_tp);
+      send.deviation    = pol.deviation_pts;
+      send.magic        = req.magic;
+      send.comment      = req.comment;
+      send.filling      = pol.filling;
+      send.auto_filling = pol.auto_filling;
+      send.expiration   = req.expiration;
+
+      last_res.Reset();
+      report.ret = Platform_SendOrder(send, last_res);
+
+      if(report.ret.code == RC_OK)
+         break;
+
+      if(!Exec_IsRetryable(report.ret.code) || attempt >= max_attempts)
+         break;
+
+      Exec_RetryDelay(attempt, pol.retry_backoff_ms);
+
+      // Verify a TIMEOUT/CONNECTION retry did not already fill or rest on the broker.
+      if(!is_pending)
+        {
+         PositionInfo cur_pos[];
+         const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
+         for(int k = 0; k < cur_cnt; ++k)
+           {
+            if(cur_pos[k].magic == req.magic &&
+               cur_pos[k].is_long == is_long &&
+               !Exec_TicketInList(pre_tickets, cur_pos[k].ticket))
+              {
+               last_res.position_ticket = cur_pos[k].ticket;
+               last_res.price_filled    = cur_pos[k].open_price;
+               last_res.volume_filled   = cur_pos[k].volume;
+               report.ret               = RetOk("RECOVERED_AFTER_RETRY");
+               break;
+              }
+           }
+         if(report.ret.code == RC_OK)
+            break;
+        }
+      else
+        {
+         OrderInfo cur_ord[];
+         const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
+         for(int k = 0; k < cur_cnt; ++k)
+           {
+            if(cur_ord[k].magic == req.magic &&
+               cur_ord[k].side == req.sig.side &&
+               cur_ord[k].kind == o_kind &&
+               !Exec_TicketInList(pre_order_tickets, cur_ord[k].ticket))
+              {
+               last_res.order_ticket  = cur_ord[k].ticket;
+               last_res.price_filled  = cur_ord[k].price_open;
+               last_res.volume_filled = cur_ord[k].volume;
+               report.ret             = RetOk("ORDER_RECOVERED_AFTER_RETRY");
+               break;
+              }
+           }
+         if(report.ret.code == RC_OK)
+            break;
+        }
+
+      if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
+         break;
+      if(pol.max_spread_pts > 0.0 && mkt.spread_pts > pol.max_spread_pts)
+        {
+         report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE_RETRY");
+         break;
+        }
+      if(is_pending)
+        {
+         if(!Exec_ValidatePendingOrder(req.sig.side, o_kind, norm_pending_px, norm_sl, norm_tp, mkt))
+           {
+            report.ret = RetMake(RC_SKIPPED, 0, "PENDING_STOP_LEVEL_RETRY");
+            break;
+           }
+        }
+      else if(has_bracket)
+        {
+         const BracketCheckResult rchk = Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, mkt);
+         if(rchk == BRK_CHK_INVALID)
+           {
+            report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_WRONG_SIDE_RETRY");
+            break;
+           }
+         defer_bracket = (rchk == BRK_CHK_DEFER);
+        }
+     }
+
+   report.deal_ticket     = last_res.deal_ticket;
+   report.order_ticket    = last_res.order_ticket;
+   report.position_ticket = last_res.position_ticket;
+   report.price_filled    = last_res.price_filled;
+   report.volume_filled   = last_res.volume_filled;
+
+   if(report.ret.code != RC_OK)
+     {
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d msg=%s",
+                 req.sig.symbol, TSB::RCToString(report.ret.code), report.ret.last_error,
+                 report.attempts, report.ret.msg));
+      return(report);
+     }
+
+   Exec_MarkDirty();
+   const double logged_vol = (report.volume_filled > 0.0 ? report.volume_filled : req.lots);
+   Kernel_Log("ORDER_SUBMIT", StringFormat("sym=%s side=%s lots=%.2f price=%.5f order=%llu deal=%llu pos=%llu partial=%d",
+              req.sig.symbol, (is_long ? "LONG" : "SHORT"), logged_vol,
+              report.price_filled, report.order_ticket, report.deal_ticket, report.position_ticket,
+              (last_res.partial_fill ? 1 : 0)));
+
+   if(last_res.partial_fill)
+      Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
+                 req.sig.symbol, req.lots, report.volume_filled));
+
+   if(is_pending || !has_bracket)
+     {
+      report.bracket_status = BRK_NONE;
+      return(report);
+     }
+
+   if(!defer_bracket)
+     {
+      report.bracket_status = BRK_OK;
+      return(report);
+     }
+
+   // Two-step bracket attach: match the newly opened position ticket safely on NETTING and HEDGING.
+   ulong  pos_ticket   = report.position_ticket;
+   bool   pos_verified = false;
+   double matched_sl   = 0.0;
+   double matched_tp   = 0.0;
+   const ulong start_ms = Platform_GetTickCountMs();
+   const ulong poll_ms  = (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0);
+   bool attached = false;
+
+   for(int p = 0; p < 10; ++p)
+     {
+      PositionInfo open_pos[];
+      const int found = Platform_GetOpenPositions(req.sig.symbol, 0, false, open_pos);
+      int matched_idx = -1;
+
+      if(pos_ticket > 0)
+        {
+         for(int k = 0; k < found; ++k)
+           {
+            if(open_pos[k].ticket == pos_ticket && open_pos[k].is_long == is_long)
+              {
+               matched_idx = k;
+               break;
+              }
+           }
+        }
+      if(matched_idx < 0 && report.order_ticket > 0)
+        {
+         for(int k = 0; k < found; ++k)
+           {
+            if(open_pos[k].ticket == report.order_ticket && open_pos[k].is_long == is_long)
+              {
+               matched_idx = k;
+               break;
+              }
+           }
+        }
+      if(matched_idx < 0)
+        {
+         for(int k = 0; k < found; ++k)
+           {
+            if(open_pos[k].magic == req.magic &&
+               open_pos[k].is_long == is_long &&
+               !Exec_TicketInList(pre_tickets, open_pos[k].ticket))
+              {
+               matched_idx = k;
+               break;
+              }
+           }
+        }
+      if(matched_idx < 0 && mkt.account_mode == AM_Netting && found == 1 &&
+         open_pos[0].is_long == is_long)
+         matched_idx = 0;
+
+      if(matched_idx >= 0)
+        {
+         pos_ticket   = open_pos[matched_idx].ticket;
+         matched_sl   = open_pos[matched_idx].sl;
+         matched_tp   = open_pos[matched_idx].tp;
+         pos_verified = true;
+         MarketSnapshot post_mkt;
+         if(Market_Snapshot(req.sig.symbol, post_mkt) &&
+            Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
+           {
+            const RetInfo mod = Platform_ModifyPosition(pos_ticket, norm_sl, norm_tp);
+            if(mod.code == RC_OK)
+              {
+               attached = true;
+               break;
+              }
+            if(!Exec_IsRetryable(mod.code))
+               break;
+           }
+         else
+           {
+            // Non-blocking: position is verified open; hand off immediately to PM_RearmBrackets.
+            break;
+           }
+        }
+      else
+        {
+         pos_verified = false;
+        }
+
+      if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+         break;
+      Platform_SleepMs(200);
+     }
+
+   report.position_ticket = (pos_verified ? pos_ticket : 0);
+   if(attached)
+     {
+      report.bracket_status = BRK_OK;
+     }
+   else if(pos_verified)
+     {
+      report.bracket_status = BRK_DEFERRED;
+      Exec_MarkBracketDeferred(pos_ticket, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp);
+      Kernel_Log("BRACKET_DEFERRED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
+                 req.sig.symbol, pos_ticket, norm_sl, norm_tp));
+     }
+   else
+     {
+      report.bracket_status = BRK_FAILED;
+      Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
+      Kernel_Log("BRACKET_UNVERIFIED", StringFormat("sym=%s order=%llu deal=%llu sl=%.5f tp=%.5f",
+                 req.sig.symbol, report.order_ticket, report.deal_ticket, norm_sl, norm_tp));
+     }
+
+   return(report);
+  }
+
+// Position-modifying operation: rejected immediately when Kill is active.
+inline RetInfo Exec_AttachOrModify(const ulong ticket,
+                                   const string symbol,
+                                   const double sl,
+                                   const double tp)
+  {
+   if(State_IsKillActive())
+      return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
+
+   if(ticket == 0)
+      return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+
+   double norm_sl = sl;
+   double norm_tp = tp;
+   SymbolMeta meta;
+   if(symbol != "" && Market_GetCachedMeta(symbol, Platform_GetServerTime(), meta))
+     {
+      if(sl > 0.0)
+         norm_sl = TSB::NormalizePrice(sl, meta.tick_size, meta.digits);
+      if(tp > 0.0)
+         norm_tp = TSB::NormalizePrice(tp, meta.tick_size, meta.digits);
+     }
+
+   const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
+   RetInfo last;
+   for(int attempt = 1; attempt <= max_attempts; ++attempt)
+     {
+      if(State_IsKillActive())
+         return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
+
+      last = Platform_ModifyPosition(ticket, norm_sl, norm_tp);
+      if(last.code == RC_OK || last.code == RC_SKIPPED)
+        {
+         if(last.code == RC_OK)
+            Exec_MarkDirty();
+         return(last);
+        }
+      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+         break;
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
+     }
+   return(last);
+  }
+
+// Risk-reducing operation: ALWAYS allowed even when Kill is active; retries residual partial closes.
+inline RetInfo Exec_ClosePosition(const ulong ticket,
+                                  const string symbol,
+                                  const int deviation_pts = -1)
+  {
+   if(ticket == 0)
+      return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+
+   const int dev = (deviation_pts >= 0 ? deviation_pts : g_exec_policy.deviation_pts);
+   const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
+   RetInfo last;
+
+   for(int attempt = 1; attempt <= max_attempts; ++attempt)
+     {
+      last = Platform_ClosePosition(ticket, dev);
+      if(last.code == RC_OK)
+        {
+         Exec_MarkDirty();
+         PositionInfo rem[];
+         const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
+         bool still_open = false;
+         for(int k = 0; k < nr; ++k)
+           {
+            if(rem[k].ticket == ticket)
+              {
+               still_open = true;
+               break;
+              }
+           }
+         if(!still_open)
+            return(last);
+
+         last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
+         if(attempt >= max_attempts)
+            return(RetMake(RC_FATAL, 0, "PARTIAL_CLOSE_INCOMPLETE"));
+         Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
+         continue;
+        }
+      if(last.code == RC_SKIPPED)
+         return(last);
+      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+         break;
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
+     }
+   return(last);
+  }
+
+// Risk-reducing operation: ALWAYS allowed even when Kill is active.
+inline RetInfo Exec_CancelOrder(const ulong ticket)
+  {
+   if(ticket == 0)
+      return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
+
+   const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
+   RetInfo last;
+
+   for(int attempt = 1; attempt <= max_attempts; ++attempt)
+     {
+      last = Platform_CancelOrder(ticket);
+      if(last.code == RC_OK || last.code == RC_SKIPPED)
+        {
+         if(last.code == RC_OK)
+            Exec_MarkDirty();
+         return(last);
+        }
+      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+         break;
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
+     }
+   return(last);
+  }
+
+inline bool Exec_Reconcile(ReconcileReport &out,
+                           const string symbol_filter,
+                           const ulong magic_base,
+                           const bool filter_magic)
+  {
+   out.Reset();
+
+   if(!Platform_IsConnected())
+     {
+      out.open_positions = ArraySize(g_oms_positions);
+      out.open_orders    = ArraySize(g_oms_orders);
+      out.error_count    = 1;
+      out.healed         = false;
+      out.notes          = "DISCONNECTED_CACHE_PRESERVED";
+      State_RecordReconcile(out.mismatches, out.healed);
+      if(!g_oms_logged_disconnect)
+        {
+         g_oms_logged_disconnect = true;
+         Kernel_Log("RECON_MISMATCH", out.notes);
+        }
+      return(false);
+     }
+   g_oms_logged_disconnect = false;
+
+   PositionInfo broker_pos[];
+   Platform_GetOpenPositions(symbol_filter, magic_base, filter_magic, broker_pos);
+   OrderInfo broker_ord[];
+   Platform_GetOpenOrders(symbol_filter, magic_base, filter_magic, broker_ord);
+
+   const bool was_dirty = g_oms_dirty;
+   Exec_ReconcileDiff(g_oms_positions, broker_pos, out);
+   Exec_ReconcileOrdersDiff(g_oms_orders, broker_ord, out);
+   out.notes = StringFormat("pos=%d ord=%d adopted=%d purged=%d synced=%d",
+                            out.open_positions, out.open_orders,
+                            out.adopted, out.purged, out.sltp_synced);
+   g_oms_dirty = false;
+
+   State_RecordReconcile(out.mismatches, out.healed);
+   if((!was_dirty && out.mismatches > 0) || !out.healed)
+      Kernel_Log("RECON_MISMATCH", out.notes);
+
+   return(out.healed);
+  }
+
+inline bool Exec_Reconcile(ReconcileReport &out)
+  {
+   return(Exec_Reconcile(out, g_exec_symbol_filter, g_exec_magic_base, g_exec_filter_magic));
+  }
+
+#endif // EXECUTIONOMS_MQH

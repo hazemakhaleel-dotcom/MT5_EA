@@ -1,0 +1,489 @@
+//+------------------------------------------------------------------+
+//| Execution.reconcile.mqh                                          |
+//| Pure position/order reconcile diffs, OMS cache & deferred state  |
+//+------------------------------------------------------------------+
+#ifndef EXECUTION_RECONCILE_MQH
+#define EXECUTION_RECONCILE_MQH
+
+#include "Execution.types.mqh"
+
+static PositionInfo    g_oms_positions[];
+static OrderInfo       g_oms_orders[];
+static DeferredBracket g_oms_deferred[];
+static bool            g_oms_dirty             = true;
+static bool            g_oms_logged_disconnect = false;
+static string          g_exec_symbol_filter    = "";
+static ulong           g_exec_magic_base       = TSB_MAGIC_BASE;
+static bool            g_exec_filter_magic     = true;
+
+inline void Exec_SetScope(const string symbol_filter,
+                          const ulong magic_base,
+                          const bool filter_magic)
+  {
+   g_exec_symbol_filter = symbol_filter;
+   g_exec_magic_base    = magic_base;
+   g_exec_filter_magic  = filter_magic;
+  }
+
+inline void Exec_ClearCache()
+  {
+   ArrayResize(g_oms_positions, 0);
+   ArrayResize(g_oms_orders, 0);
+   ArrayResize(g_oms_deferred, 0);
+   g_oms_dirty             = true;
+   g_oms_logged_disconnect = false;
+  }
+
+inline void Exec_MarkDirty()
+  {
+   g_oms_dirty = true;
+  }
+
+inline bool Exec_IsDirty()
+  {
+   return(g_oms_dirty);
+  }
+
+inline int Exec_FindCachedPosIndex(const PositionInfo &cache[], const ulong ticket)
+  {
+   const int n = ArraySize(cache);
+   for(int i = 0; i < n; ++i)
+     {
+      if(cache[i].ticket == ticket)
+         return(i);
+     }
+   return(-1);
+  }
+
+inline int Exec_FindBrokerOrderIndex(const OrderInfo &orders[], const ulong ticket)
+  {
+   const int n = ArraySize(orders);
+   for(int i = 0; i < n; ++i)
+     {
+      if(orders[i].ticket == ticket)
+         return(i);
+     }
+   return(-1);
+  }
+
+inline int Exec_FindDeferredIndex(const ulong ticket)
+  {
+   const int n = ArraySize(g_oms_deferred);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_oms_deferred[i].ticket == ticket)
+         return(i);
+     }
+   return(-1);
+  }
+
+inline int Exec_FindUnresolvedDeferredIndex(const string symbol,
+                                            const ulong magic,
+                                            const bool is_long)
+  {
+   const int n = ArraySize(g_oms_deferred);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_oms_deferred[i].ticket == 0 &&
+         g_oms_deferred[i].symbol == symbol &&
+         g_oms_deferred[i].magic == magic &&
+         g_oms_deferred[i].is_long == is_long)
+         return(i);
+     }
+   return(-1);
+  }
+
+inline void Exec_RemoveDeferredAt(const int idx)
+  {
+   const int n = ArraySize(g_oms_deferred);
+   if(idx < 0 || idx >= n)
+      return;
+   for(int i = idx; i < n - 1; ++i)
+      g_oms_deferred[i] = g_oms_deferred[i + 1];
+   ArrayResize(g_oms_deferred, n - 1);
+  }
+
+inline void Exec_PruneDeferred(const PositionInfo &broker[])
+  {
+   const int nd = ArraySize(g_oms_deferred);
+   int write = 0;
+   for(int i = 0; i < nd; ++i)
+     {
+      bool keep = false;
+      if(g_oms_deferred[i].ticket > 0)
+        {
+         keep = (Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket) >= 0);
+        }
+      else
+        {
+         g_oms_deferred[i].failures++;
+         keep = (g_oms_deferred[i].failures < 5);
+        }
+      if(keep)
+        {
+         if(write != i)
+            g_oms_deferred[write] = g_oms_deferred[i];
+         write++;
+        }
+     }
+   if(write != nd)
+      ArrayResize(g_oms_deferred, write);
+  }
+
+inline bool Exec_IsBracketSatisfied(const double actual_sl,
+                                    const double actual_tp,
+                                    const double desired_sl,
+                                    const double desired_tp,
+                                    const double sl_at_defer,
+                                    const double tp_at_defer)
+  {
+   const double tol = 1e-8;
+   bool sl_ok = true;
+   bool manual_override = false;
+   if(desired_sl > 0.0)
+     {
+      const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
+      const bool externally_set  = (actual_sl > 0.0 && sl_at_defer <= 0.0);
+      const bool externally_mod  = (actual_sl > 0.0 && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
+      if(!matches_desired && (externally_set || externally_mod))
+         manual_override = true;
+      sl_ok = (matches_desired || externally_set || externally_mod);
+     }
+
+   bool tp_ok = true;
+   if(desired_tp > 0.0)
+     {
+      const bool matches_desired = (actual_tp > 0.0 && MathAbs(actual_tp - desired_tp) <= tol);
+      const bool externally_set  = (actual_tp > 0.0 && tp_at_defer <= 0.0);
+      const bool externally_mod  = (actual_tp > 0.0 && tp_at_defer > 0.0 && MathAbs(actual_tp - tp_at_defer) > tol);
+      if(!matches_desired && (externally_set || externally_mod))
+         manual_override = true;
+      tp_ok = (matches_desired || externally_set || externally_mod);
+     }
+
+   // Respect explicit manual intervention even when only one leg (SL or TP) was changed.
+   return((sl_ok && tp_ok) || manual_override);
+  }
+
+// Pure diff: adopts orphans, purges ghosts, syncs external SL/TP, preserves deferred brackets.
+inline void Exec_ReconcileDiff(PositionInfo &cache[],
+                               const PositionInfo &broker[],
+                               ReconcileReport &rep)
+  {
+   const int b_count = ArraySize(broker);
+   const int c_count = ArraySize(cache);
+
+   PositionInfo next[];
+   ArrayResize(next, b_count);
+
+   for(int b = 0; b < b_count; ++b)
+     {
+      next[b] = broker[b];
+      const int idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      int def_idx     = Exec_FindDeferredIndex(broker[b].ticket);
+
+      if(idx < 0)
+        {
+         rep.adopted++;
+         rep.mismatches++;
+        }
+      else
+        {
+         const bool sl_changed = (MathAbs(cache[idx].sl - broker[b].sl) > 1e-8);
+         const bool tp_changed = (MathAbs(cache[idx].tp - broker[b].tp) > 1e-8);
+         if(sl_changed || tp_changed)
+           {
+            rep.sltp_synced++;
+            rep.mismatches++;
+           }
+        }
+
+      double sl_at_defer = 0.0;
+      double tp_at_defer = 0.0;
+      if(def_idx < 0)
+        {
+         const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
+         if(u_idx >= 0)
+           {
+            def_idx = u_idx;
+            g_oms_deferred[def_idx].ticket   = broker[b].ticket;
+            g_oms_deferred[def_idx].failures = 0;
+           }
+        }
+      if(def_idx >= 0)
+        {
+         next[b].bracket_deferred       = true;
+         next[b].desired_sl             = g_oms_deferred[def_idx].desired_sl;
+         next[b].desired_tp             = g_oms_deferred[def_idx].desired_tp;
+         next[b].bracket_rearm_failures = g_oms_deferred[def_idx].failures;
+         next[b].last_rearm_time        = g_oms_deferred[def_idx].last_rearm_time;
+         sl_at_defer                    = g_oms_deferred[def_idx].sl_at_defer;
+         tp_at_defer                    = g_oms_deferred[def_idx].tp_at_defer;
+        }
+      else if(idx >= 0 && cache[idx].bracket_deferred)
+        {
+         next[b].bracket_deferred       = true;
+         next[b].desired_sl             = cache[idx].desired_sl;
+         next[b].desired_tp             = cache[idx].desired_tp;
+         next[b].bracket_rearm_failures = cache[idx].bracket_rearm_failures;
+         next[b].last_rearm_time        = cache[idx].last_rearm_time;
+         sl_at_defer                    = cache[idx].sl;
+         tp_at_defer                    = cache[idx].tp;
+        }
+
+      if(next[b].bracket_deferred &&
+         Exec_IsBracketSatisfied(next[b].sl, next[b].tp,
+                                 next[b].desired_sl, next[b].desired_tp,
+                                 sl_at_defer, tp_at_defer))
+        {
+         next[b].bracket_deferred       = false;
+         next[b].desired_sl             = 0.0;
+         next[b].desired_tp             = 0.0;
+         next[b].bracket_rearm_failures = 0;
+         next[b].last_rearm_time        = 0;
+         if(def_idx >= 0)
+            Exec_RemoveDeferredAt(def_idx);
+        }
+     }
+
+   for(int c = 0; c < c_count; ++c)
+     {
+      if(Exec_FindCachedPosIndex(broker, cache[c].ticket) < 0)
+        {
+         rep.purged++;
+         rep.mismatches++;
+        }
+     }
+
+   Exec_PruneDeferred(broker);
+
+   ArrayResize(cache, b_count);
+   for(int i = 0; i < b_count; ++i)
+      cache[i] = next[i];
+
+   rep.open_positions = b_count;
+   rep.healed         = (rep.error_count == 0);
+  }
+
+// Pure diff for pending orders.
+inline void Exec_ReconcileOrdersDiff(OrderInfo &cache[],
+                                     const OrderInfo &broker[],
+                                     ReconcileReport &rep)
+  {
+   const int b_count = ArraySize(broker);
+   const int c_count = ArraySize(cache);
+
+   for(int b = 0; b < b_count; ++b)
+     {
+      if(Exec_FindBrokerOrderIndex(cache, broker[b].ticket) < 0)
+        {
+         rep.adopted++;
+         rep.mismatches++;
+        }
+     }
+
+   for(int c = 0; c < c_count; ++c)
+     {
+      if(Exec_FindBrokerOrderIndex(broker, cache[c].ticket) < 0)
+        {
+         rep.purged++;
+         rep.mismatches++;
+        }
+     }
+
+   ArrayResize(cache, b_count);
+   for(int i = 0; i < b_count; ++i)
+      cache[i] = broker[i];
+
+   rep.open_orders = b_count;
+   rep.healed      = (rep.error_count == 0);
+  }
+
+inline int Exec_GetCachedPositions(const string symbol_filter, PositionInfo &out[])
+  {
+   const int n = ArraySize(g_oms_positions);
+   ArrayResize(out, n);
+   int count = 0;
+   for(int i = 0; i < n; ++i)
+     {
+      if(symbol_filter != "" && g_oms_positions[i].symbol != symbol_filter)
+         continue;
+      out[count] = g_oms_positions[i];
+      count++;
+     }
+   ArrayResize(out, count);
+   return(count);
+  }
+
+inline int Exec_GetCachedOrders(const string symbol_filter, OrderInfo &out[])
+  {
+   const int n = ArraySize(g_oms_orders);
+   ArrayResize(out, n);
+   int count = 0;
+   for(int i = 0; i < n; ++i)
+     {
+      if(symbol_filter != "" && g_oms_orders[i].symbol != symbol_filter)
+         continue;
+      out[count] = g_oms_orders[i];
+      count++;
+     }
+   ArrayResize(out, count);
+   return(count);
+  }
+
+inline int Exec_PositionCount(const string symbol_filter = "")
+  {
+   if(symbol_filter == "")
+      return(ArraySize(g_oms_positions));
+
+   int count = 0;
+   const int n = ArraySize(g_oms_positions);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_oms_positions[i].symbol == symbol_filter)
+         count++;
+     }
+   return(count);
+  }
+
+inline int Exec_OrderCount(const string symbol_filter = "")
+  {
+   if(symbol_filter == "")
+      return(ArraySize(g_oms_orders));
+
+   int count = 0;
+   const int n = ArraySize(g_oms_orders);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_oms_orders[i].symbol == symbol_filter)
+         count++;
+     }
+   return(count);
+  }
+
+inline bool Exec_HasOpenPosition(const string symbol)
+  {
+   return(Exec_PositionCount(symbol) > 0);
+  }
+
+inline bool Exec_HasOpenExposure(const string symbol = "")
+  {
+   return(Exec_PositionCount(symbol) > 0 || Exec_OrderCount(symbol) > 0);
+  }
+
+inline bool Exec_HasCachedTicket(const ulong ticket)
+  {
+   return(ticket > 0 && Exec_FindCachedPosIndex(g_oms_positions, ticket) >= 0);
+  }
+
+// Stores deferred bracket metadata separately so no zeroed skeleton row enters g_oms_positions.
+inline void Exec_MarkBracketDeferred(const ulong ticket,
+                                     const string symbol,
+                                     const double desired_sl,
+                                     const double desired_tp,
+                                     const double sl_at_defer = 0.0,
+                                     const double tp_at_defer = 0.0)
+  {
+   if(ticket == 0)
+      return;
+
+   int def_idx = Exec_FindDeferredIndex(ticket);
+   if(def_idx < 0)
+     {
+      def_idx = ArraySize(g_oms_deferred);
+      ArrayResize(g_oms_deferred, def_idx + 1);
+      g_oms_deferred[def_idx].Reset();
+      g_oms_deferred[def_idx].ticket = ticket;
+     }
+   g_oms_deferred[def_idx].symbol          = symbol;
+   g_oms_deferred[def_idx].desired_sl      = desired_sl;
+   g_oms_deferred[def_idx].desired_tp      = desired_tp;
+   g_oms_deferred[def_idx].sl_at_defer     = sl_at_defer;
+   g_oms_deferred[def_idx].tp_at_defer     = tp_at_defer;
+   g_oms_deferred[def_idx].failures        = 0;
+   g_oms_deferred[def_idx].last_rearm_time = 0;
+
+   const int idx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+   if(idx >= 0)
+     {
+      g_oms_positions[idx].bracket_deferred       = true;
+      g_oms_positions[idx].desired_sl             = desired_sl;
+      g_oms_positions[idx].desired_tp             = desired_tp;
+      g_oms_positions[idx].bracket_rearm_failures = 0;
+      g_oms_positions[idx].last_rearm_time        = 0;
+     }
+  }
+
+// Tracks an unverified BRK_FAILED fill so the next reconcile binds its ticket for PM_RearmBrackets.
+inline void Exec_MarkUnverifiedBracket(const string symbol,
+                                       const ulong magic,
+                                       const bool is_long,
+                                       const double desired_sl,
+                                       const double desired_tp)
+  {
+   if(symbol == "" || (desired_sl <= 0.0 && desired_tp <= 0.0))
+      return;
+
+   int def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
+   if(def_idx < 0)
+     {
+      def_idx = ArraySize(g_oms_deferred);
+      ArrayResize(g_oms_deferred, def_idx + 1);
+      g_oms_deferred[def_idx].Reset();
+     }
+   g_oms_deferred[def_idx].ticket          = 0;
+   g_oms_deferred[def_idx].symbol          = symbol;
+   g_oms_deferred[def_idx].magic           = magic;
+   g_oms_deferred[def_idx].is_long         = is_long;
+   g_oms_deferred[def_idx].desired_sl      = desired_sl;
+   g_oms_deferred[def_idx].desired_tp      = desired_tp;
+   g_oms_deferred[def_idx].sl_at_defer     = 0.0;
+   g_oms_deferred[def_idx].tp_at_defer     = 0.0;
+   g_oms_deferred[def_idx].failures        = 0;
+   g_oms_deferred[def_idx].last_rearm_time = 0;
+  }
+
+inline void Exec_UpdateBracketRearmState(const ulong ticket,
+                                         const bool succeeded,
+                                         const double applied_sl,
+                                         const double applied_tp,
+                                         const datetime attempt_time = 0)
+  {
+   const int def_idx = Exec_FindDeferredIndex(ticket);
+   const int idx     = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+
+   if(succeeded)
+     {
+      if(def_idx >= 0)
+         Exec_RemoveDeferredAt(def_idx);
+      if(idx >= 0)
+        {
+         g_oms_positions[idx].bracket_deferred       = false;
+         g_oms_positions[idx].desired_sl             = 0.0;
+         g_oms_positions[idx].desired_tp             = 0.0;
+         g_oms_positions[idx].bracket_rearm_failures = 0;
+         g_oms_positions[idx].last_rearm_time        = 0;
+         if(applied_sl > 0.0)
+            g_oms_positions[idx].sl = applied_sl;
+         if(applied_tp > 0.0)
+            g_oms_positions[idx].tp = applied_tp;
+        }
+     }
+   else
+     {
+      if(def_idx >= 0)
+        {
+         g_oms_deferred[def_idx].failures++;
+         if(attempt_time > 0)
+            g_oms_deferred[def_idx].last_rearm_time = attempt_time;
+        }
+      if(idx >= 0)
+        {
+         g_oms_positions[idx].bracket_rearm_failures++;
+         if(attempt_time > 0)
+            g_oms_positions[idx].last_rearm_time = attempt_time;
+        }
+     }
+  }
+
+#endif // EXECUTION_RECONCILE_MQH

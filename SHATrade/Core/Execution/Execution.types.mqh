@@ -1,0 +1,175 @@
+//+------------------------------------------------------------------+
+//| Execution.types.mqh                                              |
+//| Execution policy, request, report, reconcile, and deferred DTOs  |
+//+------------------------------------------------------------------+
+#ifndef EXECUTION_TYPES_MQH
+#define EXECUTION_TYPES_MQH
+
+#include "../Shared/TSB.ids.mqh"
+#include "../Shared/TSB.types.mqh"
+
+enum BracketStatus
+  {
+   BRK_NONE     = 0,
+   BRK_OK       = 1,
+   BRK_DEFERRED = 2,
+   BRK_FAILED   = 3
+  };
+
+enum BracketCheckResult
+  {
+   BRK_CHK_OK      = 0,
+   BRK_CHK_DEFER   = 1,
+   BRK_CHK_INVALID = 2
+  };
+
+struct ExecPolicy
+  {
+   int        deviation_pts;
+   double     max_spread_pts;
+   FillPolicy filling;
+   bool       auto_filling;
+   int        max_retries;
+   int        retry_backoff_ms;
+   int        fill_poll_ms;
+
+   ExecPolicy()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      deviation_pts    = 10;
+      max_spread_pts   = 30.0;
+      filling          = FP_FOK;
+      auto_filling     = true;
+      max_retries      = 3;
+      retry_backoff_ms = 200;
+      fill_poll_ms     = 2000;
+     }
+  };
+
+struct ExecRequest
+  {
+   EntrySignal sig;
+   double      lots;
+   double      price;
+   double      sl;
+   double      tp;
+   ulong       magic;
+   string      comment;
+   datetime    expiration;
+
+   ExecRequest()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      sig.Reset();
+      lots       = 0.0;
+      price      = 0.0;
+      sl         = 0.0;
+      tp         = 0.0;
+      magic      = 0;
+      comment    = "";
+      expiration = 0;
+     }
+  };
+
+struct ExecReport
+  {
+   RetInfo       ret;
+   BracketStatus bracket_status;
+   ulong         deal_ticket;
+   ulong         order_ticket;
+   ulong         position_ticket;
+   double        price_filled;
+   double        volume_filled;
+   int           attempts;
+
+   ExecReport()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      ret.Reset();
+      bracket_status  = BRK_NONE;
+      deal_ticket     = 0;
+      order_ticket    = 0;
+      position_ticket = 0;
+      price_filled    = 0.0;
+      volume_filled   = 0.0;
+      attempts        = 0;
+     }
+  };
+
+struct DeferredBracket
+  {
+   ulong    ticket;
+   string   symbol;
+   ulong    magic;
+   bool     is_long;
+   double   desired_sl;
+   double   desired_tp;
+   double   sl_at_defer;
+   double   tp_at_defer;
+   int      failures;
+   datetime last_rearm_time;
+
+   DeferredBracket()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      ticket          = 0;
+      symbol          = "";
+      magic           = 0;
+      is_long         = false;
+      desired_sl      = 0.0;
+      desired_tp      = 0.0;
+      sl_at_defer     = 0.0;
+      tp_at_defer     = 0.0;
+      failures        = 0;
+      last_rearm_time = 0;
+     }
+  };
+
+struct ReconcileReport
+  {
+   int    open_positions;
+   int    open_orders;
+   int    adopted;
+   int    purged;
+   int    sltp_synced;
+   int    mismatches;
+   int    error_count;
+   bool   healed;
+   string notes;
+
+   ReconcileReport()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      open_positions = 0;
+      open_orders    = 0;
+      adopted        = 0;
+      purged         = 0;
+      sltp_synced    = 0;
+      mismatches     = 0;
+      error_count    = 0;
+      healed         = true;
+      notes          = "";
+     }
+  };
+
+#endif // EXECUTION_TYPES_MQH

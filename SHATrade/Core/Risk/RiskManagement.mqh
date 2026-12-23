@@ -1,0 +1,354 @@
+//+------------------------------------------------------------------+
+//| RiskManagement.mqh                                               |
+//| Directional SL/TP validation, floor-to-step sizing, margin cap   |
+//+------------------------------------------------------------------+
+#ifndef RISKMANAGEMENT_MQH
+#define RISKMANAGEMENT_MQH
+
+#include "Risk.types.mqh"
+#include "../Shared/TSB.math.mqh"
+#include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.logger.mqh"
+#include "../Platform/PlatformContract.mqh"
+
+inline void Risk_Bootstrap(RiskContext &ctx,
+                           const double risk_pct,
+                           const double min_rr,
+                           const double min_stop_pts,
+                           const double max_margin_pct)
+  {
+   ctx.risk_per_trade       = risk_pct;
+   ctx.min_rr               = min_rr;
+   ctx.min_stop_pts         = min_stop_pts;
+   ctx.max_margin_usage_pct = max_margin_pct;
+
+   double equity = 0.0, balance = 0.0, margin_free = 0.0;
+   if(Platform_GetAccountInfo(equity, balance, margin_free))
+     {
+      ctx.equity      = equity;
+      ctx.margin_free = margin_free;
+     }
+  }
+
+// Pure, unit-testable order validation and sizing using supplied SymbolMeta.
+inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
+                                              const EntrySignal &sig,
+                                              const SymbolMeta &meta)
+  {
+   SizingDecision decision;
+   decision.ret = RetMake(RC_SKIPPED, 0, "INIT");
+
+   if(sig.symbol == "" || (sig.side != ES_Long && sig.side != ES_Short))
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "INVALID_SYMBOL_OR_SIDE");
+      return(decision);
+     }
+
+   // Validate supported platform-neutral order kinds.
+   switch(sig.order_kind)
+     {
+      case OK_Market:
+      case OK_Limit:
+      case OK_Stop:
+         break;
+      default:
+         decision.ret = RetMake(RC_SKIPPED, 0, "UNSUPPORTED_ORDER_TYPE");
+         return(decision);
+     }
+
+   if(rc.equity <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "NO_EQUITY");
+      return(decision);
+     }
+
+   if(rc.risk_per_trade <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "INVALID_RISK_PCT");
+      return(decision);
+     }
+
+   if(!meta.trading_allowed)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "TRADING_DISABLED");
+      return(decision);
+     }
+
+   if(meta.point <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "INVALID_POINT");
+      return(decision);
+     }
+
+   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
+   const double sl    = TSB::NormalizePrice(sig.sl_price, tick_size, meta.digits);
+   const double tp    = (sig.tp_price > 0.0 ? TSB::NormalizePrice(sig.tp_price, tick_size, meta.digits) : 0.0);
+
+   decision.sl_price = sl;
+   decision.tp_price = tp;
+
+   if(entry <= 0.0 || sl <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "STOP_INVALID");
+      return(decision);
+     }
+
+   // Enforce directional SL/TP geometry so inverted brackets are always rejected.
+   if(sig.side == ES_Long)
+     {
+      if(sl >= entry)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "SL_WRONG_SIDE");
+         return(decision);
+        }
+      if(tp > 0.0 && tp <= entry)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "TP_WRONG_SIDE");
+         return(decision);
+        }
+     }
+   else
+     {
+      if(sl <= entry)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "SL_WRONG_SIDE");
+         return(decision);
+        }
+      if(tp > 0.0 && tp >= entry)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "TP_WRONG_SIDE");
+         return(decision);
+        }
+     }
+
+   const double stop_distance = MathAbs(entry - sl);
+   if(stop_distance <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "STOP_INVALID");
+      return(decision);
+     }
+
+   // Compare minimum stop distance in meta.point units (never tick_size).
+   const double min_stop_dist = rc.min_stop_pts * meta.point;
+   if(rc.min_stop_pts > 0.0 && (stop_distance + 1e-12) < min_stop_dist)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "STOP_TOO_TIGHT");
+      return(decision);
+     }
+
+   if(rc.min_rr > 0.0)
+     {
+      if(tp <= 0.0)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "NO_TP");
+         return(decision);
+        }
+      const double rr = MathAbs(tp - entry) / stop_distance;
+      decision.rr = rr;
+      if((rr + 1e-12) < rc.min_rr)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "RR_TOO_LOW");
+         return(decision);
+        }
+     }
+   else if(tp > 0.0)
+     {
+      decision.rr = MathAbs(tp - entry) / stop_distance;
+     }
+
+   const double tick_val        = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   const double capital_at_risk = rc.equity * (rc.risk_per_trade * 0.01);
+   const double ticks_to_stop   = stop_distance / tick_size;
+   const double risk_per_lot    = ticks_to_stop * tick_val;
+
+   if(risk_per_lot <= 0.0 || capital_at_risk <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_ZERO");
+      return(decision);
+     }
+
+   const double raw_lots = capital_at_risk / risk_per_lot;
+   const double step     = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
+   const double min_lot  = (meta.min_lot > 0.0 ? meta.min_lot : step);
+   const double max_lot  = (meta.max_lot > 0.0 ? meta.max_lot : raw_lots);
+
+   // Floor to lot_step so actual dollar risk never exceeds the configured risk %.
+   double floored = TSB::FloorToStep(raw_lots, step);
+   if(floored > max_lot)
+      floored = TSB::FloorToStep(max_lot, step);
+
+   if((floored + 1e-12) < min_lot)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "SIZE_BELOW_MIN");
+      return(decision);
+     }
+
+   decision.lots = NormalizeDouble(floored, TSB::StepDigits(step));
+   decision.ret  = RetOk("OK");
+   return(decision);
+  }
+
+inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
+                                      const EntrySignal &sig,
+                                      double &margin_used_out,
+                                      const double margin_budget_override = -1.0)
+  {
+   margin_used_out = 0.0;
+   SymbolMeta meta;
+   if(!Platform_GetSymbolMeta(sig.symbol, meta))
+     {
+      SizingDecision fail;
+      fail.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "SYMBOL_META_FAIL");
+      return(fail);
+     }
+
+   SizingDecision decision = Risk_BuildOrderWithMeta(rc, sig, meta);
+   if(decision.ret.code != RC_OK)
+      return(decision);
+
+   if(rc.max_margin_usage_pct > 0.0)
+     {
+      if(rc.margin_free <= 0.0)
+        {
+         decision.lots = 0.0;
+         decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+         return(decision);
+        }
+
+      const double tick_size  = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+      const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
+      const double max_margin = (margin_budget_override >= 0.0
+                                 ? MathMin(margin_budget_override, rc.margin_free)
+                                 : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
+      if(max_margin <= 0.0)
+        {
+         decision.lots = 0.0;
+         decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+         return(decision);
+        }
+      // Margin reflects projected filled exposure by side (EntrySide), independent of pending kind.
+      double margin_req = 0.0;
+      if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, margin_req))
+        {
+         decision.lots = 0.0;
+         decision.ret  = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+         return(decision);
+        }
+      if(margin_req > max_margin && margin_req > 0.0)
+        {
+         const double orig_lots = decision.lots;
+         const double step      = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
+         const double min_lot   = (meta.min_lot > 0.0 ? meta.min_lot : step);
+         const double scaled    = orig_lots * (max_margin / margin_req);
+         const double floored   = TSB::FloorToStep(scaled, step);
+         if((floored + 1e-12) < min_lot)
+           {
+            decision.lots = 0.0;
+            decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+            return(decision);
+           }
+         decision.lots   = NormalizeDouble(floored, TSB::StepDigits(step));
+         margin_used_out = margin_req * (decision.lots / orig_lots);
+        }
+      else
+        {
+         margin_used_out = margin_req;
+        }
+     }
+
+   return(decision);
+  }
+
+inline SizingDecision Risk_BuildOrder(const RiskContext &rc, const EntrySignal &sig)
+  {
+   double margin_used = 0.0;
+   return(Risk_BuildOrder(rc, sig, margin_used));
+  }
+
+inline int Risk_BuildIntents(const RiskContext &rc,
+                             const EntrySignal &signals[],
+                             const ulong magic_base,
+                             OrderIntent &out_intents[],
+                             bool &any_retryable)
+  {
+   ArrayResize(out_intents, 0);
+   any_retryable = false;
+   const int n = ArraySize(signals);
+   if(n <= 0)
+      return(0);
+
+   // Rank by strength_0_100 (desc), preserving input order on ties, so top signals get margin first.
+   int order[];
+   ArrayResize(order, n);
+   for(int i = 0; i < n; ++i)
+      order[i] = i;
+   for(int i = 0; i < n - 1; ++i)
+     {
+      int best = i;
+      for(int j = i + 1; j < n; ++j)
+        {
+         if(signals[order[j]].strength_0_100 > signals[order[best]].strength_0_100 ||
+            (signals[order[j]].strength_0_100 == signals[order[best]].strength_0_100 && order[j] < order[best]))
+            best = j;
+        }
+      if(best != i)
+        {
+         const int tmp = order[i];
+         order[i] = order[best];
+         order[best] = tmp;
+        }
+     }
+
+   ArrayResize(out_intents, n);
+   int count = 0;
+   RiskContext live_rc = rc;
+   double remaining_budget = (rc.max_margin_usage_pct > 0.0
+                              ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))
+                              : -1.0);
+
+   for(int k = 0; k < n; ++k)
+     {
+      const int idx = order[k];
+      if(signals[idx].side != ES_Long && signals[idx].side != ES_Short)
+         continue;
+
+      double margin_used = 0.0;
+      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used, remaining_budget);
+      if(sz.ret.code != RC_OK)
+        {
+         if(sz.ret.code == RC_RETRYABLE)
+            any_retryable = true;
+         Kernel_Log("RISK_REJECT", StringFormat("sym=%s tag=%s reason=%s",
+                    signals[idx].symbol, signals[idx].strategy_tag, sz.ret.msg));
+         continue;
+        }
+
+      if(live_rc.max_margin_usage_pct > 0.0 && margin_used > 0.0)
+        {
+         live_rc.margin_free = MathMax(0.0, live_rc.margin_free - margin_used);
+         remaining_budget    = MathMax(0.0, remaining_budget - margin_used);
+        }
+
+      out_intents[count].Reset();
+      out_intents[count].sig     = signals[idx];
+      out_intents[count].sizing  = sz;
+      out_intents[count].magic   = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
+      out_intents[count].comment = "SHA|" + signals[idx].strategy_tag;
+      count++;
+     }
+
+   ArrayResize(out_intents, count);
+   return(count);
+  }
+
+inline int Risk_BuildIntents(const RiskContext &rc,
+                             const EntrySignal &signals[],
+                             const ulong magic_base,
+                             OrderIntent &out_intents[])
+  {
+   bool any_retryable = false;
+   return(Risk_BuildIntents(rc, signals, magic_base, out_intents, any_retryable));
+  }
+
+#endif // RISKMANAGEMENT_MQH
