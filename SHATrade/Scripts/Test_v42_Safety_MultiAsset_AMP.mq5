@@ -101,9 +101,9 @@ void OnStart()
 
    // 4. Market_EvalSchedule (HH:MM Globex, cutoff, break, TZ, wrap guard, Friday flatten) & Market_EvalExpiry.
    MarketConfig mc;
-   mc.use_session_filter = true; mc.session_start_hour = 17; mc.session_end_hour = 15; mc.session_end_min = 45;
-   mc.use_entry_cutoff = true; mc.entry_cutoff_hour = 15; mc.entry_cutoff_min = 30;
-   mc.use_daily_break = true; mc.daily_break_start_hour = 16; mc.daily_break_end_hour = 17;
+   mc.use_session_filter = true; mc.session_start_min = Market_HMToMin(17, 0); mc.session_end_min = Market_HMToMin(15, 45);
+   mc.use_entry_cutoff = true; mc.entry_cutoff_min = Market_HMToMin(15, 30);
+   mc.use_daily_break = true; mc.daily_break_start_min = Market_HMToMin(16, 0); mc.daily_break_end_min = Market_HMToMin(17, 0);
    mc.expiry_block_days = 3; mc.expiry_flatten_hours = 24;
    Market_Configure(mc);
    bool so = false, eo = false, fa = false;
@@ -112,17 +112,24 @@ void OnStart()
    Market_EvalSchedule(d0 + 16 * 3600 + 30 * 60, true, so, eo, fa);
    Check(!so && !eo && fa, "Globex 16:30 break closes session and activates flatten");
 
-   mc.use_daily_break = false; mc.entry_cutoff_hour = 15; mc.entry_cutoff_min = 50; // past session_end 15:45
+   mc.use_daily_break = false; mc.entry_cutoff_min = Market_HMToMin(15, 50); // past session_end 15:45
    Market_Configure(mc);
    Market_EvalSchedule(d0 + 10 * 3600, true, so, eo, fa);
    Check(so && eo, "Misconfigured entry_cutoff past session_end does not wrap and block 24/7");
 
-   mc.use_session_filter = true; mc.session_start_hour = 0; mc.session_end_hour = 24; mc.session_end_min = 0;
-   mc.use_entry_cutoff = false; mc.flatten_friday_only = true; mc.friday_flatten_hour = 15; mc.friday_flatten_min = 45;
+   mc.use_session_filter = true; mc.session_start_min = 0; mc.session_end_min = 1440;
+   mc.use_entry_cutoff = false; mc.flatten_friday_only = true; mc.friday_flatten_min = Market_HMToMin(15, 45);
    Market_Configure(mc);
    const datetime fri = d0 + 2 * 86400; // 2025-01-01 was Wed -> +2d = Fri
    Market_EvalSchedule(fri + 15 * 3600 + 45 * 60, true, so, eo, fa);
    Check(!so && !eo && fa, "Friday-only flatten triggers at 15:45 on Friday");
+
+   Check(Market_ParseHHMM("15:30", 0) == 930 &&
+         Market_ParseHHMM("24:00", 0, true) == 1440 &&
+         Market_ParseHHMM("", -1) == -1 &&
+         Market_ParseHHMM("-1", 77) == 77 &&
+         Market_ParseHHMM("bad", 55) == 55,
+         "Market_ParseHHMM handles valid HH:MM, 24:00, empty, -1 and invalid input");
 
    SymbolMeta fut;
    fut.symbol = "MES"; fut.digits = 2; fut.point = 0.01; fut.tick_size = 0.25;
@@ -152,8 +159,23 @@ void OnStart()
    Check(kcfg.asset_class == AC_Futures && kcfg.distance_unit == DU_Ticks &&
          kcfg.require_integer_volume && kcfg.enforce_single_strategy_netting &&
          kcfg.pm_cfg.trail.trigger_price_mode == TPM_LastOrBidAsk &&
-         kcfg.market_cfg.use_entry_cutoff && kcfg.market_cfg.use_daily_break,
-         "AMP_ApplyConfig configures futures, LastOrBidAsk, cutoff and CME break");
+         kcfg.market_cfg.use_entry_cutoff && kcfg.market_cfg.use_daily_break &&
+         kcfg.market_cfg.expiry_block_days == 3 && kcfg.market_cfg.expiry_flatten_hours == 24,
+         "AMP_ApplyConfig configures futures, LastOrBidAsk, cutoff, CME break and default expiry");
+
+   KernelConfig kcfg_exp;
+   kcfg_exp.market_cfg.expiry_block_days = 5;
+   kcfg_exp.market_cfg.expiry_flatten_hours = 48;
+   AMP_ApplyConfig(kcfg_exp, amp);
+   Check(kcfg_exp.market_cfg.expiry_block_days == 5 && kcfg_exp.market_cfg.expiry_flatten_hours == 48,
+         "AMP_ApplyConfig preserves explicit non-zero user expiry overrides");
+
+   State_Init(sc, 10000.0, d0);
+   State_UpdateAccount(10500.0, d0 + 60);
+   State_SetPause(true, "CHECK_PAUSE");
+   Check(State_IsPaused() && MathAbs(State_PeakEquity() - 10500.0) < 1e-6 &&
+         (State_HealthMask() == State_HealthMask()) && !State_HasHealth((uint)HF_TotalDDReached),
+         "Zero-copy State getters expose paused, peak equity and health mask");
 
    DealInfo sync_d;
    sync_d.magic = 0; sync_d.position_id = 0; sync_d.volume = 0.0; sync_d.profit = 1.25;

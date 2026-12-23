@@ -5,8 +5,118 @@
 #ifndef PLATFORM_CONTRACT_MQH
 #define PLATFORM_CONTRACT_MQH
 
-#include "Platform.types.mqh"
+#include "../Shared/TSB.ids.mqh"
+#include "../Shared/TSB.types.mqh"
 #include "../Shared/TSB.util.mqh"
+
+struct SendRequest
+  {
+   string     symbol;
+   EntrySide  side;
+   OrderKind  kind;
+   double     volume;
+   double     price;
+   double     sl;
+   double     tp;
+   int        deviation;
+   ulong      magic;
+   string     comment;
+   FillPolicy filling;
+   bool       auto_filling;
+   datetime   expiration;
+
+   SendRequest()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      symbol       = "";
+      side         = ES_Long;
+      kind         = OK_Market;
+      volume       = 0.0;
+      price        = 0.0;
+      sl           = 0.0;
+      tp           = 0.0;
+      deviation    = 10;
+      magic        = 0;
+      comment      = "";
+      filling      = FP_FOK;
+      auto_filling = true;
+      expiration   = 0;
+     }
+  };
+
+struct SendResult
+  {
+   RetInfo ret;
+   ulong   order_ticket;
+   ulong   deal_ticket;
+   ulong   position_ticket;
+   double  price_filled;
+   double  volume_filled;
+   uint    raw_retcode;
+   bool    partial_fill;
+   bool    bracket_deferred;
+
+   SendResult()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      ret.Reset();
+      order_ticket     = 0;
+      deal_ticket      = 0;
+      position_ticket  = 0;
+      price_filled     = 0.0;
+      volume_filled    = 0.0;
+      raw_retcode      = 0;
+      partial_fill     = false;
+      bracket_deferred = false;
+     }
+  };
+
+struct DealInfo
+  {
+   ulong         deal_ticket;
+   ulong         order_ticket;
+   ulong         position_id;
+   string        symbol;
+   DealDirection direction;
+   double        volume;
+   double        price;
+   double        profit;
+   double        swap;
+   double        commission;
+   double        fee;
+   ulong         magic;
+   datetime      time;
+
+   DealInfo()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      deal_ticket  = 0;
+      order_ticket = 0;
+      position_id  = 0;
+      symbol       = "";
+      direction    = DEAL_DIR_IN;
+      volume       = 0.0;
+      price        = 0.0;
+      profit       = 0.0;
+      swap         = 0.0;
+      commission   = 0.0;
+      fee          = 0.0;
+      magic        = 0;
+      time         = 0;
+     }
+  };
 
 // Bucket 1 -> Bucket 2 port: every platform adapter (MT5, NinjaTrader, mock, etc.) implements this.
 interface IPlatformAdapter

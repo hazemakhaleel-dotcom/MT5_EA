@@ -6,6 +6,7 @@
 #define RUNTIMEKERNEL_MQH
 
 #include "Kernel.types.mqh"
+#include "Kernel.stateio.mqh"
 #include "../Shared/TSB.ids.mqh"
 #include "../Shared/TSB.util.mqh"
 #include "../Shared/TSB.logger.mqh"
@@ -29,9 +30,6 @@ static ulong         g_kernel_seen_deals[16];
 static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
-static string        g_kernel_last_saved_core     = "";
-static double        g_kernel_last_saved_peak     = 0.0;
-static datetime      g_kernel_last_save_time      = 0;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
@@ -49,60 +47,6 @@ inline void Kernel_MarkSeenDeal(const ulong deal_ticket)
    g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 16;
   }
 
-inline string Kernel_SafePersistText(const string raw)
-  {
-   string out = raw;
-   StringReplace(out, "\r", " ");
-   StringReplace(out, "\n", " ");
-   StringReplace(out, ";", "_");
-   return(out);
-  }
-
-inline string Kernel_BuildStateCorePayload(const Telemetry &st)
-  {
-   string payload = "VER=1\n";
-   payload += StringFormat("DAY_KEY=%lld\n", st.current_day_key);
-   payload += StringFormat("DAY_START_EQ=%.6f\n", st.day_start_equity);
-   payload += StringFormat("DAILY_DD_LATCH=%d\n", (State_HasHealth((uint)HF_DailyDDReached) ? 1 : 0));
-   payload += StringFormat("TOTAL_DD_LATCH=%d\n", (State_HasHealth((uint)HF_TotalDDReached) ? 1 : 0));
-   payload += StringFormat("ERROR_STORM_LATCH=%d\n", (State_HasHealth((uint)HF_ErrorStorm) ? 1 : 0));
-   payload += StringFormat("KILL_ACTIVE=%d\n", (st.kill_active ? 1 : 0));
-   payload += "KILL_REASON=" + Kernel_SafePersistText(st.kill_reason) + "\n";
-   payload += StringFormat("PAUSED=%d\n", (st.paused ? 1 : 0));
-   payload += "PAUSE_REASON=" + Kernel_SafePersistText(st.pause_reason) + "\n";
-
-   PMPositionTrack tracks[];
-   const int nt = PM_ExportTracks(tracks);
-   for(int i = 0; i < nt; ++i)
-     {
-      payload += StringFormat("TRACK=%llu;%.8f;%lld;%lld;%d;%d\n",
-                              tracks[i].ticket,
-                              tracks[i].initial_risk_dist,
-                              (long)tracks[i].last_modify_time,
-                              (long)tracks[i].mod_window_start,
-                              tracks[i].mod_count_in_window,
-                              (tracks[i].be_applied ? 1 : 0));
-     }
-
-   DeferredBracket defs[];
-   const int nd = Exec_GetDeferredBrackets(defs);
-   for(int i = 0; i < nd; ++i)
-     {
-      payload += StringFormat("DEFER=%llu;%s;%llu;%d;%.8f;%.8f;%.8f;%.8f;%d;%lld\n",
-                              defs[i].ticket,
-                              Kernel_SafePersistText(defs[i].symbol),
-                              defs[i].magic,
-                              (defs[i].is_long ? 1 : 0),
-                              defs[i].desired_sl,
-                              defs[i].desired_tp,
-                              defs[i].sl_at_defer,
-                              defs[i].tp_at_defer,
-                              defs[i].failures,
-                              (long)defs[i].last_rearm_time);
-     }
-   return(payload);
-  }
-
 inline ulong Kernel_MagicBase()
   {
    return(TSB::MagicBase(g_kernel_cfg.magic_base));
@@ -110,168 +54,13 @@ inline ulong Kernel_MagicBase()
 
 inline void Kernel_SaveState(const bool force = false)
   {
-   if(!g_kernel_cfg.persist_state || !StateStore_HasStore() || g_kernel_ctx.symbol == "")
-      return;
-
-   Telemetry st;
-   State_Get(st);
-   const string   core = Kernel_BuildStateCorePayload(st);
-   const datetime now  = Platform_GetServerTime();
-   const bool     core_changed = (core != g_kernel_last_saved_core);
-   const double   peak_diff    = MathAbs(st.peak_equity - g_kernel_last_saved_peak);
-   const bool     peak_changed = (peak_diff > 1e-6);
-
-   if(!force && !core_changed)
-     {
-      if(!peak_changed)
-         return;
-      // Throttle PEAK_EQ-only disk writes during trending equity runs (10s or 0.1% jump).
-      const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
-      const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
-      if(peak_diff < min_delta && !time_due)
-         return;
-     }
-
-   const string payload = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
-   const string key     = StateStore_MakeKey(g_kernel_ctx.symbol, Kernel_MagicBase());
-   if(StateStore_Save(key, payload))
-     {
-      g_kernel_last_saved_core = core;
-      g_kernel_last_saved_peak = st.peak_equity;
-      g_kernel_last_save_time  = now;
-     }
+   Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(), force);
   }
 
 inline bool Kernel_LoadState(const datetime now)
   {
-   if(!g_kernel_cfg.persist_state || !StateStore_HasStore() || g_kernel_ctx.symbol == "")
-      return(false);
-   const string key = StateStore_MakeKey(g_kernel_ctx.symbol, Kernel_MagicBase());
-   string payload = "";
-   if(!StateStore_Load(key, payload) || payload == "")
-      return(false);
-
-   string lines[];
-   const int nlines = StringSplit(payload, '\n', lines);
-   if(nlines <= 0)
-      return(false);
-
-   long   day_key        = 0;
-   double day_start_eq   = 0.0;
-   double peak_eq        = 0.0;
-   bool   daily_dd_latch = false;
-   bool   total_dd_latch = false;
-   bool   err_storm      = false;
-   bool   kill_active    = false;
-   string kill_reason    = "";
-   bool   paused         = false;
-   string pause_reason   = "";
-   bool   has_ver        = false;
-
-   PMPositionTrack tracks[];
-   int track_cnt = 0;
-   DeferredBracket defs[];
-   int def_cnt = 0;
-
-   for(int i = 0; i < nlines; ++i)
-     {
-      string line = lines[i];
-      StringReplace(line, "\r", "");
-      if(line == "")
-         continue;
-      const int eq = StringFind(line, "=");
-      if(eq <= 0)
-         continue;
-      const string k = StringSubstr(line, 0, eq);
-      const string v = StringSubstr(line, eq + 1);
-
-      if(k == "VER")                     has_ver        = (v == "1");
-      else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
-      else if(k == "DAY_START_EQ")       day_start_eq   = StringToDouble(v);
-      else if(k == "PEAK_EQ")            peak_eq        = StringToDouble(v);
-      else if(k == "DAILY_DD_LATCH")     daily_dd_latch = (StringToInteger(v) != 0);
-      else if(k == "TOTAL_DD_LATCH")     total_dd_latch = (StringToInteger(v) != 0);
-      else if(k == "ERROR_STORM_LATCH")  err_storm      = (StringToInteger(v) != 0);
-      else if(k == "KILL_ACTIVE")        kill_active    = (StringToInteger(v) != 0);
-      else if(k == "KILL_REASON")        kill_reason    = v;
-      else if(k == "PAUSED")             paused         = (StringToInteger(v) != 0);
-      else if(k == "PAUSE_REASON")       pause_reason   = v;
-      else if(k == "TRACK")
-        {
-         string f[];
-         if(StringSplit(v, ';', f) >= 6)
-           {
-            const long raw_t = StringToInteger(f[0]);
-            if(raw_t <= 0)
-               continue;
-            ArrayResize(tracks, track_cnt + 1);
-            tracks[track_cnt].Reset();
-            tracks[track_cnt].ticket              = (ulong)raw_t;
-            tracks[track_cnt].initial_risk_dist   = StringToDouble(f[1]);
-            tracks[track_cnt].last_modify_time    = (datetime)StringToInteger(f[2]);
-            tracks[track_cnt].mod_window_start    = (datetime)StringToInteger(f[3]);
-            tracks[track_cnt].mod_count_in_window = (int)StringToInteger(f[4]);
-            tracks[track_cnt].be_applied          = (StringToInteger(f[5]) != 0);
-            track_cnt++;
-           }
-        }
-      else if(k == "DEFER")
-        {
-         string f[];
-         if(StringSplit(v, ';', f) >= 10)
-           {
-            const long raw_t = StringToInteger(f[0]);
-            const long raw_m = StringToInteger(f[2]);
-            if(raw_t < 0 || raw_m < 0 || f[1] == "")
-               continue;
-            ArrayResize(defs, def_cnt + 1);
-            defs[def_cnt].Reset();
-            defs[def_cnt].ticket          = (ulong)raw_t;
-            defs[def_cnt].symbol          = f[1];
-            defs[def_cnt].magic           = (ulong)raw_m;
-            defs[def_cnt].is_long         = (StringToInteger(f[3]) != 0);
-            defs[def_cnt].desired_sl      = StringToDouble(f[4]);
-            defs[def_cnt].desired_tp      = StringToDouble(f[5]);
-            defs[def_cnt].sl_at_defer     = StringToDouble(f[6]);
-            defs[def_cnt].tp_at_defer     = StringToDouble(f[7]);
-            defs[def_cnt].failures        = (int)StringToInteger(f[8]);
-            defs[def_cnt].last_rearm_time = (datetime)StringToInteger(f[9]);
-            def_cnt++;
-           }
-        }
-     }
-
-   if(!has_ver)
-      return(false);
-
-   // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.
-   if(paused && pause_reason == "INPUT_START_PAUSED" && !g_kernel_cfg.start_paused)
-     {
-      paused       = false;
-      pause_reason = "";
-     }
-   if(kill_active && kill_reason == "INPUT_START_KILL" && !g_kernel_cfg.start_kill)
-     {
-      kill_active = false;
-      kill_reason = "";
-     }
-
-   State_RestorePersisted(day_key, day_start_eq, peak_eq,
-                          daily_dd_latch, total_dd_latch, err_storm,
-                          kill_active, kill_reason, paused, pause_reason, now);
-   if(track_cnt > 0)
-      PM_RestoreTracks(tracks);
-   if(def_cnt > 0)
-      Exec_RestoreDeferredBrackets(defs);
-
-   Telemetry st_after;
-   State_Get(st_after);
-   g_kernel_last_saved_core = Kernel_BuildStateCorePayload(st_after);
-   g_kernel_last_saved_peak = st_after.peak_equity;
-   g_kernel_last_save_time  = now;
-   Kernel_Log("STATE_RESTORED", StringFormat("key=%s day_eq=%.2f peak_eq=%.2f tracks=%d defers=%d kill=%d",
-              key, day_start_eq, peak_eq, track_cnt, def_cnt, (kill_active ? 1 : 0)));
-   return(true);
+   return(Kernel_LoadStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
+                               g_kernel_cfg.start_paused, g_kernel_cfg.start_kill, now));
   }
 
 inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const EntrySignal &cand)
@@ -384,9 +173,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_seen_deal_head      = 0;
    for(int i = 0; i < 16; ++i)
       g_kernel_seen_deals[i] = 0;
-   g_kernel_last_saved_core     = "";
-   g_kernel_last_saved_peak     = 0.0;
-   g_kernel_last_save_time      = 0;
+   Kernel_ResetStateSaveCache();
    ArrayResize(g_kernel_retry_signals, 0);
    g_kernel_retry_bar           = 0;
 
@@ -409,14 +196,12 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    if(g_kernel_cfg.persist_state)
       Kernel_LoadState(now);
 
-   Telemetry st_loaded;
-   State_Get(st_loaded);
-   if(g_kernel_cfg.start_paused && !st_loaded.paused)
+   if(g_kernel_cfg.start_paused && !State_IsPaused())
      {
       State_SetPause(true, "INPUT_START_PAUSED");
       Kernel_Log("PAUSE_TOGGLE", "paused=1 reason=INPUT_START_PAUSED");
      }
-   if(g_kernel_cfg.start_kill && !st_loaded.kill_active)
+   if(g_kernel_cfg.start_kill && !State_IsKillActive())
      {
       State_SetKill(true, "INPUT_START_KILL");
       Kernel_Log("KILL_ON", "reason=INPUT_START_KILL");
@@ -535,14 +320,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    // 4. Gate Pass A (before PM): Kill flattens scoped exposure with backoff when online & session open.
    const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
-   Telemetry st;
-   State_Get(st);
-   if(st.kill_active)
+   if(State_IsKillActive())
      {
       if(!State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled) && !broker_closed)
         {
          if(Exec_HasOpenExposure(sym))
-            PM_ExecuteForcedWithBackoff(sym, XR_Kill, st.kill_reason, server_now);
+            PM_ExecuteForcedWithBackoff(sym, XR_Kill, State_KillReason(), server_now);
          else
             PM_ResetForcedBackoff();
         }
@@ -571,11 +354,10 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
      }
 
    // 5. Gate Pass B (before Entry): enforce ALL gates.
-   State_Get(st);
    string block_reason = "";
-   if(st.kill_active)
+   if(State_IsKillActive())
       block_reason = "KILL_ACTIVE";
-   else if(st.paused)
+   else if(State_IsPaused())
       block_reason = "PAUSED";
    else if(State_HasHealth((uint)HF_Disconnected))
       block_reason = "DISCONNECTED";
@@ -606,7 +388,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
         {
          g_kernel_last_gate_reason = block_reason;
          Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=%s health=%s",
-                    sym, block_reason, TSB::HealthMaskToString(st.health_mask)));
+                    sym, block_reason, TSB::HealthMaskToString(State_HealthMask())));
         }
       return(true);
      }
@@ -730,7 +512,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    ps.max_concurrent                  = g_kernel_cfg.portfolio_max_concurrent;
    ps.max_per_symbol                  = g_kernel_cfg.portfolio_max_per_symbol;
    ps.allow_hedging_symbol            = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
-   ps.account_equity                  = (rc.equity > 0.0 ? rc.equity : st.current_equity);
+   ps.account_equity                  = (rc.equity > 0.0 ? rc.equity : State_CurrentEquity());
    ps.open_risk_amount                = open_risk_amount;
    ps.max_total_open_risk_pct         = g_kernel_cfg.portfolio_max_open_risk_pct;
    ps.enforce_single_strategy_netting = g_kernel_cfg.enforce_single_strategy_netting;

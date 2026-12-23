@@ -17,6 +17,7 @@
 #include "../Shared/TSB.logger.mqh"
 
 static PMPositionTrack g_pm_tracks[];
+static ulong           g_pm_tracks_rev          = 0;
 static string          g_pm_atr_symbol          = "";
 static Timeframe       g_pm_atr_tf              = TF_CURRENT;
 static int             g_pm_atr_period          = 0;
@@ -24,6 +25,11 @@ static datetime        g_pm_atr_bar_time        = 0;
 static double          g_pm_atr_val             = 0.0;
 static datetime        g_pm_force_next_try      = 0;
 static int             g_pm_force_backoff_sec   = 2;
+
+inline ulong PM_TracksRev()
+  {
+   return(g_pm_tracks_rev);
+  }
 
 inline bool PM_IsLossSideSL(const PositionInfo &pos)
   {
@@ -40,9 +46,16 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
      {
       if(g_pm_tracks[i].ticket == pkey || g_pm_tracks[i].ticket == pos.ticket)
         {
-         g_pm_tracks[i].ticket = pkey;
+         if(g_pm_tracks[i].ticket != pkey)
+           {
+            g_pm_tracks[i].ticket = pkey;
+            g_pm_tracks_rev++;
+           }
          if(g_pm_tracks[i].initial_risk_dist <= 0.0 && PM_IsLossSideSL(pos))
+           {
             g_pm_tracks[i].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
+            g_pm_tracks_rev++;
+           }
          return(i);
         }
      }
@@ -52,6 +65,7 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
    g_pm_tracks[n].ticket = pkey;
    if(PM_IsLossSideSL(pos))
       g_pm_tracks[n].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
+   g_pm_tracks_rev++;
    return(n);
   }
 
@@ -85,7 +99,10 @@ inline void PM_PruneTracks()
      }
 
    if(write != nt)
+     {
       ArrayResize(g_pm_tracks, write);
+      g_pm_tracks_rev++;
+     }
   }
 
 inline double PM_GetCachedATR(const string symbol, const Timeframe tf, const int period)
@@ -140,11 +157,13 @@ inline void PM_RestoreTracks(const PMPositionTrack &in[])
    ArrayResize(g_pm_tracks, n);
    for(int i = 0; i < n; ++i)
       g_pm_tracks[i] = in[i];
+   g_pm_tracks_rev++;
   }
 
 inline void PM_ClearState()
   {
    ArrayResize(g_pm_tracks, 0);
+   g_pm_tracks_rev++;
    g_pm_atr_symbol   = "";
    g_pm_atr_tf       = TF_CURRENT;
    g_pm_atr_period   = 0;
@@ -185,8 +204,6 @@ inline bool PM_Step(const string symbol,
       return(false);
 
    const datetime clock_now = (server_now > 0 ? server_now : mkt.time);
-   Telemetry st;
-   State_Get(st);
 
    // Never send broker mutations or prune tracks while offline or trading is disabled.
    if(State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
@@ -196,12 +213,12 @@ inline bool PM_Step(const string symbol,
    const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
 
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
-   if(st.kill_active)
+   if(State_IsKillActive())
      {
       if(!broker_closed)
         {
          if(Exec_HasOpenExposure(symbol))
-            PM_ExecuteForcedWithBackoff(symbol, XR_Kill, st.kill_reason, clock_now);
+            PM_ExecuteForcedWithBackoff(symbol, XR_Kill, State_KillReason(), clock_now);
          else
             PM_ResetForcedBackoff();
         }
@@ -337,6 +354,7 @@ inline bool PM_Step(const string symbol,
            {
             g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
             PM_RecordModify(g_pm_tracks[t_idx], clock_now, dec.is_be_move);
+            g_pm_tracks_rev++;
             res.trails_executed++;
             res.worked = true;
             State_RecordSuccess();

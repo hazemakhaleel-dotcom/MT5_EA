@@ -26,21 +26,15 @@ input group "Market Data & Session"
 input int             INP_MarketDefaultBars       = 500;            // Default bars lookback
 input int             INP_MarketMetaCacheSec      = 60;             // Symbol meta cache TTL (sec)
 input bool            INP_MarketUseSessionFilter  = false;          // Enable custom session window
-input int             INP_MarketSessionStartHour  = 0;              // Session start hour (0-23)
-input int             INP_MarketSessionStartMin   = 0;              // Session start minute (0-59)
-input int             INP_MarketSessionEndHour    = 24;             // Session end hour (0-24)
-input int             INP_MarketSessionEndMin     = 0;              // Session end minute (0-59)
+input string          INP_MarketSessionStart      = "00:00";        // Session start HH:MM
+input string          INP_MarketSessionEnd        = "24:00";        // Session end HH:MM (24:00=full)
 input bool            INP_MarketUseEntryCutoff    = false;          // Separate entry cutoff time
-input int             INP_MarketEntryCutoffHour   = 0;              // Entry cutoff hour (0-23)
-input int             INP_MarketEntryCutoffMin    = 0;              // Entry cutoff minute (0-59)
+input string          INP_MarketEntryCutoff       = "00:00";        // Entry cutoff HH:MM
 input bool            INP_MarketUseDailyBreak     = false;          // Enable daily exchange break
-input int             INP_MarketBreakStartHour    = 16;             // Daily break start hour (0-23)
-input int             INP_MarketBreakStartMin     = 0;              // Daily break start minute (0-59)
-input int             INP_MarketBreakEndHour      = 17;             // Daily break end hour (0-23)
-input int             INP_MarketBreakEndMin       = 0;              // Daily break end minute (0-59)
+input string          INP_MarketBreakStart        = "16:00";        // Daily break start HH:MM
+input string          INP_MarketBreakEnd          = "17:00";        // Daily break end HH:MM
 input bool            INP_MarketFlattenFriOnly    = false;          // Flatten on Friday close only
-input int             INP_MarketFriFlattenHour    = -1;             // Friday flatten hour (-1=use end)
-input int             INP_MarketFriFlattenMin     = 0;              // Friday flatten minute (0-59)
+input string          INP_MarketFriFlatten        = "";             // Friday flatten HH:MM (blank=off)
 input int             INP_MarketTzOffsetMin       = 0;              // Session TZ offset vs server (min)
 input int             INP_MarketExpiryBlockDays   = 0;              // Block entries N days pre-expiry
 input int             INP_MarketExpiryFlattenHrs  = 0;              // Flatten N hours pre-expiry
@@ -117,19 +111,11 @@ input bool              INP_PMFlattenOnSessionEnd  = false;         // Flatten a
 input group "Broker: AMP Futures (Optional)"
 input bool              INP_AMPEnable              = false;         // Enable AMP Futures broker block
 input bool              INP_AMPApplyMarginCutoff   = true;          // Apply AMP intraday session cutoff
-input int               INP_AMPEntryCutoffHour     = 15;            // AMP entry cutoff hour (CT)
-input int               INP_AMPEntryCutoffMin      = 30;            // AMP entry cutoff minute (CT)
-input int               INP_AMPFlattenHour         = 15;            // AMP hard flatten hour (CT)
-input int               INP_AMPFlattenMin          = 45;            // AMP hard flatten minute (CT)
-input int               INP_AMPBreakStartHour      = 16;            // CME break start hour (CT)
-input int               INP_AMPBreakStartMin       = 0;             // CME break start minute (CT)
-input int               INP_AMPBreakEndHour        = 17;            // CME break end hour (CT)
-input int               INP_AMPBreakEndMin         = 0;             // CME break end minute (CT)
+input string            INP_AMPEntryCutoff         = "15:30";       // AMP entry cutoff HH:MM (CT)
+input string            INP_AMPFlatten             = "15:45";       // AMP hard flatten HH:MM (CT)
 input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-480 EET)
 input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>1.0)
 input double            INP_AMPMinMarginPerCtr     = 0.0;           // Min margin floor per contract
 input bool              INP_AMPUseRestingLimitTP   = false;         // Use Limit TP instead of MIT TP
-input int               INP_AMPExpiryBlockDays     = 3;             // Block entries N days pre-expiry
-input int               INP_AMPExpiryFlattenHrs    = 24;            // Flatten N hours pre-expiry
 
 #endif // PLATFORM_MT5_INPUTS_MQH

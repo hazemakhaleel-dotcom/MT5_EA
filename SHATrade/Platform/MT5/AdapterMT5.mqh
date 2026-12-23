@@ -167,16 +167,15 @@ inline bool MT5_TranslateTradeEvent(const MqlTradeTransaction &trans, TradeEvent
    return(false);
   }
 
-inline ENUM_ORDER_TYPE_FILLING MT5_ResolveFilling(const string symbol,
-                                                  const ENUM_ORDER_TYPE_FILLING preferred,
-                                                  const bool auto_fallback)
+inline ENUM_ORDER_TYPE_FILLING MT5_ResolveFillingWithMode(const string symbol,
+                                                           const ENUM_ORDER_TYPE_FILLING preferred,
+                                                           const bool auto_fallback,
+                                                           const ENUM_SYMBOL_TRADE_EXECUTION exec_mode)
   {
    if(!auto_fallback)
       return(preferred);
 
    const long modes = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
-   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
-      (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
 
    if(preferred == ORDER_FILLING_FOK && (modes & SYMBOL_FILLING_FOK) != 0)
       return(ORDER_FILLING_FOK);
@@ -195,10 +194,20 @@ inline ENUM_ORDER_TYPE_FILLING MT5_ResolveFilling(const string symbol,
    return(preferred == ORDER_FILLING_RETURN ? ORDER_FILLING_FOK : preferred);
   }
 
+inline ENUM_ORDER_TYPE_FILLING MT5_ResolveFilling(const string symbol,
+                                                  const ENUM_ORDER_TYPE_FILLING preferred,
+                                                  const bool auto_fallback)
+  {
+   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
+      (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
+   return(MT5_ResolveFillingWithMode(symbol, preferred, auto_fallback, exec_mode));
+  }
+
 inline int MT5_BuildFillCandidates(const string symbol,
                                    const ENUM_ORDER_TYPE_FILLING preferred,
                                    const bool auto_fallback,
                                    const bool is_pending,
+                                   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode,
                                    ENUM_ORDER_TYPE_FILLING &cands[])
   {
    ArrayResize(cands, 3);
@@ -211,18 +220,16 @@ inline int MT5_BuildFillCandidates(const string symbol,
 
    const ENUM_ORDER_TYPE_FILLING primary = is_pending
       ? ORDER_FILLING_RETURN
-      : MT5_ResolveFilling(symbol, preferred, true);
+      : MT5_ResolveFillingWithMode(symbol, preferred, true, exec_mode);
    cands[count++] = primary;
 
    if(is_pending)
      {
-      const ENUM_ORDER_TYPE_FILLING alt = MT5_ResolveFilling(symbol, preferred, true);
+      const ENUM_ORDER_TYPE_FILLING alt = MT5_ResolveFillingWithMode(symbol, preferred, true, exec_mode);
       if(alt != primary)
          cands[count++] = alt;
      }
 
-   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
-      (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
    const bool allow_return = (is_pending || exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE);
    const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
    for(int fi = 0; fi < 3 && count < 3; ++fi)
@@ -242,6 +249,17 @@ inline int MT5_BuildFillCandidates(const string symbol,
          cands[count++] = fallbacks[fi];
      }
    return(count);
+  }
+
+inline int MT5_BuildFillCandidates(const string symbol,
+                                   const ENUM_ORDER_TYPE_FILLING preferred,
+                                   const bool auto_fallback,
+                                   const bool is_pending,
+                                   ENUM_ORDER_TYPE_FILLING &cands[])
+  {
+   const ENUM_SYMBOL_TRADE_EXECUTION exec_mode =
+      (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE);
+   return(MT5_BuildFillCandidates(symbol, preferred, auto_fallback, is_pending, exec_mode, cands));
   }
 
 inline ulong MT5_PingMs()
@@ -311,6 +329,11 @@ public:
 class CPlatformAdapterMT5 : public IPlatformAdapter
   {
 private:
+   CTrade m_trade;
+   string m_sess_sym;
+   long   m_sess_min_key;
+   bool   m_sess_open;
+
    void ConvertRatesToBars(const MqlRates &raw[], const int count, Bar &bars[])
      {
       ArrayResize(bars, count);
@@ -327,6 +350,19 @@ private:
      }
 
 public:
+   CPlatformAdapterMT5()
+     {
+      m_trade.SetAsyncMode(false);
+      ResetCaches();
+     }
+
+   void ResetCaches()
+     {
+      m_sess_sym     = "";
+      m_sess_min_key = -1;
+      m_sess_open    = false;
+     }
+
    bool GetSymbolMeta(const string symbol, SymbolMeta &out)
      {
       out.Reset();
@@ -459,6 +495,13 @@ public:
          return(true);
         }
 
+      const long min_key = (long)now / 60;
+      if(m_sess_sym == symbol && m_sess_min_key == min_key)
+        {
+         out_open = m_sess_open;
+         return(true);
+        }
+
       bool any_session_defined = false;
       for(int d = 0; d < 7; ++d)
         {
@@ -472,7 +515,10 @@ public:
 
       if(!any_session_defined)
         {
-         out_open = true;
+         out_open       = true;
+         m_sess_sym     = symbol;
+         m_sess_min_key = min_key;
+         m_sess_open    = true;
          return(true);
         }
 
@@ -503,12 +549,18 @@ public:
             const datetime b = (datetime)((long)a + duration);
             if(now >= a && now < b)
               {
-               out_open = true;
+               out_open       = true;
+               m_sess_sym     = symbol;
+               m_sess_min_key = min_key;
+               m_sess_open    = true;
                return(true);
               }
            }
         }
 
+      m_sess_sym     = symbol;
+      m_sess_min_key = min_key;
+      m_sess_open    = false;
       return(true);
      }
 
@@ -596,65 +648,63 @@ public:
      {
       out.Reset();
 
-      CTrade trade;
-      trade.SetAsyncMode(false);
-      trade.SetExpertMagicNumber(req.magic);
-      trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
+      m_trade.SetExpertMagicNumber(req.magic);
+      m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
 
       const ENUM_ORDER_TYPE mt5_type = MT5_ToOrderType(req.side, req.kind);
       const ENUM_ORDER_TYPE_FILLING pref_fill = MT5_FromFillPolicy(req.filling);
       const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
+      const ENUM_SYMBOL_TRADE_EXECUTION exe_mode = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
 
       ENUM_ORDER_TYPE_FILLING fill_candidates[];
-      const int fill_count = MT5_BuildFillCandidates(req.symbol, pref_fill, req.auto_filling, is_pending, fill_candidates);
+      const int fill_count = MT5_BuildFillCandidates(req.symbol, pref_fill, req.auto_filling, is_pending, exe_mode, fill_candidates);
       const ENUM_ORDER_TYPE_TIME time_type = (req.expiration > 0 ? ORDER_TIME_SPECIFIED : ORDER_TIME_GTC);
       const string mt5_comment = StringSubstr(req.comment, 0, 31);
-      const ENUM_SYMBOL_TRADE_EXECUTION exe_mode = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
       const double mkt_px = (exe_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE ? 0.0 : req.price);
 
       bool sent = false;
       uint retcode = 0;
       for(int fc = 0; fc < fill_count; ++fc)
         {
-         trade.SetTypeFilling(fill_candidates[fc]);
+         m_trade.SetTypeFilling(fill_candidates[fc]);
          ResetLastError();
          sent = false;
          switch(mt5_type)
            {
             case ORDER_TYPE_BUY:
-               sent = trade.Buy(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
+               sent = m_trade.Buy(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_SELL:
-               sent = trade.Sell(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
+               sent = m_trade.Sell(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_BUY_LIMIT:
-               sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
+               sent = m_trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_SELL_LIMIT:
-               sent = trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
+               sent = m_trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_BUY_STOP:
-               sent = trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
+               sent = m_trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_SELL_STOP:
-               sent = trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
+               sent = m_trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             default:
                out.ret = RetMake(RC_FATAL, GetLastError(), "UNSUPPORTED_ORDER_TYPE");
                return(out.ret);
            }
 
-         retcode = trade.ResultRetcode();
+         retcode = m_trade.ResultRetcode();
          if(retcode != TRADE_RETCODE_INVALID_FILL || !req.auto_filling)
             break;
         }
 
       out.raw_retcode   = retcode;
       out.partial_fill  = (retcode == TRADE_RETCODE_DONE_PARTIAL);
-      out.order_ticket  = trade.ResultOrder();
-      out.deal_ticket   = trade.ResultDeal();
-      out.price_filled  = trade.ResultPrice();
-      out.volume_filled = trade.ResultVolume();
+      out.order_ticket  = m_trade.ResultOrder();
+      out.deal_ticket   = m_trade.ResultDeal();
+      out.price_filled  = m_trade.ResultPrice();
+      out.volume_filled = m_trade.ResultVolume();
 
       if(retcode == 0 && !sent)
         {
@@ -663,7 +713,7 @@ public:
         }
 
       const RC rc = MT5_ClassifyRetcode(retcode);
-      out.ret = RetMake(rc, (int)retcode, trade.ResultRetcodeDescription());
+      out.ret = RetMake(rc, (int)retcode, m_trade.ResultRetcodeDescription());
 
       if(rc == RC_OK)
         {
@@ -693,16 +743,14 @@ public:
       if(!PositionSelectByTicket(ticket))
          return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
-      CTrade trade;
-      trade.SetAsyncMode(false);
       ResetLastError();
-      const bool sent = trade.PositionModify(ticket, sl, tp);
-      const uint retcode = trade.ResultRetcode();
+      const bool sent = m_trade.PositionModify(ticket, sl, tp);
+      const uint retcode = m_trade.ResultRetcode();
 
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_MODIFY_LOCAL_FAIL"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, trade.ResultRetcodeDescription()));
+      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
      }
 
    RetInfo ClosePosition(const ulong ticket, const int deviation_pts)
@@ -716,10 +764,8 @@ public:
       const string sym       = PositionGetString(POSITION_SYMBOL);
       const ulong  pos_magic = (ulong)PositionGetInteger(POSITION_MAGIC);
 
-      CTrade trade;
-      trade.SetAsyncMode(false);
-      trade.SetExpertMagicNumber(pos_magic);
-      trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
+      m_trade.SetExpertMagicNumber(pos_magic);
+      m_trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
 
       ENUM_ORDER_TYPE_FILLING fill_candidates[];
       const int fill_count = (sym != ""
@@ -732,10 +778,10 @@ public:
       for(int fc = 0; fc < max_tries; ++fc)
         {
          if(fill_count > 0)
-            trade.SetTypeFilling(fill_candidates[fc]);
+            m_trade.SetTypeFilling(fill_candidates[fc]);
          ResetLastError();
-         sent = trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
-         retcode = trade.ResultRetcode();
+         sent = m_trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
+         retcode = m_trade.ResultRetcode();
          if(retcode != TRADE_RETCODE_INVALID_FILL || fill_count <= 1)
             break;
         }
@@ -743,7 +789,7 @@ public:
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_CLOSE_LOCAL_FAIL"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, trade.ResultRetcodeDescription()));
+      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
      }
 
    RetInfo CancelOrder(const ulong ticket)
@@ -754,21 +800,25 @@ public:
       if(!OrderSelect(ticket))
          return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
 
-      CTrade trade;
-      trade.SetAsyncMode(false);
       ResetLastError();
-      const bool sent = trade.OrderDelete(ticket);
-      const uint retcode = trade.ResultRetcode();
+      const bool sent = m_trade.OrderDelete(ticket);
+      const uint retcode = m_trade.ResultRetcode();
 
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "ORDER_DELETE_LOCAL_FAIL"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, trade.ResultRetcodeDescription()));
+      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
      }
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
       const int total = PositionsTotal();
+      if(total <= 0)
+        {
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       ArrayResize(out, total);
       int count = 0;
 
@@ -810,6 +860,12 @@ public:
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
       const int total = OrdersTotal();
+      if(total <= 0)
+        {
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       ArrayResize(out, total);
       int count = 0;
 
@@ -991,6 +1047,7 @@ static CStateStoreMT5      g_mt5_state_store;
 
 inline void PlatformMT5_Bind()
   {
+   g_mt5_adapter.ResetCaches();
    Platform_SetAdapter(GetPointer(g_mt5_adapter));
    Logger_SetSink(GetPointer(g_mt5_log_sink));
    StateStore_Set(GetPointer(g_mt5_state_store));

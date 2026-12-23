@@ -458,6 +458,8 @@ struct MockEnv {
     int sel_ord_idx = -1;
     ulong sel_deal_ticket = 0;
     int send_calls = 0, modify_calls = 0, close_calls = 0, cancel_calls = 0;
+    int copy_rates_calls = 0, copy_rates_bars_total = 0;
+    int session_trade_calls = 0, symbol_select_calls = 0;
     int limit_tp_fills = 0;
     double commission_per_lot = 0.0;
     double fee_per_lot = 0.0;
@@ -686,7 +688,7 @@ inline void FileWrite(int h, const Args&... args) {
     it->second.content += "\n";
 }
 
-inline bool SymbolSelect(const string& sym, bool) { return !sym.empty(); }
+inline bool SymbolSelect(const string& sym, bool) { g_env().symbol_select_calls++; return !sym.empty(); }
 inline long SymbolInfoInteger(const string& sym, ENUM_SYMBOL_INFO_INTEGER p) {
     if (auto* s = sim_find_spec(sym)) {
         switch (p) {
@@ -759,6 +761,7 @@ inline bool SymbolInfoTick(const string& sym, MqlTick& t) {
     return true;
 }
 inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK dow, uint idx, datetime& f, datetime& t) {
+    g_env().session_trade_calls++;
     if (g_env().use_day_sessions) {
         auto it = g_env().day_sessions.find(static_cast<int>(dow));
         if (it == g_env().day_sessions.end() || idx >= static_cast<uint>(it->second.size())) return false;
@@ -776,6 +779,7 @@ inline const std::vector<MqlRates>& sim_sym_bars(const string& sym) {
     return (s && !s->bars.empty()) ? s->bars : g_env().bars;
 }
 inline int CopyRates(const string& sym, ENUM_TIMEFRAMES tf, int start, int count, MqlArray<MqlRates>& out) {
+    g_env().copy_rates_calls++;
     out.as_series = false;
     const auto& bars = sim_sym_bars(sym);
     if (bars.empty()) {
@@ -786,6 +790,7 @@ inline int CopyRates(const string& sym, ENUM_TIMEFRAMES tf, int start, int count
             out[i].time = g_env().server_time - static_cast<datetime>(age) * sec;
             out[i].open = out[i].high = out[i].low = out[i].close = 1.10000;
         }
+        g_env().copy_rates_bars_total += count;
         return count;
     }
     int n = static_cast<int>(bars.size());
@@ -794,6 +799,7 @@ inline int CopyRates(const string& sym, ENUM_TIMEFRAMES tf, int start, int count
     for (int i = 0; i < avail; ++i) {
         out[avail - 1 - i] = bars[static_cast<size_t>(start + i)];
     }
+    g_env().copy_rates_bars_total += avail;
     return avail;
 }
 inline datetime iTime(const string& sym, ENUM_TIMEFRAMES tf, int shift) {
@@ -1252,6 +1258,7 @@ public:
 
     bool openMarket(double vol, const string& sym, double price, double sl, double tp,
                     const string& comment, bool is_long) {
+        m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().send_calls++;
         if (g_env().reject_market_fok && m_filling == ORDER_FILLING_FOK) {
             m_ret = TRADE_RETCODE_INVALID_FILL;
@@ -1301,6 +1308,7 @@ public:
     }
     bool openPending(double v, double p, const string& s, double sl, double tp,
                      ENUM_ORDER_TYPE_TIME, datetime exp, const string& c, ENUM_ORDER_TYPE ot) {
+        m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().send_calls++;
         if (g_env().reject_pending_return && m_filling == ORDER_FILLING_RETURN) {
             m_ret = TRADE_RETCODE_INVALID_FILL;
@@ -1342,6 +1350,7 @@ public:
         return openPending(v, p, s, sl, tp, tt, exp, c, ORDER_TYPE_SELL_STOP);
     }
     bool PositionModify(ulong ticket, double sl, double tp) {
+        m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().modify_calls++;
         uint forced = pop_rc(g_env().modify_retcode_queue, 0);
         if (forced != 0) {
@@ -1372,6 +1381,7 @@ public:
         return false;
     }
     bool PositionClose(ulong ticket, ulong /*dev*/) {
+        m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().close_calls++;
         g_env().last_close_magic = m_magic;
         if (g_env().reject_close_ioc && m_filling == ORDER_FILLING_IOC) {
@@ -1420,6 +1430,7 @@ public:
         return false;
     }
     bool OrderDelete(ulong ticket) {
+        m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().cancel_calls++;
         uint forced = pop_rc(g_env().cancel_retcode_queue, 0);
         if (forced != 0 && forced != TRADE_RETCODE_DONE) {

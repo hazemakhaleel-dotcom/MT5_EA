@@ -10,6 +10,21 @@
 #include "../Shared/TSB.util.mqh"
 #include "../Shared/TSB.logger.mqh"
 #include "../Platform/PlatformContract.mqh"
+#include "../MarketPlatform/MarketDataPlatform.mqh"
+
+inline void Risk_ResolveLotConstraints(const SymbolMeta &meta,
+                                       const RiskContext &rc,
+                                       double &step,
+                                       double &min_lot)
+  {
+   step    = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
+   min_lot = (meta.min_lot > 0.0 ? meta.min_lot : step);
+   if(rc.require_integer_volume)
+     {
+      step    = MathMax(step, 1.0);
+      min_lot = MathMax(min_lot, 1.0);
+     }
+  }
 
 inline void Risk_Bootstrap(RiskContext &ctx,
                            const double risk_pct,
@@ -201,15 +216,9 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
      }
 
    const double raw_lots = capital_at_risk / risk_per_lot;
-   double step           = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
-   double min_lot        = (meta.min_lot > 0.0 ? meta.min_lot : step);
-   double max_lot        = (meta.max_lot > 0.0 ? meta.max_lot : raw_lots);
-
-   if(rc.require_integer_volume)
-     {
-      step    = MathMax(step, 1.0);
-      min_lot = MathMax(min_lot, 1.0);
-     }
+   double step = 0.0, min_lot = 0.0;
+   Risk_ResolveLotConstraints(meta, rc, step, min_lot);
+   double max_lot = (meta.max_lot > 0.0 ? meta.max_lot : raw_lots);
    if(rc.max_volume_cap > 0.0 && rc.max_volume_cap < max_lot)
       max_lot = rc.max_volume_cap;
 
@@ -273,7 +282,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
   {
    margin_used_out = 0.0;
    SymbolMeta meta;
-   if(!Platform_GetSymbolMeta(sig.symbol, meta))
+   if(!Market_GetCachedMeta(sig.symbol, Platform_GetServerTime(), meta))
      {
       SizingDecision fail;
       fail.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "SYMBOL_META_FAIL");
@@ -318,13 +327,8 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       if(margin_req > max_margin && margin_req > 0.0)
         {
          const double orig_lots = decision.lots;
-         double step            = (meta.lot_step > 0.0 ? meta.lot_step : 0.01);
-         double min_lot         = (meta.min_lot > 0.0 ? meta.min_lot : step);
-         if(rc.require_integer_volume)
-           {
-            step    = MathMax(step, 1.0);
-            min_lot = MathMax(min_lot, 1.0);
-           }
+         double step = 0.0, min_lot = 0.0;
+         Risk_ResolveLotConstraints(meta, rc, step, min_lot);
          const double scaled  = orig_lots * (max_margin / margin_req);
          const double floored = TSB::FloorToStep(scaled, step);
          if((floored + 1e-12) < min_lot)
@@ -432,18 +436,6 @@ inline int Risk_BuildIntents(const RiskContext &rc,
 
    ArrayResize(out_intents, count);
    return(count);
-  }
-
-inline int Risk_BuildIntents(const RiskContext &rc,
-                             const EntrySignal &signals[],
-                             const ulong magic_base,
-                             OrderIntent &out_intents[],
-                             bool &any_retryable)
-  {
-   EntrySignal retry_signals[];
-   const int cnt = Risk_BuildIntents(rc, signals, magic_base, out_intents, retry_signals);
-   any_retryable = (ArraySize(retry_signals) > 0);
-   return(cnt);
   }
 
 inline int Risk_BuildIntents(const RiskContext &rc,
