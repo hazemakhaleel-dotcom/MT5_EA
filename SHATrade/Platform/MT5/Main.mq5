@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.30"
-#property description "SHATrade v4.3 Multi-Asset Portable Modular EA"
+#property version     "4.40"
+#property description "SHATrade v4.4 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
 
@@ -17,20 +17,12 @@ void BuildAMPConfig(AMPFuturesConfig &amp)
    amp.Reset();
    amp.enabled                 = INP_AMPEnable;
    amp.apply_margin_cutoff     = INP_AMPApplyMarginCutoff;
-   amp.entry_cutoff_hour       = INP_AMPEntryCutoffHour;
-   amp.entry_cutoff_min        = INP_AMPEntryCutoffMin;
-   amp.flatten_hour            = INP_AMPFlattenHour;
-   amp.flatten_min             = INP_AMPFlattenMin;
-   amp.cme_break_start_hour    = INP_AMPBreakStartHour;
-   amp.cme_break_start_min     = INP_AMPBreakStartMin;
-   amp.cme_break_end_hour      = INP_AMPBreakEndHour;
-   amp.cme_break_end_min       = INP_AMPBreakEndMin;
+   amp.entry_cutoff_min        = Market_ParseHHMM(INP_AMPEntryCutoff, 930);
+   amp.flatten_min             = Market_ParseHHMM(INP_AMPFlatten, 945);
    amp.server_to_ct_offset_min = INP_AMPServerToCTOffsetMin;
    amp.margin_safety_mult      = INP_AMPMarginSafetyMult;
    amp.min_margin_per_contract = INP_AMPMinMarginPerCtr;
    amp.use_resting_limit_tp    = INP_AMPUseRestingLimitTP;
-   amp.expiry_block_days       = INP_AMPExpiryBlockDays;
-   amp.expiry_flatten_hours    = INP_AMPExpiryFlattenHrs;
   }
 
 void BuildKernelConfig(KernelConfig &cfg)
@@ -51,28 +43,22 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.magic_base               = INP_KernelMagicBase;
    cfg.filter_magic             = INP_KernelFilterMagic;
 
-   cfg.market_cfg.default_bars           = INP_MarketDefaultBars;
-   cfg.market_cfg.meta_cache_sec         = INP_MarketMetaCacheSec;
-   cfg.market_cfg.use_session_filter     = INP_MarketUseSessionFilter;
-   cfg.market_cfg.session_start_hour     = INP_MarketSessionStartHour;
-   cfg.market_cfg.session_start_min      = INP_MarketSessionStartMin;
-   cfg.market_cfg.session_end_hour       = INP_MarketSessionEndHour;
-   cfg.market_cfg.session_end_min        = INP_MarketSessionEndMin;
-   cfg.market_cfg.use_entry_cutoff       = INP_MarketUseEntryCutoff;
-   cfg.market_cfg.entry_cutoff_hour      = INP_MarketEntryCutoffHour;
-   cfg.market_cfg.entry_cutoff_min       = INP_MarketEntryCutoffMin;
-   cfg.market_cfg.use_daily_break        = INP_MarketUseDailyBreak;
-   cfg.market_cfg.daily_break_start_hour = INP_MarketBreakStartHour;
-   cfg.market_cfg.daily_break_start_min  = INP_MarketBreakStartMin;
-   cfg.market_cfg.daily_break_end_hour   = INP_MarketBreakEndHour;
-   cfg.market_cfg.daily_break_end_min    = INP_MarketBreakEndMin;
-   cfg.market_cfg.flatten_friday_only    = INP_MarketFlattenFriOnly;
-   cfg.market_cfg.friday_flatten_hour    = INP_MarketFriFlattenHour;
-   cfg.market_cfg.friday_flatten_min     = INP_MarketFriFlattenMin;
-   cfg.market_cfg.session_tz_offset_min  = INP_MarketTzOffsetMin;
-   cfg.market_cfg.expiry_block_days      = INP_MarketExpiryBlockDays;
-   cfg.market_cfg.expiry_flatten_hours   = INP_MarketExpiryFlattenHrs;
-   cfg.market_cfg.max_stale_sec          = INP_MarketMaxStaleSec;
+   cfg.market_cfg.default_bars          = INP_MarketDefaultBars;
+   cfg.market_cfg.meta_cache_sec        = INP_MarketMetaCacheSec;
+   cfg.market_cfg.use_session_filter    = INP_MarketUseSessionFilter;
+   cfg.market_cfg.session_start_min     = Market_ParseHHMM(INP_MarketSessionStart, 0);
+   cfg.market_cfg.session_end_min       = Market_ParseHHMM(INP_MarketSessionEnd, 1440, true);
+   cfg.market_cfg.use_entry_cutoff      = INP_MarketUseEntryCutoff;
+   cfg.market_cfg.entry_cutoff_min      = Market_ParseHHMM(INP_MarketEntryCutoff, 0);
+   cfg.market_cfg.use_daily_break       = INP_MarketUseDailyBreak;
+   cfg.market_cfg.daily_break_start_min = Market_ParseHHMM(INP_MarketBreakStart, 960);
+   cfg.market_cfg.daily_break_end_min   = Market_ParseHHMM(INP_MarketBreakEnd, 1020, true);
+   cfg.market_cfg.flatten_friday_only   = INP_MarketFlattenFriOnly;
+   cfg.market_cfg.friday_flatten_min    = Market_ParseHHMM(INP_MarketFriFlatten, -1);
+   cfg.market_cfg.session_tz_offset_min = INP_MarketTzOffsetMin;
+   cfg.market_cfg.expiry_block_days     = INP_MarketExpiryBlockDays;
+   cfg.market_cfg.expiry_flatten_hours  = INP_MarketExpiryFlattenHrs;
+   cfg.market_cfg.max_stale_sec         = INP_MarketMaxStaleSec;
 
    cfg.state_cfg.log_telemetry          = INP_StateLogTelemetry;
    cfg.state_cfg.telemetry_interval_sec = INP_StateTelemetrySec;

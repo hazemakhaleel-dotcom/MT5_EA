@@ -5,10 +5,38 @@
 #ifndef PORTFOLIO_MQH
 #define PORTFOLIO_MQH
 
-#include "Portfolio.types.mqh"
 #include "../Risk/Risk.types.mqh"
 #include "../Shared/TSB.types.mqh"
 #include "../Shared/TSB.logger.mqh"
+
+struct PortfolioState
+  {
+   int    open_positions;
+   int    max_concurrent;
+   int    max_per_symbol;
+   bool   allow_hedging_symbol;
+   double account_equity;
+   double open_risk_amount;
+   double max_total_open_risk_pct;
+   bool   enforce_single_strategy_netting;
+
+   PortfolioState()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      open_positions                  = 0;
+      max_concurrent                  = 1;
+      max_per_symbol                  = 1;
+      allow_hedging_symbol            = false;
+      account_equity                  = 0.0;
+      open_risk_amount                = 0.0;
+      max_total_open_risk_pct         = 0.0;
+      enforce_single_strategy_netting = false;
+     }
+  };
 
 inline int Portfolio_CountSymbolExposure(const string symbol,
                                          const PositionInfo &existing[],

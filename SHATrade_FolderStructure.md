@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v4.3 — Two-Bucket Multi-Asset Layout)
+# SHATrade — Folder Structure (v4.4 — Two-Bucket Multi-Asset Layout)
 
 ```text
 SHATrade/
@@ -12,60 +12,58 @@ SHATrade/
 │  │  └─ TSB.persistence.mqh           # IStateStore port (Save/Load/Remove) + StateStore_* facade
 │  │
 │  ├─ Platform/                        # Layer 1: swappable platform port (no MT5 code!)
-│  │  ├─ Platform.types.mqh            # SendRequest, SendResult (partial_fill, bracket_deferred), DealInfo
-│  │  └─ PlatformContract.mqh          # IPlatformAdapter (26 methods), CPlatformAdapterDecorator, Facade
+│  │  └─ PlatformContract.mqh          # Inlined Send*/DealInfo; IPlatformAdapter (26), Decorator, Facade
 │  │
 │  ├─ State/                           # Layer 2: telemetry, health mask, pause/kill (L0-only)
 │  │  ├─ State.types.mqh               # StateConfig (Total DD, TZ rollover), Telemetry (peak, tdd, slip)
-│  │  └─ StateManager.mqh              # Bitmask health, TZ-aligned DD/TotalDD/ErrorStorm latch, Restore
+│  │  └─ StateManager.mqh              # Bitmask health, DD/ErrorStorm latches, PersistRev & zero-copy getters
 │  │
 │  ├─ MarketPlatform/                  # Layer 2: cached symbol meta, session, break, expiry & bars
-│  │  ├─ Market.types.mqh              # MarketConfig (HH:MM, cutoff, break, TZ, Fri flatten, expiry)
-│  │  └─ MarketDataPlatform.mqh        # TTL/session/cycle caches, HMToMin, EvalSchedule/Expiry, Snapshot
+│  │  ├─ Market.types.mqh              # MarketConfig (6 *_min fields), HMToMin & validated ParseHHMM
+│  │  └─ MarketDataPlatform.mqh        # TTL/1-min/bar[0]/bar0 caches, precomputed bounds, Snapshot
 │  │
 │  ├─ Signals/                         # Layer 3: plug-and-play signal & strategy registry
 │  │  ├─ Signals.types.mqh             # IEntrySignalBlock, IExitSignalBlock, IStrategy
 │  │  └─ SignalRegistry.mqh            # Unified entry/exit/strategy registry, BindMagicBase/Reset/Clear
 │  │
-│  ├─ Risk/                            # Layer 3: validation, floor/int sizing, RT cost, margin cap
+│  ├─ Risk/                            # Layer 3: validation, floor/int sizing, RT cost, margin cap (L0-L2)
 │  │  ├─ Risk.types.mqh                # RiskContext (DU, max cap, int vol, RT cost), SizingDecision
-│  │  └─ RiskManagement.mqh            # CalcStopRiskAmount, BuildOrderWithMeta, batch margin, retry queue
+│  │  └─ RiskManagement.mqh            # Cached meta (L3->L2), LotConstraints, BuildOrderWithMeta, margin
 │  │
 │  ├─ Execution/                       # Layer 3: OMS (scoped single source of truth)
 │  │  ├─ Execution.types.mqh           # ExecPolicy (DU), ExecReport (slippage), DeferredBracket
 │  │  ├─ Execution.brackets.mqh        # StopLevel/FreezeLevel geometry (EntrySide/OrderKind)
-│  │  ├─ Execution.reconcile.mqh       # Pure diffs, OMS cache, deferred export/restore, naked BRK_FAILED
-│  │  └─ ExecutionOMS.mqh              # Place/Modify/Close (Kill-gated, inline RetryDelay, async poll)
+│  │  ├─ Execution.reconcile.mqh       # Pure diffs, OMS cache, DeferredRev(), deferred export/restore
+│  │  └─ ExecutionOMS.mqh              # Flat fast-path Reconcile, extracted slippage/recover/poll helpers
 │  │
 │  ├─ Portfolio/                       # Layer 4: concurrency/open-risk caps, netting & tie-break
-│  │  ├─ Portfolio.types.mqh           # PortfolioState (open_risk_amount, single-strat netting)
-│  │  └─ Portfolio.mqh                 # Open-risk & pending-SL guard, single-strat netting, SelectIntents
+│  │  └─ Portfolio.mqh                 # Inlined PortfolioState; open-risk, pending-SL, single-strat netting
 │  │
 │  ├─ PositionManager/                 # Layer 4: exit-first waterfall
 │  │  ├─ PM.types.mqh                  # Trail modes/skips, PMTrailConfig (DU, TPM), Track, Result[8]
 │  │  ├─ PM.TradeLifecycle.mqh         # const-track trailing (TPM_LastOrBidAsk, pos.tp StopLevel), Rearm
 │  │  ├─ PM.ExitExecutor.mqh           # Forced exits (SessionEnd, ContractExpiry) & reversals
-│  │  └─ PositionManager.mqh           # Offline/closed-session-safe waterfall, Export/RestoreTracks
+│  │  └─ PositionManager.mqh           # Offline/closed-session-safe waterfall, TracksRev(), RestoreTracks
 │  │
 │  └─ Kernel/                          # Layer 5: platform-neutral control plane
 │     ├─ Kernel.types.mqh              # KernelConfig, KernelContext, Kernel_ApplyAssetClassProfile
-│     └─ RuntimeKernel.mqh             # Save/LoadState (pre-override), ResetTotalDD, RunCycle, 16-deal ring
+│     ├─ Kernel.stateio.mqh            # Dirty-gated state save/restore (rev counters, serialize count)
+│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 16-deal ring
 │
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
-│  │  ├─ EMACross.types.mqh            # EMACrossConfig
-│  │  └─ EMACrossStrategy.mqh          # CBarDedupCache, EMACross_EvalCross, CEntry/Exit/CEMACrossStrategy
+│  │  └─ EMACrossStrategy.mqh          # Inlined EMACrossConfig; typed CBarDedupCache, CEMACrossStrategy
 │  └─ Common/
 │     └─ MaxHoldExit.mqh               # MaxHoldConfig, CExitMaxHoldBars
 │
 ├─ Platform/                           # === BUCKET 2: PLATFORM-BOUND SHELLS ===
 │  └─ MT5/                             # Rewrite ONLY this folder for NinjaTrader / Python / etc.
 │     ├─ Brokers/
-│     │  └─ AMPFuturesBlock.mqh        # Optional standalone AMP preset & CPlatformAdapterDecorator subclass
-│     ├─ AdapterMT5.mqh                # Sole <Trade/Trade.mqh>, CLogSinkMT5, atomic CStateStoreMT5
-│     ├─ Inputs.mqh                    # Centralized MT5 EA input groups (incl. optional AMP group)
+│     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
+│     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
+│     ├─ Inputs.mqh                    # 91 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.30)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.40, parses HH:MM strings)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
@@ -74,7 +72,7 @@ SHATrade/
 │  ├─ config/                          # Optional external configs
 │  └─ exports/                         # Optional tester exports
 │
-└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 146 checks)
+└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 149 checks)
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
@@ -83,7 +81,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Bucket 1 gate (42 files) + DAG + 6 scripts + 55 E2E + 11 BTs
+├─ run_e2e_backtest.py                 # Static gate (40 total; 29 Bucket 1) + DAG + 6 scripts + 61 E2E + 11 BTs
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv
@@ -98,13 +96,14 @@ flowchart LR
     MAINH --> AMT5["Platform/MT5/AdapterMT5.mqh"]
     MAINH --> AMP["Platform/MT5/Brokers/AMPFuturesBlock.mqh"]
     MAINH --> STRAT["Strategies/* (Bucket 1)"]
-    MAINH --> K["Core/Kernel (Bucket 1 L5)"]
+    MAINH --> K["Core/Kernel (RuntimeKernel + Kernel.stateio, L5)"]
     STRAT --> CORE_S["Core/Shared, MarketPlatform, Signals"]
     AMT5 --> PORT["Core/Platform + Core/Shared/TSB.persistence"]
     AMP --> PORT
     AMP --> ST["Core/State"]
     K --> L4["Core/Portfolio & PositionManager (L4)"]
     K --> L3["Core/Signals, Risk & Execution (L3)"]
+    L3 -. Risk cached meta .-> L2
     K --> L2["Core/State & MarketPlatform (L2)"]
     K --> PORT
     K --> L0["Core/Shared (L0)"]

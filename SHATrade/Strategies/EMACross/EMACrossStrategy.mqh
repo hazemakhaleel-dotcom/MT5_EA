@@ -5,54 +5,96 @@
 #ifndef STRATEGY_EMACROSS_STRATEGY_MQH
 #define STRATEGY_EMACROSS_STRATEGY_MQH
 
-#include "EMACross.types.mqh"
 #include "../../Core/Signals/Signals.types.mqh"
 #include "../../Core/Shared/TSB.math.mqh"
 #include "../../Core/Shared/TSB.util.mqh"
 
-// Shared per-key closed-bar cache preventing redundant EMA/ATR recomputation intrabar.
+struct EMACrossConfig
+  {
+   bool   enable_entry;
+   int    fast_ema;
+   int    slow_ema;
+   int    atr_period;
+   double stop_atr_mult;
+   double take_atr_mult;
+   int    min_strength;
+   bool   once_per_bar;
+   bool   enable_exit;
+   bool   allow_reverse;
+   ulong  owned_magic;
+
+   EMACrossConfig()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      enable_entry  = true;
+      fast_ema      = 21;
+      slow_ema      = 55;
+      atr_period    = 14;
+      stop_atr_mult = 2.0;
+      take_atr_mult = 3.0;
+      min_strength  = 60;
+      once_per_bar  = true;
+      enable_exit   = true;
+      allow_reverse = false;
+      owned_magic   = 0;
+     }
+  };
+
+// Shared per-(symbol, tf, dir) closed-bar cache preventing redundant EMA/ATR recomputation intrabar.
 class CBarDedupCache
   {
 private:
-   string   m_keys[];
-   datetime m_bars[];
+   string    m_syms[];
+   Timeframe m_tfs[];
+   int       m_dirs[];
+   datetime  m_bars[];
 
-   int FindSlot(const string key)
+   int FindSlot(const string symbol, const Timeframe tf, const int dir)
      {
-      const int n = ArraySize(m_keys);
+      const int n = ArraySize(m_syms);
       for(int i = 0; i < n; ++i)
         {
-         if(m_keys[i] == key)
+         if(m_tfs[i] == tf && m_dirs[i] == dir && m_syms[i] == symbol)
             return(i);
         }
       return(-1);
      }
 
 public:
-   bool Has(const string key, const datetime bar_time)
+   bool Has(const string symbol, const Timeframe tf, const int dir, const datetime bar_time)
      {
-      const int idx = FindSlot(key);
+      const int idx = FindSlot(symbol, tf, dir);
       if(idx < 0)
          return(false);
       return(m_bars[idx] == bar_time);
      }
 
-   void Mark(const string key, const datetime bar_time)
+   void Mark(const string symbol, const Timeframe tf, const int dir, const datetime bar_time)
      {
-      int idx = FindSlot(key);
+      int idx = FindSlot(symbol, tf, dir);
       if(idx < 0)
         {
-         idx = ArraySize(m_keys);
-         ArrayResize(m_keys, idx + 1);
+         idx = ArraySize(m_syms);
+         ArrayResize(m_syms, idx + 1);
+         ArrayResize(m_tfs, idx + 1);
+         ArrayResize(m_dirs, idx + 1);
          ArrayResize(m_bars, idx + 1);
-         m_keys[idx] = key;
+         m_syms[idx] = symbol;
+         m_tfs[idx]  = tf;
+         m_dirs[idx] = dir;
         }
       m_bars[idx] = bar_time;
      }
 
    void Reset()
      {
-      ArrayResize(m_keys, 0);
+      ArrayResize(m_syms, 0);
+      ArrayResize(m_tfs, 0);
+      ArrayResize(m_dirs, 0);
       ArrayResize(m_bars, 0);
      }
   };
@@ -139,14 +181,11 @@ public:
       if(!m_cfg.enable_entry)
          return(false);
 
-      const int min_needed = MathMax(m_cfg.slow_ema, m_cfg.atr_period) + 3;
-      if(m_cfg.fast_ema <= 0 || m_cfg.slow_ema <= 0 || m_cfg.fast_ema >= m_cfg.slow_ema ||
-         m_cfg.atr_period <= 0 || ArraySize(bars) < min_needed)
+      if(ArraySize(bars) < 2)
          return(false);
 
-      const string   key      = symbol + "|" + IntegerToString((int)tf);
       const datetime bar_time = bars[1].time;
-      if(m_cache.Has(key, bar_time))
+      if(m_cache.Has(symbol, tf, 0, bar_time))
          return(false);
 
       bool bull_cross = false, bear_cross = false;
@@ -156,7 +195,7 @@ public:
       if(!bull_cross && !bear_cross)
         {
          // Cache non-cross closed bars so intrabar ticks do not recompute EMA/ATR.
-         m_cache.Mark(key, bar_time);
+         m_cache.Mark(symbol, tf, 0, bar_time);
          return(false);
         }
 
@@ -168,7 +207,7 @@ public:
       const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
       if(strength < m_cfg.min_strength)
         {
-         m_cache.Mark(key, bar_time);
+         m_cache.Mark(symbol, tf, 0, bar_time);
          return(false);
         }
 
@@ -196,7 +235,7 @@ public:
         }
 
       if(m_cfg.once_per_bar)
-         m_cache.Mark(key, bar_time);
+         m_cache.Mark(symbol, tf, 0, bar_time);
 
       return(true);
      }
@@ -265,14 +304,12 @@ public:
       if(m_cfg.owned_magic != 0 && pos.magic != m_cfg.owned_magic)
          return(false);
 
-      const int min_needed = MathMax(m_cfg.slow_ema, m_cfg.atr_period) + 3;
-      if(m_cfg.fast_ema <= 0 || m_cfg.slow_ema <= 0 || m_cfg.fast_ema >= m_cfg.slow_ema ||
-         m_cfg.atr_period <= 0 || ArraySize(bars) < min_needed)
+      if(ArraySize(bars) < 2)
          return(false);
 
-      const string   key      = pos.symbol + "|" + IntegerToString((int)tf) + "|" + (pos.is_long ? "L" : "S");
+      const int      dir      = (pos.is_long ? 1 : -1);
       const datetime bar_time = bars[1].time;
-      if(m_cache.Has(key, bar_time))
+      if(m_cache.Has(pos.symbol, tf, dir, bar_time))
          return(false);
 
       bool bull_cross = false, bear_cross = false;
@@ -283,7 +320,7 @@ public:
       const bool should_exit = (pos.is_long && bear_cross) || (!pos.is_long && bull_cross);
       if(!should_exit)
         {
-         m_cache.Mark(key, bar_time);
+         m_cache.Mark(pos.symbol, tf, dir, bar_time);
          return(false);
         }
 

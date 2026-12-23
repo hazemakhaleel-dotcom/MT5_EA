@@ -12,6 +12,14 @@
 
 static StateConfig g_state_cfg;
 static Telemetry   g_state_telemetry;
+static ulong       g_state_persist_rev = 0;
+
+#define STATE_PERSIST_HEALTH_MASK ((uint)HF_DailyDDReached | (uint)HF_TotalDDReached | (uint)HF_ErrorStorm)
+
+inline ulong State_PersistRev()
+  {
+   return(g_state_persist_rev);
+  }
 
 inline long State_DayKey(const datetime now)
   {
@@ -25,14 +33,20 @@ inline void State_AddHealth(const HealthFlag flag)
   {
    if(flag == HF_None)
       return;
+   const uint before = g_state_telemetry.health_mask;
    g_state_telemetry.health_mask |= (uint)flag;
+   if(((before ^ g_state_telemetry.health_mask) & STATE_PERSIST_HEALTH_MASK) != 0)
+      g_state_persist_rev++;
   }
 
 inline void State_ClearHealth(const HealthFlag flag)
   {
    if(flag == HF_None)
       return;
+   const uint before = g_state_telemetry.health_mask;
    g_state_telemetry.health_mask &= ~((uint)flag);
+   if(((before ^ g_state_telemetry.health_mask) & STATE_PERSIST_HEALTH_MASK) != 0)
+      g_state_persist_rev++;
   }
 
 inline bool State_HasHealth(const uint flag_mask)
@@ -40,16 +54,47 @@ inline bool State_HasHealth(const uint flag_mask)
    return((g_state_telemetry.health_mask & flag_mask) != 0);
   }
 
+inline uint State_HealthMask()
+  {
+   return(g_state_telemetry.health_mask);
+  }
+
+inline bool State_IsPaused()
+  {
+   return(g_state_telemetry.paused);
+  }
+
+inline string State_KillReason()
+  {
+   return(g_state_telemetry.kill_reason);
+  }
+
+inline double State_CurrentEquity()
+  {
+   return(g_state_telemetry.current_equity);
+  }
+
+inline double State_PeakEquity()
+  {
+   return(g_state_telemetry.peak_equity);
+  }
+
 inline void State_SetPause(const bool active, const string reason = "")
   {
+   const string next_reason = (active ? reason : "");
+   if(g_state_telemetry.paused != active || g_state_telemetry.pause_reason != next_reason)
+      g_state_persist_rev++;
    g_state_telemetry.paused       = active;
-   g_state_telemetry.pause_reason = (active ? reason : "");
+   g_state_telemetry.pause_reason = next_reason;
   }
 
 inline void State_SetKill(const bool active, const string reason = "")
   {
+   const string next_reason = (active ? reason : "");
+   if(g_state_telemetry.kill_active != active || g_state_telemetry.kill_reason != next_reason)
+      g_state_persist_rev++;
    g_state_telemetry.kill_active = active;
-   g_state_telemetry.kill_reason = (active ? reason : "");
+   g_state_telemetry.kill_reason = next_reason;
   }
 
 inline bool State_IsKillActive()
@@ -74,6 +119,7 @@ inline bool State_Init(const StateConfig &cfg,
       g_state_telemetry.current_day_key  = State_DayKey(now);
       g_state_telemetry.last_update_time = now;
      }
+   g_state_persist_rev++;
    return(true);
   }
 
@@ -118,6 +164,7 @@ inline void State_RestorePersisted(const long saved_day_key,
       State_SetKill(true, (kill_reason != "" ? kill_reason : "RESTORED_KILL"));
    if(paused && !g_state_telemetry.paused)
       State_SetPause(true, (pause_reason != "" ? pause_reason : "RESTORED_PAUSE"));
+   g_state_persist_rev++;
   }
 
 inline void State_IncTick()
@@ -133,7 +180,9 @@ inline void State_UpdateAccount(const double equity, const datetime now)
    if(equity <= 0.0 && g_state_telemetry.day_start_equity <= 0.0 && g_state_telemetry.peak_equity <= 0.0)
       return;
 
-   const long day_key = (now > 0 ? State_DayKey(now) : g_state_telemetry.current_day_key);
+   const long   prev_day_key = g_state_telemetry.current_day_key;
+   const double prev_day_eq  = g_state_telemetry.day_start_equity;
+   const long   day_key      = (now > 0 ? State_DayKey(now) : g_state_telemetry.current_day_key);
    if(g_state_telemetry.day_start_equity <= 0.0 && equity > 0.0)
      {
       g_state_telemetry.day_start_equity = equity;
@@ -155,6 +204,9 @@ inline void State_UpdateAccount(const double equity, const datetime now)
          State_ClearHealth(HF_DailyDDReached);
         }
      }
+   if(g_state_telemetry.current_day_key != prev_day_key ||
+      MathAbs(g_state_telemetry.day_start_equity - prev_day_eq) > 1e-9)
+      g_state_persist_rev++;
 
    if(equity > g_state_telemetry.peak_equity)
       g_state_telemetry.peak_equity = equity;
@@ -202,6 +254,7 @@ inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
    g_state_telemetry.peak_equity  = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
    g_state_telemetry.total_dd_pct = 0.0;
    State_ClearHealth(HF_TotalDDReached);
+   g_state_persist_rev++;
   }
 
 inline void State_RecordSlippage(const double slip_units)
@@ -221,6 +274,7 @@ inline void State_ResetErrorStorm()
   {
    g_state_telemetry.consecutive_errors = 0;
    State_ClearHealth(HF_ErrorStorm);
+   g_state_persist_rev++;
   }
 
 inline void State_RecordError(const RetInfo &e)
