@@ -9,6 +9,7 @@
 #include "../../Core/Platform/PlatformContract.mqh"
 #include "../../Core/Shared/TSB.util.mqh"
 #include "../../Core/Shared/TSB.logger.mqh"
+#include "../../Core/Shared/TSB.persistence.mqh"
 
 inline RC MT5_ClassifyRetcode(const uint retcode)
   {
@@ -354,6 +355,7 @@ public:
       out.stop_level_pts   = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
       out.freeze_level_pts = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
       out.trading_allowed  = (trade_mode == SYMBOL_TRADE_MODE_FULL);
+      out.expiration_time  = (datetime)SymbolInfoInteger(symbol, SYMBOL_EXPIRATION_TIME);
       if(out.lot_step <= 0.0 || out.min_lot <= 0.0 || out.max_lot <= 0.0 ||
          out.max_lot < out.min_lot || out.tick_value <= 0.0)
          return(false);
@@ -388,6 +390,7 @@ public:
       out.time  = tick.time;
       out.bid   = tick.bid;
       out.ask   = tick.ask;
+      out.last  = tick.last;
       out.valid = true;
       return(true);
      }
@@ -917,13 +920,71 @@ public:
      }
   };
 
+class CStateStoreMT5 : public IStateStore
+  {
+public:
+   bool Save(const string key, const string payload)
+     {
+      if(key == "")
+         return(false);
+      FolderCreate("state");
+      const string tmp_path = "state/" + key + ".tmp";
+      const string dat_path = "state/" + key + ".dat";
+      const int h = FileOpen(tmp_path, FILE_WRITE | FILE_TXT | FILE_ANSI);
+      if(h == INVALID_HANDLE)
+         return(false);
+      FileWriteString(h, payload);
+      FileFlush(h);
+      FileClose(h);
+      return(FileMove(tmp_path, 0, dat_path, FILE_REWRITE));
+     }
+
+   bool Load(const string key, string &payload)
+     {
+      payload = "";
+      if(key == "")
+         return(false);
+      const string dat_path = "state/" + key + ".dat";
+      if(!FileIsExist(dat_path))
+         return(false);
+      const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI);
+      if(h == INVALID_HANDLE)
+         return(false);
+      string out = "";
+      bool first = true;
+      while(!FileIsEnding(h))
+        {
+         const string line = FileReadString(h);
+         if(!first)
+            out += "\n";
+         out += line;
+         first = false;
+        }
+      FileClose(h);
+      payload = out;
+      return(true);
+     }
+
+   bool Remove(const string key)
+     {
+      if(key == "")
+         return(false);
+      const string dat_path = "state/" + key + ".dat";
+      if(!FileIsExist(dat_path))
+         return(true);
+      return(FileDelete(dat_path));
+     }
+  };
+
 static CPlatformAdapterMT5 g_mt5_adapter;
 static CLogSinkMT5         g_mt5_log_sink;
+static CStateStoreMT5      g_mt5_state_store;
 
 inline void PlatformMT5_Bind()
   {
    Platform_SetAdapter(GetPointer(g_mt5_adapter));
    Logger_SetSink(GetPointer(g_mt5_log_sink));
+   StateStore_Set(GetPointer(g_mt5_state_store));
   }
 
 #endif // PLATFORM_MT5_ADAPTER_MQH

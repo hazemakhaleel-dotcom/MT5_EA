@@ -10,12 +10,16 @@
 
 struct RiskContext
   {
-   double equity;
-   double margin_free;
-   double risk_per_trade;
-   double min_rr;
-   double min_stop_pts;
-   double max_margin_usage_pct;
+   double           equity;
+   double           margin_free;
+   double           risk_per_trade;
+   double           min_rr;
+   double           min_stop_pts;
+   double           max_margin_usage_pct;
+   DistanceUnitMode distance_unit;
+   double           max_volume_cap;
+   bool             require_integer_volume;
+   double           round_turn_cost_per_lot;
 
    RiskContext()
      {
@@ -24,12 +28,16 @@ struct RiskContext
 
    void Reset()
      {
-      equity               = 0.0;
-      margin_free          = 0.0;
-      risk_per_trade       = 1.0;
-      min_rr               = 1.5;
-      min_stop_pts         = 10.0;
-      max_margin_usage_pct = 50.0;
+      equity                  = 0.0;
+      margin_free             = 0.0;
+      risk_per_trade          = 1.0;
+      min_rr                  = 1.5;
+      min_stop_pts            = 10.0;
+      max_margin_usage_pct    = 50.0;
+      distance_unit           = DU_Auto;
+      max_volume_cap          = 0.0;
+      require_integer_volume  = false;
+      round_turn_cost_per_lot = 0.0;
      }
   };
 
@@ -40,6 +48,7 @@ struct SizingDecision
    double  sl_price;
    double  tp_price;
    double  rr;
+   double  risk_amount;
 
    SizingDecision()
      {
@@ -49,10 +58,11 @@ struct SizingDecision
    void Reset()
      {
       ret.Reset();
-      lots     = 0.0;
-      sl_price = 0.0;
-      tp_price = 0.0;
-      rr       = 0.0;
+      lots        = 0.0;
+      sl_price    = 0.0;
+      tp_price    = 0.0;
+      rr          = 0.0;
+      risk_amount = 0.0;
      }
   };
 

@@ -486,4 +486,21 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
      }
   }
 
+inline int Exec_GetDeferredBrackets(DeferredBracket &out[])
+  {
+   const int n = ArraySize(g_oms_deferred);
+   ArrayResize(out, n);
+   for(int i = 0; i < n; ++i)
+      out[i] = g_oms_deferred[i];
+   return(n);
+  }
+
+inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
+  {
+   const int n = ArraySize(in);
+   ArrayResize(g_oms_deferred, n);
+   for(int i = 0; i < n; ++i)
+      g_oms_deferred[i] = in[i];
+  }
+
 #endif // EXECUTION_RECONCILE_MQH

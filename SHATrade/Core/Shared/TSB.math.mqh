@@ -75,6 +75,18 @@ namespace TSB
       return(value);
      }
 
+   // Resolves the active user-facing distance unit (points vs exchange ticks).
+   inline double DistanceUnit(const SymbolMeta &meta, const DistanceUnitMode mode)
+     {
+      if(mode == DU_Ticks)
+         return(meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+      if(mode == DU_Points)
+         return(meta.point > 0.0 ? meta.point : meta.tick_size);
+      if(meta.tick_size > 0.0 && meta.point > 0.0 && meta.tick_size > (meta.point * 1.0001))
+         return(meta.tick_size);
+      return(meta.point > 0.0 ? meta.point : meta.tick_size);
+     }
+
    // Series-ordered bars[] (bars[0] = newest, bars[n-1] = oldest).
    inline double CalcEMA(const Bar &bars[], const int period, const int shift)
      {

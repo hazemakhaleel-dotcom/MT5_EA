@@ -63,6 +63,30 @@ namespace TSB
       return((long)value / 86400);
      }
 
+   // Pure UTC day-of-week: 0=Sunday .. 5=Friday .. 6=Saturday (1970-01-01 was Thursday=4).
+   inline int DayOfWeek(const datetime value)
+     {
+      if(value <= 0)
+         return(0);
+      return((int)(((((long)value / 86400) + 4) % 7 + 7) % 7));
+     }
+
+   inline string SanitizeKey(const string raw)
+     {
+      string out = "";
+      const int n = StringLen(raw);
+      for(int i = 0; i < n; ++i)
+        {
+         const uint ch = StringGetCharacter(raw, i);
+         const bool ok = ((ch >= '0' && ch <= '9') ||
+                          (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= 'a' && ch <= 'z') ||
+                          ch == '_' || ch == '-');
+         out += (ok ? StringSubstr(raw, i, 1) : "_");
+        }
+      return(out == "" ? "DEFAULT" : out);
+     }
+
    inline string RCToString(const RC code)
      {
       switch(code)
@@ -92,6 +116,8 @@ namespace TSB
       if((mask & HF_ErrorStorm)        != 0) AppendHealthFlag(out, "ERROR_STORM");
       if((mask & HF_ReconcileMismatch) != 0) AppendHealthFlag(out, "RECON_MISMATCH");
       if((mask & HF_DailyDDReached)    != 0) AppendHealthFlag(out, "DAILY_DD");
+      if((mask & HF_TotalDDReached)    != 0) AppendHealthFlag(out, "TOTAL_DD");
+      if((mask & HF_ContractExpiring)  != 0) AppendHealthFlag(out, "EXPIRING");
       if((mask & HF_DataStale)         != 0) AppendHealthFlag(out, "DATA_STALE");
       if((mask & HF_LatencyHigh)       != 0) AppendHealthFlag(out, "LATENCY");
       if((mask & HF_Disconnected)      != 0) AppendHealthFlag(out, "DISCONNECTED");

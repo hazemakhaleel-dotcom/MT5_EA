@@ -25,13 +25,14 @@ enum BracketCheckResult
 
 struct ExecPolicy
   {
-   int        deviation_pts;
-   double     max_spread_pts;
-   FillPolicy filling;
-   bool       auto_filling;
-   int        max_retries;
-   int        retry_backoff_ms;
-   int        fill_poll_ms;
+   int              deviation_pts;
+   double           max_spread_pts;
+   DistanceUnitMode distance_unit;
+   FillPolicy       filling;
+   bool             auto_filling;
+   int              max_retries;
+   int              retry_backoff_ms;
+   int              fill_poll_ms;
 
    ExecPolicy()
      {
@@ -42,6 +43,7 @@ struct ExecPolicy
      {
       deviation_pts    = 10;
       max_spread_pts   = 30.0;
+      distance_unit    = DU_Auto;
       filling          = FP_FOK;
       auto_filling     = true;
       max_retries      = 3;
@@ -86,7 +88,10 @@ struct ExecReport
    ulong         deal_ticket;
    ulong         order_ticket;
    ulong         position_ticket;
+   double        expected_price;
    double        price_filled;
+   double        slippage_price;
+   double        slippage_units;
    double        volume_filled;
    int           attempts;
 
@@ -102,7 +107,10 @@ struct ExecReport
       deal_ticket     = 0;
       order_ticket    = 0;
       position_ticket = 0;
+      expected_price  = 0.0;
       price_filled    = 0.0;
+      slippage_price  = 0.0;
+      slippage_units  = 0.0;
       volume_filled   = 0.0;
       attempts        = 0;
      }

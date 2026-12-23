@@ -8,6 +8,7 @@
 #include "Inputs.mqh"
 #include "AdapterMT5.mqh"
 #include "../../Core/Kernel/RuntimeKernel.mqh"
+#include "Brokers/AMPFuturesBlock.mqh"
 #include "../../Strategies/EMACross/EMACrossStrategy.mqh"
 #include "../../Strategies/Common/MaxHoldExit.mqh"
 

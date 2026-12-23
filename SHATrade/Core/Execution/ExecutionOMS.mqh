@@ -46,6 +46,18 @@ inline bool Exec_TicketInList(const ulong &tickets[], const ulong ticket)
    return(false);
   }
 
+inline int Exec_DeviationToBrokerPoints(const int dev_units,
+                                        const SymbolMeta &meta,
+                                        const DistanceUnitMode mode)
+  {
+   if(dev_units <= 0)
+      return(0);
+   if(meta.point <= 0.0)
+      return(dev_units);
+   const double unit = TSB::DistanceUnit(meta, mode);
+   return(MathMax(0, (int)MathRound(((double)dev_units * unit) / meta.point)));
+  }
+
 // Risk-adding operation: ALWAYS rejected immediately when Kill is active.
 inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
   {
@@ -80,11 +92,11 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(pol.max_spread_pts > 0.0 && mkt.spread_pts > pol.max_spread_pts)
+   if(pol.max_spread_pts > 0.0 && mkt.spread_units > pol.max_spread_pts)
      {
       report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE");
-      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SPREAD spread=%.1f max=%.1f",
-                 req.sig.symbol, mkt.spread_pts, pol.max_spread_pts));
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SPREAD spread=%.2f max=%.2f",
+                 req.sig.symbol, mkt.spread_units, pol.max_spread_pts));
       return(report);
      }
 
@@ -138,6 +150,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    const int max_attempts = MathMax(1, pol.max_retries + 1);
    SendResult last_res;
+   double sent_expected_px = 0.0;
 
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
@@ -159,12 +172,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                           : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
       send.sl           = (defer_bracket ? 0.0 : norm_sl);
       send.tp           = (defer_bracket ? 0.0 : norm_tp);
-      send.deviation    = pol.deviation_pts;
+      send.deviation    = Exec_DeviationToBrokerPoints(pol.deviation_pts, mkt.meta, pol.distance_unit);
       send.magic        = req.magic;
       send.comment      = req.comment;
       send.filling      = pol.filling;
       send.auto_filling = pol.auto_filling;
       send.expiration   = req.expiration;
+      sent_expected_px  = send.price;
 
       last_res.Reset();
       report.ret = Platform_SendOrder(send, last_res);
@@ -222,7 +236,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
       if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
          break;
-      if(pol.max_spread_pts > 0.0 && mkt.spread_pts > pol.max_spread_pts)
+      if(pol.max_spread_pts > 0.0 && mkt.spread_units > pol.max_spread_pts)
         {
          report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE_RETRY");
          break;
@@ -250,6 +264,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    report.deal_ticket     = last_res.deal_ticket;
    report.order_ticket    = last_res.order_ticket;
    report.position_ticket = last_res.position_ticket;
+   report.expected_price  = sent_expected_px;
    report.price_filled    = last_res.price_filled;
    report.volume_filled   = last_res.volume_filled;
 
@@ -261,11 +276,21 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
+   if(!is_pending && report.price_filled > 0.0 && sent_expected_px > 0.0)
+     {
+      const double adverse   = (is_long ? (report.price_filled - sent_expected_px) : (sent_expected_px - report.price_filled));
+      const double dist_unit = TSB::DistanceUnit(mkt.meta, pol.distance_unit);
+      report.slippage_price  = adverse;
+      report.slippage_units  = (dist_unit > 0.0 ? (adverse / dist_unit) : 0.0);
+      State_RecordSlippage(report.slippage_units);
+     }
+
    Exec_MarkDirty();
    const double logged_vol = (report.volume_filled > 0.0 ? report.volume_filled : req.lots);
-   Kernel_Log("ORDER_SUBMIT", StringFormat("sym=%s side=%s lots=%.2f price=%.5f order=%llu deal=%llu pos=%llu partial=%d",
+   Kernel_Log("ORDER_SUBMIT", StringFormat("sym=%s side=%s lots=%.2f exp=%.5f price=%.5f slip=%.2f order=%llu deal=%llu pos=%llu partial=%d",
               req.sig.symbol, (is_long ? "LONG" : "SHORT"), logged_vol,
-              report.price_filled, report.order_ticket, report.deal_ticket, report.position_ticket,
+              report.expected_price, report.price_filled, report.slippage_units,
+              report.order_ticket, report.deal_ticket, report.position_ticket,
               (last_res.partial_fill ? 1 : 0)));
 
    if(last_res.partial_fill)
@@ -448,7 +473,13 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
 
-   const int dev = (deviation_pts >= 0 ? deviation_pts : g_exec_policy.deviation_pts);
+   int dev = (deviation_pts >= 0 ? deviation_pts : g_exec_policy.deviation_pts);
+   if(deviation_pts < 0 && symbol != "")
+     {
+      SymbolMeta close_meta;
+      if(Market_GetCachedMeta(symbol, Platform_GetServerTime(), close_meta))
+         dev = Exec_DeviationToBrokerPoints(dev, close_meta, g_exec_policy.distance_unit);
+     }
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
 

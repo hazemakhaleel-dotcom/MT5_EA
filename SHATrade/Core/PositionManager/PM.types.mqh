@@ -33,6 +33,8 @@ enum ENUM_PM_TrailSkip
 struct PMTrailConfig
   {
    ENUM_PM_TrailMode mode;
+   DistanceUnitMode  distance_unit;
+   TriggerPriceMode  trigger_price_mode;
    double            be_trigger_r;
    double            be_buffer_pts;
    double            fixed_pts;
@@ -51,6 +53,8 @@ struct PMTrailConfig
    void Reset()
      {
       mode                = PM_TRAIL_NONE;
+      distance_unit       = DU_Auto;
+      trigger_price_mode  = TPM_BidAsk;
       be_trigger_r        = 1.0;
       be_buffer_pts       = 5.0;
       fixed_pts           = 150.0;

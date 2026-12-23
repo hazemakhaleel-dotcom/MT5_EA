@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.00"
-#property description "SHATrade v4.0 Two-Bucket Portable Modular EA"
+#property version     "4.20"
+#property description "SHATrade v4.2 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
 
@@ -12,42 +12,90 @@
 CEMACrossStrategy g_strategy_ema;
 CExitMaxHoldBars  g_exit_max_hold;
 
+void BuildAMPConfig(AMPFuturesConfig &amp)
+  {
+   amp.Reset();
+   amp.enabled                 = INP_AMPEnable;
+   amp.apply_margin_cutoff     = INP_AMPApplyMarginCutoff;
+   amp.entry_cutoff_hour       = INP_AMPEntryCutoffHour;
+   amp.entry_cutoff_min        = INP_AMPEntryCutoffMin;
+   amp.flatten_hour            = INP_AMPFlattenHour;
+   amp.flatten_min             = INP_AMPFlattenMin;
+   amp.cme_break_start_hour    = INP_AMPBreakStartHour;
+   amp.cme_break_start_min     = INP_AMPBreakStartMin;
+   amp.cme_break_end_hour      = INP_AMPBreakEndHour;
+   amp.cme_break_end_min       = INP_AMPBreakEndMin;
+   amp.server_to_ct_offset_min = INP_AMPServerToCTOffsetMin;
+   amp.margin_safety_mult      = INP_AMPMarginSafetyMult;
+   amp.min_margin_per_contract = INP_AMPMinMarginPerCtr;
+   amp.use_resting_limit_tp    = INP_AMPUseRestingLimitTP;
+   amp.expiry_block_days       = INP_AMPExpiryBlockDays;
+   amp.expiry_flatten_hours    = INP_AMPExpiryFlattenHrs;
+  }
+
 void BuildKernelConfig(KernelConfig &cfg)
   {
    cfg.Reset();
    cfg.symbol                   = INP_KernelSymbol;
    cfg.timeframe                = MT5_ToTimeframe(INP_KernelTimeframe);
+   cfg.asset_class              = INP_KernelAssetClass;
+   cfg.distance_unit            = INP_KernelDistanceUnit;
    cfg.use_timer                = INP_KernelUseTimer;
    cfg.timer_ms                 = INP_KernelTimerMs;
    cfg.entry_on_new_bar_only    = INP_KernelEntryOnNewBarOnly;
    cfg.log_to_file              = INP_KernelLogToFile;
+   // Disable disk persistence in Strategy Tester so runs remain isolated.
+   cfg.persist_state            = (INP_KernelPersistState && MQLInfoInteger(MQL_TESTER) == 0);
    cfg.start_paused             = INP_KernelStartPaused;
    cfg.start_kill               = INP_KernelStartKill;
    cfg.magic_base               = INP_KernelMagicBase;
    cfg.filter_magic             = INP_KernelFilterMagic;
 
-   cfg.market_cfg.default_bars       = INP_MarketDefaultBars;
-   cfg.market_cfg.meta_cache_sec     = INP_MarketMetaCacheSec;
-   cfg.market_cfg.use_session_filter = INP_MarketUseSessionFilter;
-   cfg.market_cfg.session_start_hour = INP_MarketSessionStartHour;
-   cfg.market_cfg.session_end_hour   = INP_MarketSessionEndHour;
-   cfg.market_cfg.max_stale_sec      = INP_MarketMaxStaleSec;
+   cfg.market_cfg.default_bars           = INP_MarketDefaultBars;
+   cfg.market_cfg.meta_cache_sec         = INP_MarketMetaCacheSec;
+   cfg.market_cfg.use_session_filter     = INP_MarketUseSessionFilter;
+   cfg.market_cfg.session_start_hour     = INP_MarketSessionStartHour;
+   cfg.market_cfg.session_start_min      = INP_MarketSessionStartMin;
+   cfg.market_cfg.session_end_hour       = INP_MarketSessionEndHour;
+   cfg.market_cfg.session_end_min        = INP_MarketSessionEndMin;
+   cfg.market_cfg.use_entry_cutoff       = INP_MarketUseEntryCutoff;
+   cfg.market_cfg.entry_cutoff_hour      = INP_MarketEntryCutoffHour;
+   cfg.market_cfg.entry_cutoff_min       = INP_MarketEntryCutoffMin;
+   cfg.market_cfg.use_daily_break        = INP_MarketUseDailyBreak;
+   cfg.market_cfg.daily_break_start_hour = INP_MarketBreakStartHour;
+   cfg.market_cfg.daily_break_start_min  = INP_MarketBreakStartMin;
+   cfg.market_cfg.daily_break_end_hour   = INP_MarketBreakEndHour;
+   cfg.market_cfg.daily_break_end_min    = INP_MarketBreakEndMin;
+   cfg.market_cfg.flatten_friday_only    = INP_MarketFlattenFriOnly;
+   cfg.market_cfg.friday_flatten_hour    = INP_MarketFriFlattenHour;
+   cfg.market_cfg.friday_flatten_min     = INP_MarketFriFlattenMin;
+   cfg.market_cfg.session_tz_offset_min  = INP_MarketTzOffsetMin;
+   cfg.market_cfg.expiry_block_days      = INP_MarketExpiryBlockDays;
+   cfg.market_cfg.expiry_flatten_hours   = INP_MarketExpiryFlattenHrs;
+   cfg.market_cfg.max_stale_sec          = INP_MarketMaxStaleSec;
 
    cfg.state_cfg.log_telemetry          = INP_StateLogTelemetry;
    cfg.state_cfg.telemetry_interval_sec = INP_StateTelemetrySec;
    cfg.state_cfg.max_daily_dd_pct       = INP_StateMaxDailyDDPct;
    cfg.state_cfg.kill_on_daily_dd       = INP_StateKillOnDailyDD;
+   cfg.state_cfg.max_total_dd_pct       = INP_StateMaxTotalDDPct;
+   cfg.state_cfg.kill_on_total_dd       = INP_StateKillOnTotalDD;
    cfg.state_cfg.error_storm_count      = INP_StateErrorStormCount;
    cfg.state_cfg.latency_warn_ms        = INP_StateLatencyWarnMs;
 
-   cfg.risk_per_trade_pct = INP_RiskPerTradePct;
-   cfg.min_rr             = INP_MinRiskReward;
-   cfg.min_stop_pts       = INP_RiskMinStopPts;
-   cfg.max_margin_pct     = INP_RiskMaxMarginPct;
+   cfg.risk_per_trade_pct      = INP_RiskPerTradePct;
+   cfg.min_rr                  = INP_MinRiskReward;
+   cfg.min_stop_pts            = INP_RiskMinStopPts;
+   cfg.max_margin_pct          = INP_RiskMaxMarginPct;
+   cfg.max_volume_cap          = INP_RiskMaxVolumeCap;
+   cfg.require_integer_volume  = INP_RiskRequireIntVol;
+   cfg.round_turn_cost_per_lot = INP_RiskRoundTurnCost;
 
-   cfg.portfolio_max_concurrent = INP_PortfolioMaxConcurrent;
-   cfg.portfolio_max_per_symbol = INP_PortfolioMaxPerSymbol;
-   cfg.portfolio_allow_hedging  = INP_PortfolioAllowHedgingSymbol;
+   cfg.portfolio_max_concurrent        = INP_PortfolioMaxConcurrent;
+   cfg.portfolio_max_per_symbol        = INP_PortfolioMaxPerSymbol;
+   cfg.portfolio_max_open_risk_pct     = INP_PortfolioMaxOpenRiskPct;
+   cfg.portfolio_allow_hedging         = INP_PortfolioAllowHedgingSymbol;
+   cfg.enforce_single_strategy_netting = INP_PortfolioSingleStratNet;
 
    cfg.exec_pol.deviation_pts    = INP_ExecMaxDeviationPts;
    cfg.exec_pol.max_spread_pts   = INP_ExecMaxSpreadPts;
@@ -58,6 +106,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.exec_pol.fill_poll_ms     = INP_ExecFillPollMs;
 
    cfg.pm_cfg.trail.mode                = INP_PMTrailMode;
+   cfg.pm_cfg.trail.trigger_price_mode  = INP_PMTriggerPriceMode;
    cfg.pm_cfg.trail.be_trigger_r        = INP_PMBETriggerR;
    cfg.pm_cfg.trail.be_buffer_pts       = INP_PMBEBufferPts;
    cfg.pm_cfg.trail.fixed_pts           = INP_PMTrailFixedPts;
@@ -73,6 +122,8 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.default_pending_ttl_sec   = INP_PMDefaultPendingTTLSec;
    cfg.pm_cfg.flatten_on_session_end    = INP_PMFlattenOnSessionEnd;
    cfg.pm_cfg.allow_hedging             = INP_PortfolioAllowHedgingSymbol;
+
+   Kernel_ApplyAssetClassProfile(cfg);
   }
 
 void ConfigureDefaultPlugins()
@@ -102,6 +153,13 @@ int OnInit()
 
    KernelConfig cfg;
    BuildKernelConfig(cfg);
+   if(INP_AMPEnable)
+     {
+      AMPFuturesConfig amp;
+      BuildAMPConfig(amp);
+      AMP_ApplyConfig(cfg, amp);
+      AMP_Bind(amp);
+     }
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
@@ -109,7 +167,10 @@ int OnInit()
    Signals_RegisterExit(GetPointer(g_exit_max_hold));
 
    if(!Kernel_Init(cfg))
+     {
+      AMP_Unbind();
       return(INIT_FAILED);
+     }
 
    if(cfg.use_timer && cfg.timer_ms > 0)
      {
@@ -125,6 +186,7 @@ void OnDeinit(const int reason)
    EventKillTimer();
    Kernel_Deinit(reason);
    Signals_ClearAll();
+   AMP_Unbind();
   }
 
 void OnTick()

@@ -123,6 +123,23 @@ inline void PM_ResetForcedBackoff()
    g_pm_force_backoff_sec = 2;
   }
 
+inline int PM_ExportTracks(PMPositionTrack &out[])
+  {
+   const int n = ArraySize(g_pm_tracks);
+   ArrayResize(out, n);
+   for(int i = 0; i < n; ++i)
+      out[i] = g_pm_tracks[i];
+   return(n);
+  }
+
+inline void PM_RestoreTracks(const PMPositionTrack &in[])
+  {
+   const int n = ArraySize(in);
+   ArrayResize(g_pm_tracks, n);
+   for(int i = 0; i < n; ++i)
+      g_pm_tracks[i] = in[i];
+  }
+
 inline void PM_ClearState()
   {
    ArrayResize(g_pm_tracks, 0);
@@ -188,9 +205,17 @@ inline bool PM_Step(const string symbol,
       return(true);
      }
    if(cfg.flatten_on_session_end && mkt.data_valid && mkt.broker_session_open &&
-      !mkt.session_open && Exec_HasOpenExposure(symbol))
+      mkt.flatten_window_active && Exec_HasOpenExposure(symbol))
      {
       PM_ExecuteForcedWithBackoff(symbol, XR_SessionEnd, "SESSION_CLOSED", clock_now);
+      res.worked = true;
+      PM_PruneTracks();
+      return(true);
+     }
+   if(mkt.data_valid && mkt.broker_session_open &&
+      mkt.expiry_flatten_active && Exec_HasOpenExposure(symbol))
+     {
+      PM_ExecuteForcedWithBackoff(symbol, XR_ContractExpiry, "CONTRACT_EXPIRING", clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);

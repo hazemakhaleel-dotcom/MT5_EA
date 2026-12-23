@@ -116,9 +116,10 @@ struct SymbolMeta
    double lot_step;
    double min_lot;
    double max_lot;
-   int    stop_level_pts;
-   int    freeze_level_pts;
-   bool   trading_allowed;
+   int      stop_level_pts;
+   int      freeze_level_pts;
+   bool     trading_allowed;
+   datetime expiration_time;
 
    SymbolMeta()
      {
@@ -140,6 +141,7 @@ struct SymbolMeta
       stop_level_pts   = 0;
       freeze_level_pts = 0;
       trading_allowed  = false;
+      expiration_time  = 0;
      }
   };
 
@@ -148,6 +150,7 @@ struct TickInfo
    datetime time;
    double   bid;
    double   ask;
+   double   last;
    ulong    latency_ms;
    bool     valid;
 
@@ -161,6 +164,7 @@ struct TickInfo
       time       = 0;
       bid        = 0.0;
       ask        = 0.0;
+      last       = 0.0;
       latency_ms = 0;
       valid      = false;
      }
@@ -172,9 +176,15 @@ struct MarketSnapshot
    datetime          time;
    double            bid;
    double            ask;
+   double            last;
    double            spread_pts;
+   double            spread_units;
    bool              broker_session_open;
    bool              session_open;
+   bool              entry_window_open;
+   bool              flatten_window_active;
+   bool              contract_expiring;
+   bool              expiry_flatten_active;
    bool              data_valid;
    ulong             latency_ms;
    AccountMarginMode account_mode;
@@ -187,16 +197,22 @@ struct MarketSnapshot
 
    void Reset()
      {
-      symbol              = "";
-      time                = 0;
-      bid                 = 0.0;
-      ask                 = 0.0;
-      spread_pts          = 0.0;
-      broker_session_open = false;
-      session_open        = false;
-      data_valid          = false;
-      latency_ms          = 0;
-      account_mode        = AM_Netting;
+      symbol                = "";
+      time                  = 0;
+      bid                   = 0.0;
+      ask                   = 0.0;
+      last                  = 0.0;
+      spread_pts            = 0.0;
+      spread_units          = 0.0;
+      broker_session_open   = false;
+      session_open          = false;
+      entry_window_open     = false;
+      flatten_window_active = false;
+      contract_expiring     = false;
+      expiry_flatten_active = false;
+      data_valid            = false;
+      latency_ms            = 0;
+      account_mode          = AM_Netting;
       meta.Reset();
      }
   };
@@ -219,7 +235,8 @@ enum ExitReason
    XR_DailyDD          = 6,
    XR_ErrorStorm       = 7,
    XR_SessionEnd       = 8,
-   XR_BracketEmergency = 9
+   XR_BracketEmergency = 9,
+   XR_ContractExpiry   = 10
   };
 
 // Unified entry signal / order candidate DTO.

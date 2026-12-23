@@ -49,6 +49,7 @@ void OnStart()
    rc.min_rr               = 1.5;
    rc.min_stop_pts         = 100.0; // 100 points = 0.00100 (10 ticks)
    rc.max_margin_usage_pct = 50.0;
+   rc.distance_unit        = DU_Points;
 
    // 1. Valid long: SL 104 pts below entry rounds to 1.09900 (10 ticks = $100/lot -> 1.00 lot).
    EntrySignal c_ok;

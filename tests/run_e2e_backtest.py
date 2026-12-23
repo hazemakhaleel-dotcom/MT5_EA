@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.0 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.2 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
-  1. Strict DAG + Bucket 1 Portability Gate (zero MT5 leaks in Core/ & Strategies/)
+  1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 5 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 33 E2E Kernel stress, regression & portability scenarios (incl. mock adapter swap, IStrategy hot-swap, coexistence)
+  3. 42 E2E Kernel stress, regression, persistence, multi-asset futures, AMP & portability scenarios
   4. 9 real historical FX backtests across M1, M15, H1, H4, D1 (EURUSD, GBPUSD, USDJPY)
 """
 import os
@@ -36,10 +36,10 @@ STRATEGY_ALLOWED_CORE = {"Shared", "MarketPlatform", "Signals"}
 DTO_NAMES = (
     "Bar|TradeEvent|SymbolMeta|TickInfo|MarketSnapshot|EntrySignal|ExitAdvice|PositionInfo|"
     "OrderInfo|SendRequest|SendResult|DealInfo|StateConfig|Telemetry|"
-    "MarketConfig|RiskContext|SizingDecision|OrderIntent|ExecPolicy|"
+    "MarketConfig|MarketMetaEntry|MarketSessionEntry|RiskContext|SizingDecision|OrderIntent|ExecPolicy|"
     "ExecRequest|ExecReport|DeferredBracket|ReconcileReport|PortfolioState|"
     "PortfolioDecision|PMTrailConfig|PMConfig|PMPositionTrack|PMTrailDecision|"
-    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|MaxHoldConfig|RetInfo"
+    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|MaxHoldConfig|RetInfo|AMPFuturesConfig"
 )
 
 static_errors = []
@@ -77,7 +77,7 @@ def block_layer(path: Path):
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.0) ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.2) ===")
     guards = {}
     graph = {}
 
@@ -117,7 +117,7 @@ def static_checks(files):
         (r"\bTimeCurrent\s*\(|\bTimeTradeServer\s*\(|\bTimeToStruct\s*\(|\bTimeToString\s*\(|\bTimeLocal\s*\(|\bTimeGMT\s*\(", "MT5 time API"),
         (r"\bPeriodSeconds\s*\(|\bGetTickCount\s*\(|\bGetMicrosecondCount\s*\(", "MT5 timing API"),
         (r"\bTIME_DATE\b|\bTIME_SECONDS\b", "MT5 TIME_* enum"),
-        (r"\bFileOpen\b|\bFileWrite\b|\bFileFlush\b|\bFileClose\b|\bFolderCreate\b", "MT5 file I/O API"),
+        (r"\bFileOpen\b|\bFileWrite\b|\bFileWriteString\b|\bFileReadString\b|\bFileIsEnding\b|\bFileMove\b|\bFileDelete\b|\bFileIsExist\b|\bFileFlush\b|\bFileClose\b|\bFolderCreate\b", "MT5 file I/O API"),
         (r"\bPrintFormat\s*\(|\bPrint\s*\(|\bComment\s*\(|\bAlert\s*\(|\bSendNotification\s*\(|\bSendMail\s*\(|\bWebRequest\s*\(", "MT5 UI/Print/Net API"),
         (r"\bGlobalVariable\w+\s*\(|\bObject(Create|Delete|Find|Set\w*|Get\w*|Move|Name|Total)\s*\(", "MT5 GlobalVariable/Object API"),
         (r"\b(ChartID|ChartSymbol|ChartPeriod|ChartRedraw)\s*\(", "MT5 Chart API"),
@@ -130,7 +130,7 @@ def static_checks(files):
         (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/position enum"),
         (r"\bTRADE_RETCODE_\w+\b|\bTRADE_TRANSACTION_\w+\b", "MT5 trade retcode/transaction enum"),
         (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
-        (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b", "Platform/MT5 symbol"),
+        (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b|\bAMPFutures\w*|\bAMP_", "Platform/MT5/AMP symbol"),
         (r"\bPlatform/MT5\b", "Platform/MT5 path"),
     ]
 
@@ -259,7 +259,8 @@ def mql5_to_cpp(code):
         code = code[:m.start()] + rep + code[m.end():]
 
     for ptr in ("g_entry_blocks\\[[^\\]]+\\]", "g_exit_blocks\\[[^\\]]+\\]", "g_strategies\\[[^\\]]+\\]",
-                "g_platform_adapter", "g_log_sink", "strategy", "entry_blk", "exit_blk", "block"):
+                "g_platform_adapter", "g_log_sink", "g_state_store", "m_inner",
+                "strategy", "entry_blk", "exit_blk", "block"):
         code = re.sub(rf"\b({ptr})\.", r"\1->", code)
 
     code = re.sub(
@@ -376,7 +377,54 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     g_env().margin_free = 10000.0;
     g_env().calc_pnl = false;
     g_env().commission_per_lot = 0.0;
+    AMP_Unbind();
     PlatformMT5_Bind();
+    INP_KernelAssetClass        = AC_Auto;
+    INP_KernelDistanceUnit      = DU_Auto;
+    INP_KernelPersistState      = true;
+    INP_MarketUseSessionFilter  = false;
+    INP_MarketSessionStartHour  = 0;
+    INP_MarketSessionStartMin   = 0;
+    INP_MarketSessionEndHour    = 24;
+    INP_MarketSessionEndMin     = 0;
+    INP_MarketUseEntryCutoff    = false;
+    INP_MarketEntryCutoffHour   = 0;
+    INP_MarketEntryCutoffMin    = 0;
+    INP_MarketUseDailyBreak     = false;
+    INP_MarketBreakStartHour    = 16;
+    INP_MarketBreakStartMin     = 0;
+    INP_MarketBreakEndHour      = 17;
+    INP_MarketBreakEndMin       = 0;
+    INP_MarketFlattenFriOnly    = false;
+    INP_MarketFriFlattenHour    = -1;
+    INP_MarketFriFlattenMin     = 0;
+    INP_MarketTzOffsetMin       = 0;
+    INP_MarketExpiryBlockDays   = 0;
+    INP_MarketExpiryFlattenHrs  = 0;
+    INP_StateMaxTotalDDPct      = 0.0;
+    INP_StateKillOnTotalDD      = false;
+    INP_RiskMaxVolumeCap        = 0.0;
+    INP_RiskRequireIntVol       = false;
+    INP_RiskRoundTurnCost       = 0.0;
+    INP_PortfolioMaxOpenRiskPct = 0.0;
+    INP_PortfolioSingleStratNet = false;
+    INP_PMTriggerPriceMode      = TPM_BidAsk;
+    INP_AMPEnable               = false;
+    INP_AMPApplyMarginCutoff    = true;
+    INP_AMPEntryCutoffHour      = 15;
+    INP_AMPEntryCutoffMin       = 30;
+    INP_AMPFlattenHour          = 15;
+    INP_AMPFlattenMin           = 45;
+    INP_AMPBreakStartHour       = 16;
+    INP_AMPBreakStartMin        = 0;
+    INP_AMPBreakEndHour         = 17;
+    INP_AMPBreakEndMin          = 0;
+    INP_AMPServerToCTOffsetMin  = 0;
+    INP_AMPMarginSafetyMult     = 2.0;
+    INP_AMPMinMarginPerCtr      = 0.0;
+    INP_AMPUseRestingLimitTP    = false;
+    INP_AMPExpiryBlockDays      = 3;
+    INP_AMPExpiryFlattenHrs     = 24;
 }
 
 static std::vector<MqlRates> LoadCSV(const string& path) {
@@ -1549,6 +1597,514 @@ static void RunScenarios() {
 
         ECheck(dedup_ok && keep_sltp,
                "E2E-33: TIMEOUT-but-filled recovers without duplicate send; RC_SKIPPED rearm preserves broker SL/TP");
+    }
+
+    // 34. Bucket 1 #1: Crash/restart state persistence (CMockStateStore + CStateStoreMT5 atomic save/load).
+    {
+        struct CMockStateStore : public IStateStore {
+            std::map<string, string> kv;
+            bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
+            bool Load(const string key, string &payload) override {
+                auto it = kv.find(key);
+                if (it == kv.end()) return false;
+                payload = it->second;
+                return true;
+            }
+            bool Remove(const string key) override { return kv.erase(key) > 0; }
+        };
+
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        CMockStateStore store;
+        StateStore_Set(&store);
+
+        datetime day1 = 1735689600; // 2025-01-01 00:00 UTC (Wed)
+        g_env().server_time = day1 + 3600;
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().margin_free = 10000.0;
+
+        MockPos mp;
+        mp.ticket = 7771; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 0.0; mp.tp = 0.0;
+        mp.time = day1; mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(mp);
+
+        KernelConfig kcfg; kcfg.Reset();
+        kcfg.symbol = "EURUSD"; kcfg.timeframe = TF_H1; kcfg.persist_state = true;
+        kcfg.state_cfg.max_daily_dd_pct = 5.0; kcfg.state_cfg.max_total_dd_pct = 10.0;
+        kcfg.magic_base = TSB_MAGIC_BASE;
+        Kernel_Init(kcfg);
+
+        // Push equity to peak 12000 then drop to 10500 (12.5% total DD; >=5% daily DD if day_start=10000 -> wait: drop to 9000 for daily DD!).
+        g_env().equity = 12000.0; g_env().balance = 12000.0;
+        Kernel_RunCycle(false);
+        g_env().equity = 9400.0; g_env().balance = 9400.0;
+        Kernel_RunCycle(false);
+        g_env().connected = 0; // keep MockPos 7771 open across offline kill/crash
+        Kernel_TriggerKill("CRASH_TEST");
+
+        MqlArray<PMPositionTrack> trks; trks.resize(1);
+        trks[0].Reset(); trks[0].ticket = 7771; trks[0].initial_risk_dist = 0.00250; trks[0].be_applied = true;
+        PM_RestoreTracks(trks);
+        Exec_MarkBracketDeferred(7771, "EURUSD", 1.09800, 1.10600, 0.0, 0.0);
+        Kernel_Deinit(0);
+
+        // Same-day restart preserves daily DD latch, total DD latch, peak, kill, track, deferred bracket.
+        g_env().connected = 1;
+        g_env().server_time = day1 + 7200;
+        g_env().equity = 9600.0; g_env().balance = 9600.0;
+        Kernel_Init(kcfg);
+        Telemetry st1; State_Get(st1);
+        MqlArray<PMPositionTrack> exp_t; PM_ExportTracks(exp_t);
+        MqlArray<DeferredBracket> exp_d; Exec_GetDeferredBrackets(exp_d);
+        bool same_day_ok = (MathAbs(st1.peak_equity - 12000.0) < 1e-6 &&
+                            MathAbs(st1.day_start_equity - 10000.0) < 1e-6 &&
+                            State_HasHealth((uint)HF_DailyDDReached) &&
+                            State_HasHealth((uint)HF_TotalDDReached) &&
+                            st1.kill_active && st1.kill_reason == "CRASH_TEST" &&
+                            exp_t.size() == 1 && exp_t[0].be_applied &&
+                            MathAbs(exp_t[0].initial_risk_dist - 0.00250) < 1e-7 &&
+                            exp_d.size() == 1 && exp_d[0].ticket == 7771);
+        Kernel_Deinit(0);
+
+        // Next-day restart clears DailyDD latch while preserving peak, TotalDD, Kill, track, deferred.
+        g_env().server_time = day1 + 86400 + 600;
+        g_env().equity = 9700.0; g_env().balance = 9700.0;
+        Kernel_Init(kcfg);
+        Telemetry st2; State_Get(st2);
+        bool next_day_ok = (!State_HasHealth((uint)HF_DailyDDReached) &&
+                            MathAbs(st2.peak_equity - 12000.0) < 1e-6 &&
+                            State_HasHealth((uint)HF_TotalDDReached) &&
+                            st2.kill_active);
+        Kernel_Deinit(0);
+
+        // Also test CStateStoreMT5 atomic file save/load via Main.mq5 when is_tester == 0.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        INP_KernelSymbol = "EURUSD";
+        INP_KernelPersistState = true;
+        INP_StateMaxTotalDDPct = 10.0;
+        INP_KernelUseTimer = false;
+        g_env().equity = 10000.0; g_env().balance = 10000.0;
+        OnInit();
+        g_env().equity = 11000.0; g_env().balance = 11000.0;
+        Kernel_Tick();
+        g_env().equity = 9800.0; g_env().balance = 9800.0;
+        Kernel_Tick();
+        OnDeinit(0);
+
+        const string dat_key = "state/shatrade_EURUSD_900000.dat";
+        const string tmp_key = "state/shatrade_EURUSD_900000.tmp";
+        bool file_atomic_ok = (g_env().files.count(dat_key) == 1 && g_env().files.count(tmp_key) == 0);
+        g_env().equity = 9900.0; g_env().balance = 9900.0;
+        OnInit();
+        Telemetry st3; State_Get(st3);
+        bool mt5_restore_ok = (file_atomic_ok && MathAbs(st3.peak_equity - 11000.0) < 1e-6 &&
+                               State_HasHealth((uint)HF_TotalDDReached));
+        OnDeinit(0);
+        INP_StateMaxTotalDDPct = 0.0;
+
+        ECheck(same_day_ok && next_day_ok && mt5_restore_ok,
+               "E2E-34: state persistence (CMockStateStore + atomic CStateStoreMT5) preserves latches/tracks across restart & rolls daily DD");
+    }
+
+    // 35. Bucket 1 #2: Peak-equity Total DD latch + Kill + ResetTotalDD, and Portfolio Total Open Risk % cap.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        datetime d0 = 1735689600;
+        StateConfig sc; sc.Reset();
+        sc.max_daily_dd_pct = 0.0; sc.max_total_dd_pct = 10.0; sc.kill_on_total_dd = true;
+        State_Init(sc, 10000.0, d0);
+        State_UpdateAccount(12000.0, d0 + 60);
+        State_UpdateAccount(10600.0, d0 + 120); // 11.67% below 12000 peak
+        bool latched = (State_HasHealth((uint)HF_TotalDDReached) && State_IsKillActive());
+        State_UpdateAccount(10700.0, d0 + 86400 + 60); // next day must stay latched
+        bool stayed_next_day = State_HasHealth((uint)HF_TotalDDReached);
+        Kernel_ResetTotalDD("MANUAL");
+        Kernel_ClearKill("MANUAL");
+        Telemetry st; State_Get(st);
+        bool reset_ok = (!State_HasHealth((uint)HF_TotalDDReached) && !st.kill_active &&
+                         MathAbs(st.peak_equity - 10700.0) < 1e-6);
+
+        // Portfolio total open risk cap: BE position = 0 risk; loss-side position consumes budget.
+        SymbolMeta meta; meta.Reset();
+        meta.symbol = "EURUSD"; meta.digits = 5; meta.point = 0.00001;
+        meta.tick_size = 0.00001; meta.tick_value = 1.0; meta.tick_value_loss = 1.0;
+
+        MqlArray<PositionInfo> ex; ex.resize(1);
+        ex[0].Reset(); ex[0].ticket = 1; ex[0].symbol = "EURUSD"; ex[0].is_long = true;
+        ex[0].volume = 1.0; ex[0].open_price = 1.10000; ex[0].sl = 1.09900; // $100 downside risk
+        ex[0].magic = 900001;
+        MqlArray<OrderInfo> pd; pd.resize(0);
+
+        PortfolioState ps; ps.Reset();
+        ps.open_positions = 1; ps.max_concurrent = 3; ps.max_per_symbol = 3;
+        ps.allow_hedging_symbol = true; ps.account_equity = 10000.0;
+        ps.max_total_open_risk_pct = 1.5; // $150 cap
+        ps.open_risk_amount = Risk_CalcPositionRiskAmount(ex[0], meta, 0.0);
+
+        MqlArray<OrderIntent> intents; intents.resize(1);
+        intents[0].Reset(); intents[0].sig.symbol = "GBPUSD"; intents[0].sig.side = ES_Long;
+        intents[0].sig.strength_0_100 = 80; intents[0].sizing.ret = RetOk("OK");
+        intents[0].sizing.lots = 0.10; intents[0].sizing.risk_amount = 100.0; intents[0].magic = 900002;
+        MqlArray<OrderIntent> app1;
+        int c1 = Portfolio_SelectIntents(intents, ps, ex, pd, app1); // 100 + 100 > 150 -> reject
+
+        ex[0].sl = 1.10000; // moved to BE -> zero downside risk
+        ps.open_risk_amount = Risk_CalcPositionRiskAmount(ex[0], meta, 0.0);
+        MqlArray<OrderIntent> app2;
+        int c2 = Portfolio_SelectIntents(intents, ps, ex, pd, app2); // 0 + 100 <= 150 -> accept
+
+        ECheck(latched && stayed_next_day && reset_ok && c1 == 0 && MathAbs(ps.open_risk_amount) < 1e-9 && c2 == 1,
+               "E2E-35: peak-equity Total DD latches across day rollover & resets; open-risk cap counts loss-side SL only (BE=0)");
+    }
+
+    // 36. Bucket 1 #3: Realized entry slippage (adverse & price improvement) & Telemetry accumulation.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        StateConfig sc; sc.Reset(); State_Init(sc, 10000.0, g_env().server_time);
+        ExecPolicy pol; pol.Reset(); pol.max_retries = 0; pol.max_spread_pts = 50.0; pol.distance_unit = DU_Points;
+        Exec_SetPolicy(pol); Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+
+        g_env().fill_slippage_price = 0.00005; // +5 pts adverse
+        ExecRequest req; req.Reset();
+        req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
+        req.lots = 0.10; req.sl = g_env().bid - 0.00200; req.tp = g_env().bid + 0.00400;
+        req.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        ExecReport r1 = Exec_PlaceEntry(pol, req);
+
+        g_env().fill_slippage_price = -0.00002; // -2 pts price improvement
+        ExecReport r2 = Exec_PlaceEntry(pol, req);
+
+        Telemetry st; State_Get(st);
+        bool slip_ok = (r1.ret.code == RC_OK && r2.ret.code == RC_OK &&
+                        MathAbs(r1.slippage_price - 0.00005) < 1e-7 &&
+                        MathAbs(r1.slippage_units - 5.0) < 1e-3 &&
+                        MathAbs(r2.slippage_units - (-2.0)) < 1e-3 &&
+                        st.slippage_fills == 2 &&
+                        MathAbs(st.cum_slippage_units - 3.0) < 1e-3);
+        ECheck(slip_ok,
+               "E2E-36: realized entry slippage logs adverse & improvement fills into ExecReport and Telemetry");
+    }
+
+    // 37. Bucket 1 #5 + Bucket 2: Minute-precise HH:MM Globex session, entry cutoff, daily break, TZ offset & Friday-only flatten.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        MarketConfig mc; mc.Reset();
+        mc.use_session_filter = true; mc.session_start_hour = 17; mc.session_start_min = 0;
+        mc.session_end_hour = 15; mc.session_end_min = 45;
+        mc.use_entry_cutoff = true; mc.entry_cutoff_hour = 15; mc.entry_cutoff_min = 30;
+        mc.use_daily_break = true; mc.daily_break_start_hour = 16; mc.daily_break_start_min = 0;
+        mc.daily_break_end_hour = 17; mc.daily_break_end_min = 0;
+        mc.session_tz_offset_min = -360; // UTC server -> CT (-6h)
+        mc.flatten_friday_only = false;
+        Market_Configure(mc);
+
+        datetime wed_utc0 = 1735689600; // 2025-01-01 00:00 UTC (Wed)
+        bool s1, e1, f1, s2, e2, f2, s3, e3, f3, s4, e4, f4, s5, e5, f5;
+        Market_EvalSchedule(wed_utc0 + 21 * 3600 + 29 * 60, true, s1, e1, f1); // 15:29 CT
+        Market_EvalSchedule(wed_utc0 + 21 * 3600 + 30 * 60, true, s2, e2, f2); // 15:30 CT
+        Market_EvalSchedule(wed_utc0 + 21 * 3600 + 45 * 60, true, s3, e3, f3); // 15:45 CT
+        Market_EvalSchedule(wed_utc0 + 22 * 3600 + 30 * 60, true, s4, e4, f4); // 16:30 CT (break)
+        Market_EvalSchedule(wed_utc0 + 23 * 3600 + 0  * 60, true, s5, e5, f5); // 17:00 CT
+        bool globex_ok = (s1 && e1 && !f1) && (s2 && !e2 && !f2) && (!s3 && !e3 && f3) &&
+                         (!s4 && !e4 && f4) && (s5 && e5 && !f5);
+
+        // Daytime session with flatten_friday_only=true and friday_flatten_hour=-1 (must NOT flatten Fri morning).
+        mc.session_start_hour = 9; mc.session_start_min = 0;
+        mc.session_end_hour = 16; mc.session_end_min = 0;
+        mc.use_entry_cutoff = false; mc.use_daily_break = false;
+        mc.flatten_friday_only = true; mc.friday_flatten_hour = -1;
+        mc.session_tz_offset_min = 0;
+        Market_Configure(mc);
+        datetime thu_utc0 = wed_utc0 + 86400;
+        datetime fri_utc0 = wed_utc0 + 2 * 86400;
+        bool fs1, fe1, ff1, fs2, fe2, ff2, fs3, fe3, ff3;
+        Market_EvalSchedule(thu_utc0 + 16 * 3600 + 30 * 60, true, fs1, fe1, ff1); // Thu 16:30
+        Market_EvalSchedule(fri_utc0 + 8  * 3600,           true, fs2, fe2, ff2); // Fri 08:00 pre-open
+        Market_EvalSchedule(fri_utc0 + 16 * 3600 + 5 * 60,  true, fs3, fe3, ff3); // Fri 16:05 post-close
+        bool fri_ok = (!ff1 && !ff2 && ff3);
+
+        ECheck(globex_ok && fri_ok,
+               "E2E-37: HH:MM Globex session, 15:30 entry cutoff, 15:45 flatten, 16:00-17:00 break, TZ offset & Friday-only flatten");
+    }
+
+    // 38. Bucket 2: Multi-asset configurable profiles (CME MES futures vs Forex vs Stocks), integer contracts, max cap & RT cost.
+    {
+        KernelConfig fc; fc.Reset(); fc.asset_class = AC_Futures; fc.distance_unit = DU_Auto;
+        Kernel_ApplyAssetClassProfile(fc);
+        KernelConfig fxc; fxc.Reset(); fxc.asset_class = AC_Forex; fxc.distance_unit = DU_Auto;
+        Kernel_ApplyAssetClassProfile(fxc);
+        KernelConfig sc; sc.Reset(); sc.asset_class = AC_Stocks; sc.distance_unit = DU_Auto;
+        Kernel_ApplyAssetClassProfile(sc);
+
+        bool profiles_ok = (fc.distance_unit == DU_Ticks && fc.require_integer_volume &&
+                            fc.enforce_single_strategy_netting && !fc.portfolio_allow_hedging) &&
+                           (fxc.distance_unit == DU_Points && !fxc.require_integer_volume) &&
+                           (sc.distance_unit == DU_Ticks && sc.require_integer_volume &&
+                            sc.enforce_single_strategy_netting);
+
+        SymbolMeta mes; mes.Reset();
+        mes.symbol = "MES"; mes.digits = 2; mes.point = 0.01; mes.tick_size = 0.25;
+        mes.tick_value = 1.25; mes.tick_value_loss = 1.25; mes.lot_step = 1.0;
+        mes.min_lot = 1.0; mes.max_lot = 100.0; mes.trading_allowed = true;
+
+        EntrySignal sig; sig.Reset();
+        sig.symbol = "MES"; sig.side = ES_Long; sig.order_kind = OK_Market;
+        sig.entry_price = 5000.00; sig.sl_price = 4995.00; sig.tp_price = 5010.00; // 20 ticks SL / 40 ticks TP
+
+        RiskContext rc; rc.Reset();
+        rc.equity = 10000.0; rc.risk_per_trade = 1.0; rc.min_rr = 1.5;
+        rc.min_stop_pts = 4.0; rc.distance_unit = DU_Ticks; rc.require_integer_volume = true;
+        SizingDecision s_raw = Risk_BuildOrderWithMeta(rc, sig, mes); // risk=$25/ctr -> 4 ctrs, RR=2.0
+
+        rc.round_turn_cost_per_lot = 5.0; // risk=$30/ctr, reward=$45/ctr -> RR=1.5, 3 ctrs
+        SizingDecision s_cost = Risk_BuildOrderWithMeta(rc, sig, mes);
+
+        rc.max_volume_cap = 2.0; // hard cap -> 2 ctrs, risk_amount=$60
+        SizingDecision s_cap = Risk_BuildOrderWithMeta(rc, sig, mes);
+
+        bool unit_ok = MathAbs(TSB::DistanceUnit(mes, DU_Ticks) - 0.25) < 1e-9;
+        bool sizing_ok = (s_raw.ret.code == RC_OK && MathAbs(s_raw.lots - 4.0) < 1e-9 && MathAbs(s_raw.rr - 2.0) < 1e-6) &&
+                         (s_cost.ret.code == RC_OK && MathAbs(s_cost.lots - 3.0) < 1e-9 && MathAbs(s_cost.rr - 1.5) < 1e-6 &&
+                          MathAbs(s_cost.risk_amount - 90.0) < 1e-6) &&
+                         (s_cap.ret.code == RC_OK && MathAbs(s_cap.lots - 2.0) < 1e-9 && MathAbs(s_cap.risk_amount - 60.0) < 1e-6);
+
+        ECheck(profiles_ok && unit_ok && sizing_ok,
+               "E2E-38: AssetClass profiles (Futures/Forex/Stocks), DU_Ticks, integer sizing, RT-cost R:R/risk & max_volume_cap");
+    }
+
+    // 39. Bucket 2: Contract expiry guard (block + flatten), tick.last + TPM_LastOrBidAsk, single-strategy netting guard.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        g_env().bid = 5002.00; g_env().ask = 5002.25; g_env().last = 5006.00;
+        datetime now = 1735689600;
+        g_env().server_time = now;
+
+        MarketConfig mc; mc.Reset(); mc.expiry_block_days = 3; mc.expiry_flatten_hours = 24;
+        mc.distance_unit = DU_Ticks; Market_Configure(mc); Market_ClearCache();
+        SymbolMeta meta; meta.Reset(); meta.expiration_time = 0;
+        bool exp0_b, exp0_f; Market_EvalExpiry(meta, now, exp0_b, exp0_f);
+        meta.expiration_time = now + 2 * 86400;
+        bool exp2_b, exp2_f; Market_EvalExpiry(meta, now, exp2_b, exp2_f);
+        meta.expiration_time = now + 12 * 3600;
+        bool exp12_b, exp12_f; Market_EvalExpiry(meta, now, exp12_b, exp12_f);
+
+        // Flatten test via PM_Step when expiry_flatten_active.
+        g_env().expiration_time = now + 12 * 3600;
+        MockPos ep; ep.ticket = 5001; ep.symbol = "MES"; ep.type = POSITION_TYPE_BUY;
+        ep.volume = 1.0; ep.open_price = 5000.00; ep.sl = 4995.00; ep.tp = 5015.00;
+        ep.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(ep);
+        StateConfig sc; sc.Reset(); State_Init(sc, 10000.0, now);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        ReconcileReport rep; Exec_Reconcile(rep);
+        MarketSnapshot mkt; Market_Snapshot("MES", mkt, now);
+        PMConfig pmc; pmc.Reset(); PMStepResult pmr;
+        PM_Step("MES", TF_H1, mkt, now, pmc, pmr);
+        bool expiry_ok = (!exp0_b && !exp0_f && exp2_b && !exp2_f && exp12_b && exp12_f &&
+                          g_env().positions.empty());
+
+        // tick.last + TPM_LastOrBidAsk BE trigger (bid=5002 is 0.4R, last=5006 is 1.2R >= 1.0R).
+        PositionInfo lpos; lpos.Reset();
+        lpos.ticket = 5002; lpos.symbol = "MES"; lpos.is_long = true;
+        lpos.open_price = 5000.00; lpos.sl = 4995.00;
+        mkt.bid = 5002.00; mkt.ask = 5002.25; mkt.last = 5006.00; mkt.spread_units = 1.0;
+        mkt.meta.point = 0.01; mkt.meta.tick_size = 0.25; mkt.meta.digits = 2;
+        PMPositionTrack trk; trk.Reset(); trk.ticket = 5002; trk.initial_risk_dist = 5.0;
+        PMTrailConfig tc; tc.Reset();
+        tc.mode = PM_TRAIL_BE_ONLY; tc.distance_unit = DU_Ticks; tc.be_trigger_r = 1.0;
+        tc.be_buffer_pts = 1.0; tc.min_move_pts = 1.0; tc.modify_throttle_sec = 0; tc.max_spread_pts = 10.0;
+        tc.trigger_price_mode = TPM_BidAsk;
+        PMTrailDecision d_ba = PM_ComputeNextSL(lpos, mkt, 0.0, tc, trk, now);
+        tc.trigger_price_mode = TPM_LastOrBidAsk;
+        PMTrailDecision d_last = PM_ComputeNextSL(lpos, mkt, 0.0, tc, trk, now);
+        bool last_ok = (!d_ba.should_modify && d_last.should_modify && d_last.is_be_move &&
+                        MathAbs(d_last.new_sl - 5000.25) < 1e-6);
+
+        // Single-strategy netting guard.
+        MqlArray<PositionInfo> ex; ex.resize(1);
+        ex[0].Reset(); ex[0].ticket = 10; ex[0].symbol = "MES"; ex[0].is_long = true; ex[0].magic = 900001;
+        MqlArray<OrderInfo> pd; pd.resize(0);
+        PortfolioState ps; ps.Reset(); ps.open_positions = 1; ps.max_concurrent = 4; ps.max_per_symbol = 4;
+        ps.allow_hedging_symbol = false; ps.enforce_single_strategy_netting = true;
+        MqlArray<OrderIntent> intents; intents.resize(1);
+        intents[0].Reset(); intents[0].sig.symbol = "MES"; intents[0].sig.side = ES_Long;
+        intents[0].sig.strength_0_100 = 80; intents[0].sizing.ret = RetOk("OK"); intents[0].sizing.lots = 1.0;
+        intents[0].magic = 900002;
+        MqlArray<OrderIntent> out_diff; int n_diff = Portfolio_SelectIntents(intents, ps, ex, pd, out_diff);
+        intents[0].magic = 900001;
+        MqlArray<OrderIntent> out_same; int n_same = Portfolio_SelectIntents(intents, ps, ex, pd, out_same);
+
+        ECheck(expiry_ok && last_ok && n_diff == 0 && n_same == 1,
+               "E2E-39: contract expiry block/flatten, tick.last TPM_LastOrBidAsk BE trigger & single-strategy netting guard");
+    }
+
+    // 40. Bucket 3: AMP Futures block OFF (no-op) vs ON (preset + margin safety multiplier & floor).
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        KernelConfig cfg_off; cfg_off.Reset();
+        AMPFuturesConfig amp; amp.Reset(); amp.enabled = false;
+        AMP_ApplyConfig(cfg_off, amp);
+        AMP_Bind(amp);
+        bool off_ok = (cfg_off.asset_class == AC_Auto && !cfg_off.market_cfg.use_session_filter &&
+                       g_platform_adapter == GetPointer(g_mt5_adapter));
+
+        KernelConfig cfg_on; cfg_on.Reset();
+        amp.enabled = true; amp.margin_safety_mult = 2.0; amp.min_margin_per_contract = 2500.0;
+        AMP_ApplyConfig(cfg_on, amp);
+        AMP_Bind(amp);
+        double mreq_floor = 0.0, mreq_mult = 0.0;
+        // OrderCalcMargin for "MES" returns vol * price * 1000:
+        //   vol=2, price=1.0 -> inner=2000 -> *2 = 4000 -> floor 2*2500 = 5000
+        //   vol=1, price=5.0 -> inner=5000 -> *2 = 10000 -> > floor 2500 -> 10000
+        bool ok_m1 = Platform_CheckMargin("MES", ES_Long, 2.0, 1.0, mreq_floor);
+        bool ok_m2 = Platform_CheckMargin("MES", ES_Long, 1.0, 5.0, mreq_mult);
+        AMP_Unbind();
+        bool on_ok = (cfg_on.asset_class == AC_Futures && cfg_on.distance_unit == DU_Ticks &&
+                      cfg_on.market_cfg.entry_cutoff_hour == 15 && cfg_on.market_cfg.entry_cutoff_min == 30 &&
+                      cfg_on.market_cfg.session_end_hour == 15 && cfg_on.market_cfg.session_end_min == 45 &&
+                      cfg_on.market_cfg.daily_break_start_hour == 16 && cfg_on.market_cfg.daily_break_end_hour == 17 &&
+                      cfg_on.pm_cfg.trail.trigger_price_mode == TPM_LastOrBidAsk &&
+                      ok_m1 && MathAbs(mreq_floor - 5000.0) < 1e-6 &&
+                      ok_m2 && MathAbs(mreq_mult - 10000.0) < 1e-6 &&
+                      g_platform_adapter == GetPointer(g_mt5_adapter));
+
+        ECheck(off_ok && on_ok,
+               "E2E-40: AMP Futures block is no-op when OFF; applies CME preset + margin safety mult/floor when ON");
+    }
+
+    // 41. Bucket 3: AMP Resting Limit TP full lifecycle, scoped orphan prune & AMP_IsSyncCorrectionDeal.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+
+        AMPFuturesConfig amp; amp.Reset();
+        amp.enabled = true; amp.use_resting_limit_tp = true;
+        AMP_Bind(amp);
+
+        SendRequest req; req.Reset();
+        req.symbol = "MES"; req.side = ES_Long; req.kind = OK_Market;
+        req.volume = 1.0; req.price = 5000.25; req.sl = 4990.00; req.tp = 5020.00;
+        req.magic = 900001; req.filling = FP_FOK; req.auto_filling = false;
+        SendResult sr;
+        RetInfo r_send = Platform_SendOrder(req, sr);
+        bool stripped_ok = (r_send.code == RC_OK && g_env().positions.size() == 1 &&
+                            MathAbs(g_env().positions[0].tp) < 1e-9 &&
+                            g_env().orders.size() == 1 &&
+                            g_env().orders[0].type == ORDER_TYPE_SELL_LIMIT &&
+                            MathAbs(g_env().orders[0].price_open - 5020.00) < 1e-6 &&
+                            AMP_IsTPOrderComment(g_env().orders[0].comment));
+
+        MqlArray<OrderInfo> vis_ord;
+        int n_vis_ord = Platform_GetOpenOrders("MES", TSB_MAGIC_BASE, true, vis_ord);
+        MqlArray<PositionInfo> vis_pos;
+        int n_vis_pos = Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, vis_pos);
+        bool project_ok = (n_vis_ord == 0 && n_vis_pos == 1 && MathAbs(vis_pos[0].tp - 5020.00) < 1e-6);
+
+        // ModifyPosition with UNCHANGED SL (4990.00) and new TP (5030.00) must succeed without RC_SKIPPED abort.
+        ulong ptick = g_env().positions[0].ticket;
+        RetInfo r_mod = Platform_ModifyPosition(ptick, 4990.00, 5030.00);
+        MqlArray<PositionInfo> vis_pos2;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, vis_pos2);
+        bool mod_ok = (r_mod.code == RC_OK && vis_pos2.size() == 1 &&
+                       MathAbs(vis_pos2[0].tp - 5030.00) < 1e-6 && g_env().orders.size() == 1);
+
+        // Scoped orphan prune: MES orphan pruned, NQ orphan left untouched.
+        MockOrd orph_nq; orph_nq.ticket = 9101; orph_nq.symbol = "NQ"; orph_nq.type = ORDER_TYPE_SELL_LIMIT;
+        orph_nq.volume = 1.0; orph_nq.price_open = 20000.0; orph_nq.magic = 900001; orph_nq.comment = "AMP_TP|999999";
+        MockOrd orph_mes; orph_mes.ticket = 9102; orph_mes.symbol = "MES"; orph_mes.type = ORDER_TYPE_SELL_LIMIT;
+        orph_mes.volume = 1.0; orph_mes.price_open = 5050.0; orph_mes.magic = 900001; orph_mes.comment = "AMP_TP|888888";
+        g_env().orders.push_back(orph_nq);
+        g_env().orders.push_back(orph_mes);
+        MqlArray<PositionInfo> vis_pos3;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, vis_pos3);
+        bool has_nq = false, has_mes_orph = false;
+        for (const auto& o : g_env().orders) {
+            if (o.ticket == 9101) has_nq = true;
+            if (o.ticket == 9102) has_mes_orph = true;
+        }
+        bool orphan_ok = (has_nq && !has_mes_orph);
+
+        // ClosePosition cancels linked resting TP order before closing position.
+        RetInfo r_cls = Platform_ClosePosition(ptick, 10);
+        bool close_ok = (r_cls.code == RC_OK && g_env().positions.empty() && g_env().orders.size() == 1 &&
+                         g_env().orders[0].ticket == 9101);
+
+        DealInfo sync_d; sync_d.Reset(); sync_d.magic = 0; sync_d.position_id = 0; sync_d.volume = 0.0;
+        DealInfo real_d; real_d.Reset(); real_d.magic = 900001; real_d.position_id = ptick; real_d.volume = 1.0;
+        bool sync_ok = (AMP_IsSyncCorrectionDeal(sync_d) && !AMP_IsSyncCorrectionDeal(real_d));
+        AMP_Unbind();
+
+        ECheck(stripped_ok && project_ok && mod_ok && orphan_ok && close_ok && sync_ok,
+               "E2E-41: AMP resting Limit TP lifecycle (strip/hide/project/modify/close-cancel/scoped orphan prune) & sync-deal helper");
+    }
+
+    // 42. Bucket 3: End-to-end CME MES futures simulation with AC_Futures + AMP enabled + 15:45 flatten + resting Limit TP.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25; g_env().tick_value_profit = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        g_env().equity = 25000.0; g_env().balance = 25000.0; g_env().margin_free = 25000.0;
+        g_env().margin_per_lot = 500.0;
+
+        INP_KernelSymbol = "MES";
+        INP_KernelAssetClass = AC_Futures;
+        INP_KernelUseTimer = false;
+        INP_KernelEntryOnNewBarOnly = true;
+        INP_EntryFastEMA = 5; INP_EntrySlowEMA = 12; INP_EntryATRPeriod = 5;
+        INP_EntryStopATRMult = 1.5; INP_EntryTakeATRMult = 3.0;
+        INP_RiskPerTradePct = 1.0; INP_MinRiskReward = 1.5; INP_RiskMinStopPts = 2.0;
+        INP_ExecMaxSpreadPts = 4.0; // 4 ticks = 1.00 index pt
+        INP_PMTrailMode = PM_TRAIL_NONE;
+        INP_AMPEnable = true;
+        INP_AMPApplyMarginCutoff = true;
+        INP_AMPEntryCutoffHour = 15; INP_AMPEntryCutoffMin = 30;
+        INP_AMPFlattenHour = 15; INP_AMPFlattenMin = 45;
+        INP_AMPServerToCTOffsetMin = 0;
+        INP_AMPMarginSafetyMult = 1.5;
+        INP_AMPMinMarginPerCtr = 100.0;
+        INP_AMPUseRestingLimitTP = true;
+
+        // Build bullish cross bars ending at Thu 2025-01-02 14:00 CT (bar scale suitable for MES 5000.00).
+        datetime t_entry = 1735776000 + 14 * 3600; // 2025-01-02 14:00 UTC/CT
+        g_env().bars.clear();
+        g_env().bars.resize(80);
+        for (int i = 0; i < 80; ++i) {
+            double px = (i >= 2) ? (5000.00 - (double)(80 - i) * 0.50) : 5012.00;
+            MqlRates r;
+            r.time = t_entry - (datetime)(i * 3600);
+            r.open = px - 0.25; r.high = px + 1.25; r.low = px - 1.25; r.close = px; r.tick_volume = 100;
+            g_env().bars[static_cast<size_t>(i)] = r;
+        }
+        g_env().server_time = t_entry + 60;
+        g_env().bid = 5012.00; g_env().ask = 5012.25; g_env().last = 5012.00;
+
+        OnInit();
+        Kernel_Tick();
+        bool entered_ok = (g_env().positions.size() == 1 &&
+                           g_env().positions[0].volume >= 1.0 &&
+                           MathAbs(g_env().positions[0].volume - MathFloor(g_env().positions[0].volume)) < 1e-9 &&
+                           MathAbs(g_env().positions[0].tp) < 1e-9 &&
+                           g_env().orders.size() == 1 &&
+                           AMP_IsTPOrderComment(g_env().orders[0].comment));
+
+        // Advance to 15:46 CT (past AMP 15:45 hard flatten) -> position flattened & resting TP canceled, 0 errors.
+        g_env().server_time = 1735776000 + 15 * 3600 + 46 * 60;
+        g_env().bid = 5012.50; g_env().ask = 5012.75; g_env().last = 5012.50;
+        Kernel_Tick();
+        Telemetry st; State_Get(st);
+        bool flattened_ok = (g_env().positions.empty() && g_env().orders.empty() && st.total_errors == 0);
+        OnDeinit(0);
+
+        ECheck(entered_ok && flattened_ok,
+               "E2E-42: CME MES end-to-end sim (AC_Futures + AMP ON, whole contracts, resting Limit TP, 15:45 flatten, 0 errs)");
     }
 }
 

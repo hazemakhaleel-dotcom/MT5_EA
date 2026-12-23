@@ -13,6 +13,8 @@ struct StateConfig
    int    telemetry_interval_sec;
    double max_daily_dd_pct;
    bool   kill_on_daily_dd;
+   double max_total_dd_pct;
+   bool   kill_on_total_dd;
    int    error_storm_count;
    int    latency_warn_ms;
 
@@ -27,6 +29,8 @@ struct StateConfig
       telemetry_interval_sec = 60;
       max_daily_dd_pct       = 5.0;
       kill_on_daily_dd       = false;
+      max_total_dd_pct       = 0.0;
+      kill_on_total_dd       = false;
       error_storm_count      = 5;
       latency_warn_ms        = 2000;
      }
@@ -39,8 +43,12 @@ struct Telemetry
    int        exits_sent;
    double     cum_pnl;
    double     day_start_equity;
+   double     peak_equity;
    double     current_equity;
    double     daily_dd_pct;
+   double     total_dd_pct;
+   double     cum_slippage_units;
+   int        slippage_fills;
    long       current_day_key;
    int        consecutive_errors;
    int        total_errors;
@@ -67,8 +75,12 @@ struct Telemetry
       exits_sent              = 0;
       cum_pnl                 = 0.0;
       day_start_equity        = 0.0;
+      peak_equity             = 0.0;
       current_equity          = 0.0;
       daily_dd_pct            = 0.0;
+      total_dd_pct            = 0.0;
+      cum_slippage_units      = 0.0;
+      slippage_fills          = 0;
       current_day_key         = 0;
       consecutive_errors      = 0;
       total_errors            = 0;

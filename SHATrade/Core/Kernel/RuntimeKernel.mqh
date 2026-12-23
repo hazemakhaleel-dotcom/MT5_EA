@@ -9,6 +9,7 @@
 #include "../Shared/TSB.ids.mqh"
 #include "../Shared/TSB.util.mqh"
 #include "../Shared/TSB.logger.mqh"
+#include "../Shared/TSB.persistence.mqh"
 #include "../Platform/PlatformContract.mqh"
 #include "../State/StateManager.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
@@ -29,10 +30,220 @@ static datetime      g_kernel_no_reentry_bar      = 0;
 static ulong         g_kernel_last_deal_ticket    = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
+static string        g_kernel_last_saved_state    = "";
+
+inline void Kernel_ApplyAssetClassProfile(KernelConfig &cfg)
+  {
+   if(cfg.asset_class == AC_Futures)
+     {
+      if(cfg.distance_unit == DU_Auto)
+         cfg.distance_unit = DU_Ticks;
+      cfg.portfolio_allow_hedging         = false;
+      cfg.enforce_single_strategy_netting = true;
+      cfg.require_integer_volume          = true;
+     }
+   else if(cfg.asset_class == AC_Stocks)
+     {
+      if(cfg.distance_unit == DU_Auto)
+         cfg.distance_unit = DU_Ticks;
+      cfg.portfolio_allow_hedging         = false;
+      cfg.enforce_single_strategy_netting = true;
+      cfg.require_integer_volume          = true;
+     }
+   else if(cfg.asset_class == AC_Forex)
+     {
+      if(cfg.distance_unit == DU_Auto)
+         cfg.distance_unit = DU_Points;
+     }
+
+   cfg.market_cfg.distance_unit  = cfg.distance_unit;
+   cfg.exec_pol.distance_unit    = cfg.distance_unit;
+   cfg.pm_cfg.trail.distance_unit = cfg.distance_unit;
+  }
+
+inline string Kernel_SafePersistText(const string raw)
+  {
+   string out = raw;
+   StringReplace(out, "\r", " ");
+   StringReplace(out, "\n", " ");
+   StringReplace(out, ";", "_");
+   StringReplace(out, "=", "_");
+   return(out);
+  }
+
+inline string Kernel_BuildStatePayload()
+  {
+   Telemetry st;
+   State_Get(st);
+
+   string payload = "VER=1\n";
+   payload += StringFormat("DAY_KEY=%lld\n", st.current_day_key);
+   payload += StringFormat("DAY_START_EQ=%.6f\n", st.day_start_equity);
+   payload += StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
+   payload += StringFormat("DAILY_DD_LATCH=%d\n", (State_HasHealth((uint)HF_DailyDDReached) ? 1 : 0));
+   payload += StringFormat("TOTAL_DD_LATCH=%d\n", (State_HasHealth((uint)HF_TotalDDReached) ? 1 : 0));
+   payload += StringFormat("ERROR_STORM_LATCH=%d\n", (State_HasHealth((uint)HF_ErrorStorm) ? 1 : 0));
+   payload += StringFormat("KILL_ACTIVE=%d\n", (st.kill_active ? 1 : 0));
+   payload += "KILL_REASON=" + Kernel_SafePersistText(st.kill_reason) + "\n";
+   payload += StringFormat("PAUSED=%d\n", (st.paused ? 1 : 0));
+   payload += "PAUSE_REASON=" + Kernel_SafePersistText(st.pause_reason) + "\n";
+
+   PMPositionTrack tracks[];
+   const int nt = PM_ExportTracks(tracks);
+   for(int i = 0; i < nt; ++i)
+     {
+      payload += StringFormat("TRACK=%llu;%.8f;%lld;%lld;%d;%d\n",
+                              tracks[i].ticket,
+                              tracks[i].initial_risk_dist,
+                              (long)tracks[i].last_modify_time,
+                              (long)tracks[i].mod_window_start,
+                              tracks[i].mod_count_in_window,
+                              (tracks[i].be_applied ? 1 : 0));
+     }
+
+   DeferredBracket defs[];
+   const int nd = Exec_GetDeferredBrackets(defs);
+   for(int i = 0; i < nd; ++i)
+     {
+      payload += StringFormat("DEFER=%llu;%s;%llu;%d;%.8f;%.8f;%.8f;%.8f;%d;%lld\n",
+                              defs[i].ticket,
+                              Kernel_SafePersistText(defs[i].symbol),
+                              defs[i].magic,
+                              (defs[i].is_long ? 1 : 0),
+                              defs[i].desired_sl,
+                              defs[i].desired_tp,
+                              defs[i].sl_at_defer,
+                              defs[i].tp_at_defer,
+                              defs[i].failures,
+                              (long)defs[i].last_rearm_time);
+     }
+   return(payload);
+  }
 
 inline ulong Kernel_MagicBase()
   {
    return(TSB::MagicBase(g_kernel_cfg.magic_base));
+  }
+
+inline void Kernel_SaveState(const bool force = false)
+  {
+   if(!g_kernel_cfg.persist_state || !StateStore_HasStore() || g_kernel_ctx.symbol == "")
+      return;
+   const string payload = Kernel_BuildStatePayload();
+   if(!force && payload == g_kernel_last_saved_state)
+      return;
+   const string key = StateStore_MakeKey(g_kernel_ctx.symbol, Kernel_MagicBase());
+   if(StateStore_Save(key, payload))
+      g_kernel_last_saved_state = payload;
+  }
+
+inline bool Kernel_LoadState(const datetime now)
+  {
+   if(!g_kernel_cfg.persist_state || !StateStore_HasStore() || g_kernel_ctx.symbol == "")
+      return(false);
+   const string key = StateStore_MakeKey(g_kernel_ctx.symbol, Kernel_MagicBase());
+   string payload = "";
+   if(!StateStore_Load(key, payload) || payload == "")
+      return(false);
+
+   string lines[];
+   const int nlines = StringSplit(payload, '\n', lines);
+   if(nlines <= 0)
+      return(false);
+
+   long   day_key        = 0;
+   double day_start_eq   = 0.0;
+   double peak_eq        = 0.0;
+   bool   daily_dd_latch = false;
+   bool   total_dd_latch = false;
+   bool   err_storm      = false;
+   bool   kill_active    = false;
+   string kill_reason    = "";
+   bool   paused         = false;
+   string pause_reason   = "";
+   bool   has_ver        = false;
+
+   PMPositionTrack tracks[];
+   int track_cnt = 0;
+   DeferredBracket defs[];
+   int def_cnt = 0;
+
+   for(int i = 0; i < nlines; ++i)
+     {
+      string line = lines[i];
+      StringReplace(line, "\r", "");
+      if(line == "")
+         continue;
+      const int eq = StringFind(line, "=");
+      if(eq <= 0)
+         continue;
+      const string k = StringSubstr(line, 0, eq);
+      const string v = StringSubstr(line, eq + 1);
+
+      if(k == "VER")                     has_ver        = (v == "1");
+      else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
+      else if(k == "DAY_START_EQ")       day_start_eq   = StringToDouble(v);
+      else if(k == "PEAK_EQ")            peak_eq        = StringToDouble(v);
+      else if(k == "DAILY_DD_LATCH")     daily_dd_latch = (StringToInteger(v) != 0);
+      else if(k == "TOTAL_DD_LATCH")     total_dd_latch = (StringToInteger(v) != 0);
+      else if(k == "ERROR_STORM_LATCH")  err_storm      = (StringToInteger(v) != 0);
+      else if(k == "KILL_ACTIVE")        kill_active    = (StringToInteger(v) != 0);
+      else if(k == "KILL_REASON")        kill_reason    = v;
+      else if(k == "PAUSED")             paused         = (StringToInteger(v) != 0);
+      else if(k == "PAUSE_REASON")       pause_reason   = v;
+      else if(k == "TRACK")
+        {
+         string f[];
+         if(StringSplit(v, ';', f) >= 6)
+           {
+            ArrayResize(tracks, track_cnt + 1);
+            tracks[track_cnt].Reset();
+            tracks[track_cnt].ticket              = (ulong)StringToInteger(f[0]);
+            tracks[track_cnt].initial_risk_dist   = StringToDouble(f[1]);
+            tracks[track_cnt].last_modify_time    = (datetime)StringToInteger(f[2]);
+            tracks[track_cnt].mod_window_start    = (datetime)StringToInteger(f[3]);
+            tracks[track_cnt].mod_count_in_window = (int)StringToInteger(f[4]);
+            tracks[track_cnt].be_applied          = (StringToInteger(f[5]) != 0);
+            track_cnt++;
+           }
+        }
+      else if(k == "DEFER")
+        {
+         string f[];
+         if(StringSplit(v, ';', f) >= 10)
+           {
+            ArrayResize(defs, def_cnt + 1);
+            defs[def_cnt].Reset();
+            defs[def_cnt].ticket          = (ulong)StringToInteger(f[0]);
+            defs[def_cnt].symbol          = f[1];
+            defs[def_cnt].magic           = (ulong)StringToInteger(f[2]);
+            defs[def_cnt].is_long         = (StringToInteger(f[3]) != 0);
+            defs[def_cnt].desired_sl      = StringToDouble(f[4]);
+            defs[def_cnt].desired_tp      = StringToDouble(f[5]);
+            defs[def_cnt].sl_at_defer     = StringToDouble(f[6]);
+            defs[def_cnt].tp_at_defer     = StringToDouble(f[7]);
+            defs[def_cnt].failures        = (int)StringToInteger(f[8]);
+            defs[def_cnt].last_rearm_time = (datetime)StringToInteger(f[9]);
+            def_cnt++;
+           }
+        }
+     }
+
+   if(!has_ver)
+      return(false);
+
+   State_RestorePersisted(day_key, day_start_eq, peak_eq,
+                          daily_dd_latch, total_dd_latch, err_storm,
+                          kill_active, kill_reason, paused, pause_reason, now);
+   if(track_cnt > 0)
+      PM_RestoreTracks(tracks);
+   if(def_cnt > 0)
+      Exec_RestoreDeferredBrackets(defs);
+
+   g_kernel_last_saved_state = payload;
+   Kernel_Log("STATE_RESTORED", StringFormat("key=%s day_eq=%.2f peak_eq=%.2f tracks=%d defers=%d kill=%d",
+              key, day_start_eq, peak_eq, track_cnt, def_cnt, (kill_active ? 1 : 0)));
+   return(true);
   }
 
 inline void Kernel_GetContext(KernelContext &out)
@@ -71,6 +282,7 @@ inline void Kernel_TriggerKill(const string reason)
       if(Platform_IsTradeAllowed() && Exec_HasOpenExposure(g_kernel_ctx.symbol))
          PM_ExecuteForcedWithBackoff(g_kernel_ctx.symbol, XR_Kill, reason, now);
      }
+   Kernel_SaveState();
   }
 
 inline void Kernel_ClearKill(const string reason = "MANUAL")
@@ -79,6 +291,7 @@ inline void Kernel_ClearKill(const string reason = "MANUAL")
    PM_ResetForcedBackoff();
    Logger_SetTime(Platform_GetServerTime());
    Kernel_Log("KILL_OFF", StringFormat("reason=%s", reason));
+   Kernel_SaveState();
   }
 
 inline void Kernel_ResetErrorStorm(const string reason = "MANUAL")
@@ -86,6 +299,15 @@ inline void Kernel_ResetErrorStorm(const string reason = "MANUAL")
    State_ResetErrorStorm();
    Logger_SetTime(Platform_GetServerTime());
    Kernel_Log("ERROR_STORM_RESET", StringFormat("reason=%s", reason));
+   Kernel_SaveState();
+  }
+
+inline void Kernel_ResetTotalDD(const string reason = "MANUAL")
+  {
+   State_ResetTotalDD();
+   Logger_SetTime(Platform_GetServerTime());
+   Kernel_Log("TOTAL_DD_RESET", StringFormat("reason=%s", reason));
+   Kernel_SaveState();
   }
 
 inline void Kernel_TogglePause(const bool paused, const string reason = "")
@@ -93,6 +315,7 @@ inline void Kernel_TogglePause(const bool paused, const string reason = "")
    State_SetPause(paused, reason);
    Logger_SetTime(Platform_GetServerTime());
    Kernel_Log("PAUSE_TOGGLE", StringFormat("paused=%d reason=%s", (paused ? 1 : 0), reason));
+   Kernel_SaveState();
   }
 
 inline bool Kernel_Init(const KernelConfig &cfg)
@@ -101,6 +324,10 @@ inline bool Kernel_Init(const KernelConfig &cfg)
       return(false);
 
    g_kernel_cfg = cfg;
+   g_kernel_cfg.market_cfg.distance_unit   = g_kernel_cfg.distance_unit;
+   g_kernel_cfg.exec_pol.distance_unit     = g_kernel_cfg.distance_unit;
+   g_kernel_cfg.pm_cfg.trail.distance_unit = g_kernel_cfg.distance_unit;
+
    const datetime now    = Platform_GetServerTime();
    const ulong    seed   = (now > 0 ? (ulong)now : Platform_GetTickCountMs());
    const string   run_id = StringFormat("R%llu", seed);
@@ -119,6 +346,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_last_entry_bar      = 0;
    g_kernel_no_reentry_bar      = 0;
    g_kernel_last_deal_ticket    = 0;
+   g_kernel_last_saved_state    = "";
    ArrayResize(g_kernel_retry_signals, 0);
    g_kernel_retry_bar           = 0;
 
@@ -132,7 +360,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    Signals_ResetAll();
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
-   Platform_GetAccountInfo(equity, balance, margin_free);
+   const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
    State_Init(g_kernel_cfg.state_cfg, equity, now);
 
    if(g_kernel_cfg.start_paused)
@@ -146,11 +374,24 @@ inline bool Kernel_Init(const KernelConfig &cfg)
       Kernel_Log("KILL_ON", "reason=INPUT_START_KILL");
      }
 
+   if(g_kernel_cfg.persist_state)
+      Kernel_LoadState(now);
+   if(acc_ok)
+      State_UpdateAccount(equity, now);
+
+   if(g_kernel_cfg.enforce_single_strategy_netting &&
+      ArraySize(g_strategies) > 1 &&
+      Platform_GetAccountMode() != AM_Hedging)
+      Kernel_Log("KERNEL_WARN", StringFormat("sym=%s msg=NETTING_MULTI_STRATEGY_GUARD strategies=%d",
+                 g_kernel_ctx.symbol, ArraySize(g_strategies)));
+
    if(!Market_InitSymbol(g_kernel_ctx.symbol, g_kernel_ctx.timeframe))
       Kernel_Log("KERNEL_WARN", StringFormat("sym=%s msg=PRELOAD_INCOMPLETE", g_kernel_ctx.symbol));
 
    ReconcileReport rep;
    Exec_Reconcile(rep);
+   PM_PruneTracks();
+   Kernel_SaveState();
 
    g_kernel_ctx.initialized = true;
    Kernel_Log("KERNEL_INIT", StringFormat("sym=%s tf=%d entry_blocks=%d exit_blocks=%d equity=%.2f magic_base=%llu",
@@ -164,6 +405,7 @@ inline bool Kernel_Deinit(const int reason = 0)
   {
    if(g_kernel_ctx.initialized)
      {
+      Kernel_SaveState();
       Logger_SetTime(Platform_GetServerTime());
       Telemetry st;
       State_Get(st);
@@ -230,14 +472,19 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       State_ClearHealth(HF_DataStale);
 
    if(snap_ok && g_kernel_cfg.exec_pol.max_spread_pts > 0.0 &&
-      mkt.spread_pts > g_kernel_cfg.exec_pol.max_spread_pts)
+      mkt.spread_units > g_kernel_cfg.exec_pol.max_spread_pts)
       State_AddHealth(HF_SpreadTooWide);
    else if(snap_ok)
       State_ClearHealth(HF_SpreadTooWide);
 
+   if(snap_ok && mkt.contract_expiring)
+      State_AddHealth(HF_ContractExpiring);
+   else if(snap_ok)
+      State_ClearHealth(HF_ContractExpiring);
+
    g_kernel_ctx.now             = (mkt.time > 0 ? mkt.time : server_now);
    g_kernel_ctx.is_session_open = mkt.session_open;
-   g_kernel_ctx.spread          = mkt.spread_pts;
+   g_kernel_ctx.spread          = mkt.spread_units;
 
    State_MaybeLogTelemetry(server_now);
 
@@ -277,10 +524,16 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "DATA_STALE";
    else if(!mkt.session_open)
       block_reason = "SESSION_CLOSED";
+   else if(!mkt.entry_window_open)
+      block_reason = "ENTRY_CUTOFF";
+   else if(State_HasHealth((uint)HF_ContractExpiring))
+      block_reason = "CONTRACT_EXPIRING";
    else if(State_HasHealth((uint)HF_SpreadTooWide))
       block_reason = "SPREAD_TOO_WIDE";
    else if(State_HasHealth((uint)HF_DailyDDReached))
       block_reason = "DAILY_DD_REACHED";
+   else if(State_HasHealth((uint)HF_TotalDDReached))
+      block_reason = "TOTAL_DD_REACHED";
    else if(State_HasHealth((uint)HF_ErrorStorm))
       block_reason = "ERROR_STORM";
    else if(State_HasHealth((uint)HF_ReconcileMismatch))
@@ -387,7 +640,11 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                   g_kernel_cfg.risk_per_trade_pct,
                   g_kernel_cfg.min_rr,
                   g_kernel_cfg.min_stop_pts,
-                  g_kernel_cfg.max_margin_pct);
+                  g_kernel_cfg.max_margin_pct,
+                  g_kernel_cfg.distance_unit,
+                  g_kernel_cfg.max_volume_cap,
+                  g_kernel_cfg.require_integer_volume,
+                  g_kernel_cfg.round_turn_cost_per_lot);
    OrderIntent intents[];
    bool risk_retryable = false;
    if(Risk_BuildIntents(rc, signals, magic_base, intents, risk_retryable) <= 0)
@@ -411,11 +668,32 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    OrderInfo pending[];
    Exec_GetCachedOrders("", pending);
 
+   double open_risk_amount = 0.0;
+   const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
+   const int n_ex = ArraySize(existing);
+   for(int i = 0; i < n_ex; ++i)
+     {
+      SymbolMeta emeta;
+      if(Market_GetCachedMeta(existing[i].symbol, server_now, emeta))
+         open_risk_amount += Risk_CalcPositionRiskAmount(existing[i], emeta, rt_cost);
+     }
+   const int n_pd = ArraySize(pending);
+   for(int i = 0; i < n_pd; ++i)
+     {
+      SymbolMeta pmeta;
+      if(Market_GetCachedMeta(pending[i].symbol, server_now, pmeta))
+         open_risk_amount += Risk_CalcOrderRiskAmount(pending[i], pmeta, rt_cost);
+     }
+
    PortfolioState ps;
-   ps.open_positions       = ArraySize(existing) + ArraySize(pending);
-   ps.max_concurrent       = g_kernel_cfg.portfolio_max_concurrent;
-   ps.max_per_symbol       = g_kernel_cfg.portfolio_max_per_symbol;
-   ps.allow_hedging_symbol = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
+   ps.open_positions                  = n_ex + n_pd;
+   ps.max_concurrent                  = g_kernel_cfg.portfolio_max_concurrent;
+   ps.max_per_symbol                  = g_kernel_cfg.portfolio_max_per_symbol;
+   ps.allow_hedging_symbol            = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
+   ps.account_equity                  = (rc.equity > 0.0 ? rc.equity : st.current_equity);
+   ps.open_risk_amount                = open_risk_amount;
+   ps.max_total_open_risk_pct         = g_kernel_cfg.portfolio_max_open_risk_pct;
+   ps.enforce_single_strategy_netting = g_kernel_cfg.enforce_single_strategy_netting;
 
    OrderIntent approved[];
    const int approved_count = Portfolio_SelectIntents(intents, ps, existing, pending, approved);
@@ -480,6 +758,7 @@ inline bool Kernel_RunCycle(const bool from_timer)
    Market_BeginCycleCache();
    const bool ok = Kernel_RunCycleBody(from_timer);
    Market_EndCycleCache();
+   Kernel_SaveState();
    return(ok);
   }
 
@@ -552,8 +831,8 @@ inline void Kernel_OnTradeEvent(const TradeEvent &ev)
         {
          const double net_pnl = info.profit + info.swap + info.commission + info.fee;
          State_RecordRealizedPnL(net_pnl);
-         Kernel_Log("DEAL_CLOSED", StringFormat("sym=%s deal=%llu pos=%llu pnl=%.2f",
-                    info.symbol, info.deal_ticket, info.position_id, net_pnl));
+         Kernel_Log("DEAL_CLOSED", StringFormat("sym=%s deal=%llu pos=%llu price=%.5f pnl=%.2f comm=%.2f fee=%.2f",
+                    info.symbol, info.deal_ticket, info.position_id, info.price, net_pnl, info.commission, info.fee));
         }
       return;
      }
