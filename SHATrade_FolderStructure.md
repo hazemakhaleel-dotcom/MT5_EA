@@ -8,13 +8,13 @@ SHATrade/
 │  │  ├─ TSB.types.mqh                 # Bar, Timeframe, OrderKind, FillPolicy, DealDirection,
 │  │  │                                # TradeEvent, SymbolMeta, TickInfo, MarketSnapshot,
 │  │  │                                # EntrySignal, ExitAdvice, PositionInfo, OrderInfo
-│  │  ├─ TSB.math.mqh                  # Round/Floor, NormalizePrice, CalcEMA/CalcATR (Bar[])
+│  │  ├─ TSB.math.mqh                  # Round/Floor, NormalizePrice, bounded CalcEMA/CalcEMAPair/CalcATR
 │  │  ├─ TSB.util.mqh                  # MagicFor, IsOwnedMagic, pure UTC TimeISO, DayKey
 │  │  └─ TSB.logger.mqh                # ILogSink interface + Kernel_Log (zero MT5 I/O)
 │  │
 │  ├─ Platform/                        # Layer 1: swappable platform port (no MT5 code!)
 │  │  ├─ Platform.types.mqh            # SendRequest, SendResult (partial_fill), DealInfo
-│  │  └─ PlatformContract.mqh          # IPlatformAdapter (29 methods) + Platform_* facade
+│  │  └─ PlatformContract.mqh          # IPlatformAdapter (28 methods) + Platform_* facade
 │  │
 │  ├─ State/                           # Layer 2: telemetry, health mask, pause/kill (L0-only)
 │  │  ├─ State.types.mqh               # StateConfig, Telemetry DTOs
@@ -22,49 +22,49 @@ SHATrade/
 │  │
 │  ├─ MarketPlatform/                  # Layer 2: cached symbol meta, session & bar gateway
 │  │  ├─ Market.types.mqh              # MarketConfig DTO
-│  │  └─ MarketDataPlatform.mqh        # TTL meta cache, 1-min session cache, atomic Snapshot
+│  │  └─ MarketDataPlatform.mqh        # TTL meta cache, 1-min session cache, per-cycle bar/mode cache
 │  │
 │  ├─ Signals/                         # Layer 3: plug-and-play signal & strategy registries
 │  │  ├─ Signals.types.mqh             # IEntrySignalBlock, IExitSignalBlock, IStrategy
 │  │  ├─ EntrySignals.mqh              # Entry registry (Register, Reset, Clear, FindEntries)
 │  │  ├─ ExitSignals.mqh               # Exit registry (Register, Reset, Clear, AdviseExit)
-│  │  └─ StrategyRegistry.mqh          # Signals_RegisterStrategy, ResetAll, ClearAll
+│  │  └─ StrategyRegistry.mqh          # g_strategies[], BindMagicBaseAll, RegisterStrategy, ResetAll
 │  │
-│  ├─ Risk/                            # Layer 3: validation, floor sizing, cumulative margin
+│  ├─ Risk/                            # Layer 3: validation, floor sizing, fixed batch margin
 │  │  ├─ Risk.types.mqh                # RiskContext, SizingDecision, OrderIntent
-│  │  └─ RiskManagement.mqh            # Pure Risk_BuildOrderWithMeta + margin checks
+│  │  └─ RiskManagement.mqh            # Pure Risk_BuildOrderWithMeta + fixed batch margin budget
 │  │
 │  ├─ Execution/                       # Layer 3: OMS (scoped single source of truth)
 │  │  ├─ Execution.types.mqh           # ExecPolicy (FillPolicy), Request/Report, Deferred
 │  │  ├─ Execution.retry.mqh           # Retry classification & backoff
 │  │  ├─ Execution.brackets.mqh        # StopLevel/FreezeLevel geometry (EntrySide/OrderKind)
-│  │  ├─ Execution.reconcile.mqh       # Pure diffs, OMS cache & g_oms_deferred[]
-│  │  └─ ExecutionOMS.mqh              # Place/Modify (Kill-gated), Close/Cancel, Reconcile
+│  │  ├─ Execution.reconcile.mqh       # Pure diffs, OMS cache & unresolved BRK_FAILED binding
+│  │  └─ ExecutionOMS.mqh              # Place/Modify (Kill-gated), TIMEOUT dedup, Close/Cancel
 │  │
 │  ├─ Portfolio/                       # Layer 4: concurrency caps, hedge gate & tie-break
 │  │  ├─ Portfolio.types.mqh           # PortfolioState, PortfolioVerdict, PortfolioDecision
-│  │  └─ Portfolio.mqh                 # Portfolio_Evaluate & Portfolio_SelectIntents
+│  │  └─ Portfolio.mqh                 # Portfolio_Evaluate & zero-copy Portfolio_SelectIntents
 │  │
 │  ├─ PositionManager/                 # Layer 4: exit-first waterfall
-│  │  ├─ PM.types.mqh                  # Trail modes/skips, PMConfig, Track, Decision, Result
-│  │  ├─ PM.TradeLifecycle.mqh         # const-track trailing, aliasing-safe Rearm, TTL cancel
-│  │  ├─ PM.ExitExecutor.mqh           # Forced exits & ATR-distance reversal (OK_Market)
-│  │  └─ PositionManager.mqh           # Per-bar ATR cache, per-ticket skip dedup & waterfall
+│  │  ├─ PM.types.mqh                  # Trail modes/skips, PMConfig, Track, Decision, Result[8]
+│  │  ├─ PM.TradeLifecycle.mqh         # const-track trailing (pos.tp StopLevel), Rearm, TTL cancel
+│  │  ├─ PM.ExitExecutor.mqh           # Forced exits & ATR-distance reversals (OK_Market)
+│  │  └─ PositionManager.mqh           # Offline-safe waterfall, ATR cache, shared forced backoff
 │  │
 │  └─ Kernel/                          # Layer 5: platform-neutral control plane
 │     ├─ Kernel.types.mqh              # KernelConfig, KernelContext (Timeframe)
-│     └─ RuntimeKernel.mqh             # Reconcile->Gates->PM->Entry & Kernel_OnTradeEvent
+│     └─ RuntimeKernel.mqh             # Reconcile->Gates->PM->Entry, retry queue & TradeEvent
 │
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
 │  │  ├─ EMACross.types.mqh            # EMACrossConfig
-│  │  └─ EMACrossStrategy.mqh          # CEntryEMACross, CExitEMACross, CEMACrossStrategy
+│  │  └─ EMACrossStrategy.mqh          # CBarDedupCache, CEntry/ExitEMACross, CEMACrossStrategy
 │  └─ Common/
 │     └─ MaxHoldExit.mqh               # MaxHoldConfig, CExitMaxHoldBars
 │
 ├─ Platform/                           # === BUCKET 2: PLATFORM-BOUND SHELLS ===
 │  └─ MT5/                             # Rewrite ONLY this folder for NinjaTrader / Python / etc.
-│     ├─ AdapterMT5.mqh                # Sole <Trade/Trade.mqh> + CLogSinkMT5 + converters
+│     ├─ AdapterMT5.mqh                # Sole <Trade/Trade.mqh> + CLogSinkMT5 + INVALID_FILL fallback
 │     ├─ Inputs.mqh                    # Centralized MT5 EA input groups
 │     ├─ Main.mqh                      # MT5 composition root
 │     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.00)
@@ -83,7 +83,7 @@ SHATrade/
    └─ Test_E2E_Integration.mq5
 
 tests/                                 # Headless C++20 portability, E2E & backtest runner
-├─ run_e2e_backtest.py                 # Bucket 1 leak gate + DAG + 5 scripts + 25 E2E + 9 BTs
+├─ run_e2e_backtest.py                 # Hardened Bucket 1 gate + DAG + 5 scripts + 33 E2E + 9 BTs
 ├─ mql5_shim.hpp                       # Lightweight MQL5 runtime/broker simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

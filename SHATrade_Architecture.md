@@ -21,7 +21,7 @@ flowchart TB
         direction TB
         STRAT["Strategies/ (Plug-and-Play IStrategy)<br/>EMACross · Common/MaxHoldExit · Future Strategies"]
         CORE["Core/ (Strict Layered DAG, L0-L5)<br/>Shared · State · MarketPlatform · Signals Registry<br/>Risk · Execution/OMS · Portfolio · PositionManager · Kernel"]
-        PORT["Core/Platform/ (Port Contract)<br/>IPlatformAdapter (29 methods) · ILogSink<br/>Bar · Timeframe · OrderKind · FillPolicy · DealDirection · TradeEvent"]
+        PORT["Core/Platform/ (Port Contract)<br/>IPlatformAdapter (28 methods) · ILogSink<br/>Bar · Timeframe · OrderKind · FillPolicy · DealDirection · TradeEvent"]
         STRAT --> CORE
         CORE --> PORT
     end
@@ -44,28 +44,28 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **Bucket 1 (Portable)** | `Core/Shared/TSB.ids.mqh` | `RC`, `HealthFlag`, `AccountMarginMode`, `RetInfo`, `TSB_MAGIC_SPAN=100` | None |
 | **Bucket 1 (Portable)** | `Core/Shared/TSB.types.mqh` | Neutral `Bar`, `Timeframe`, `OrderKind`, `FillPolicy`, `DealDirection`, `TradeEvent`, `SymbolMeta`, `TickInfo`, `MarketSnapshot`, `EntrySignal`, `ExitAdvice`, `PositionInfo`, `OrderInfo` | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.math.mqh` | Rounding, flooring, price normalization, `CalcEMA(Bar[])`, `CalcATR(Bar[])` | None |
+| **Bucket 1 (Portable)** | `Core/Shared/TSB.math.mqh` | Rounding, flooring, price normalization, bounded `CalcEMA`, single-pass `CalcEMAPair`, bounded `CalcATR` | None |
 | **Bucket 1 (Portable)** | `Core/Shared/TSB.util.mqh` | `MagicBase`, `MagicFor`, `IsOwnedMagic`, `TimeframeSeconds`, pure UTC `TimeISO`, `DayKey`, string formatters | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.logger.mqh` | `ILogSink` port + `Logger_SetSink`/`Init`/`Deinit`/`Kernel_Log` | None (routed through `ILogSink`) |
+| **Bucket 1 (Portable)** | `Core/Shared/TSB.logger.mqh` | `ILogSink` port + `Logger_SetSink`/`Init`/`Deinit`/`Kernel_Log` (closes old sink on swap) | None (routed through `ILogSink`) |
 | **Bucket 1 (Portable)** | `Core/Platform/Platform.types.mqh` | `SendRequest`, `SendResult` (`partial_fill`), `DealInfo` (`DealDirection`) | None |
-| **Bucket 1 (Portable)** | `Core/Platform/PlatformContract.mqh` | `IPlatformAdapter` (29 methods) + `Platform_*` facade | None |
-| **Bucket 1 (Portable)** | `Core/State/State.types.mqh`, `StateManager.mqh` | Telemetry, health bitmask, daily DD% latch, strict `HF_ErrorStorm` latch, Pause/Kill | None |
-| **Bucket 1 (Portable)** | `Core/MarketPlatform/Market.types.mqh`, `MarketDataPlatform.mqh` | TTL `SymbolMeta` cache, 1-min session cache, atomic `MarketSnapshot`, bar helpers | None (via `Platform_*`) |
+| **Bucket 1 (Portable)** | `Core/Platform/PlatformContract.mqh` | `IPlatformAdapter` (28 methods) + `Platform_*` facade | None |
+| **Bucket 1 (Portable)** | `Core/State/State.types.mqh`, `StateManager.mqh` | Telemetry, health bitmask, daily DD% latch (`equity <= 0` safe, monotonic rollover), strict `HF_ErrorStorm` latch, Pause/Kill | None |
+| **Bucket 1 (Portable)** | `Core/MarketPlatform/Market.types.mqh`, `MarketDataPlatform.mqh` | TTL `SymbolMeta` cache, 1-min session cache (caches valid probes only), scoped per-cycle bar & account-mode cache, atomic `MarketSnapshot` | None (via `Platform_*`) |
 | **Bucket 1 (Portable)** | `Core/Signals/Signals.types.mqh` | `IEntrySignalBlock`, `IExitSignalBlock` (with `Reset()`), unified `IStrategy` bundle | None |
-| **Bucket 1 (Portable)** | `Core/Signals/EntrySignals.mqh`, `ExitSignals.mqh`, `StrategyRegistry.mqh` | Plug-and-play entry/exit registries + `Signals_RegisterStrategy`, `Signals_ResetAll`, `Signals_ClearAll` | None |
-| **Bucket 1 (Portable)** | `Core/Risk/Risk.types.mqh`, `RiskManagement.mqh` | Strict side/kind validation, directional SL/TP, `meta.point` min stop, floor sizing, cumulative margin | None (via `Platform_*`) |
-| **Bucket 1 (Portable)** | `Core/Execution/Execution.{types,retry,brackets,reconcile}.mqh`, `ExecutionOMS.mqh` | Single source of truth OMS, retry, Stop/Freeze geometry, pure reconcile diffs, separate `g_oms_deferred[]` | None (via `Platform_*`) |
-| **Bucket 1 (Portable)** | `Core/Portfolio/Portfolio.types.mqh`, `Portfolio.mqh` | Global/per-symbol caps, pending order counting (`OrderInfo.side`), hedging gate, strength/RR tie-break | None |
-| **Bucket 1 (Portable)** | `Core/PositionManager/PM.{types,TradeLifecycle,ExitExecutor}.mqh`, `PositionManager.mqh` | Exit-first waterfall, BE/trail guardrails, throttled deferred re-arm (aliasing-safe), ATR-distance reversals | None |
-| **Bucket 1 (Portable)** | `Core/Kernel/Kernel.types.mqh`, `RuntimeKernel.mqh` | Dual gate passes, Kill backoff, bar-gating, `Signals_ResetAll`, `Kernel_OnTradeEvent(TradeEvent)` | None (via `Platform_*`) |
-| **Bucket 1 (Portable)** | `Strategies/EMACross/EMACross.types.mqh`, `EMACrossStrategy.mqh` | Self-contained plug-and-play `CEMACrossStrategy` (`IStrategy`) + `CEntryEMACross` / `CExitEMACross` | None |
+| **Bucket 1 (Portable)** | `Core/Signals/EntrySignals.mqh`, `ExitSignals.mqh`, `StrategyRegistry.mqh` | Plug-and-play entry/exit registries + `g_strategies[]`, magic collision warnings, `Signals_RegisterStrategy`, `Signals_BindMagicBaseAll`, `Signals_ResetAll`, `Signals_ClearAll` | None |
+| **Bucket 1 (Portable)** | `Core/Risk/Risk.types.mqh`, `RiskManagement.mqh` | Strict side/kind validation, directional SL/TP, `meta.point` min stop, floor sizing, fixed batch margin budget cap | None (via `Platform_*`) |
+| **Bucket 1 (Portable)** | `Core/Execution/Execution.{types,retry,brackets,reconcile}.mqh`, `ExecutionOMS.mqh` | Single source of truth OMS, `TIMEOUT` pre-ticket dedup, Stop/Freeze geometry, pure reconcile diffs, non-blocking `BRK_DEFERRED` & unresolved `BRK_FAILED` binding | None (via `Platform_*`) |
+| **Bucket 1 (Portable)** | `Core/Portfolio/Portfolio.types.mqh`, `Portfolio.mqh` | Global/per-symbol caps, pending order counting (`OrderInfo.side`), hedging gate, zero-copy strength/RR tie-break | None |
+| **Bucket 1 (Portable)** | `Core/PositionManager/PM.{types,TradeLifecycle,ExitExecutor}.mqh`, `PositionManager.mqh` | Offline-safe exit-first waterfall, BE/trail guardrails (`pos.tp` StopLevel check), throttled deferred re-arm, shared `PM_ResetForcedBackoff`, `reverse_signals[8]` | None |
+| **Bucket 1 (Portable)** | `Core/Kernel/Kernel.types.mqh`, `RuntimeKernel.mqh` | Dual gate passes, shared Kill backoff, per-cycle cache bracket, bar-gating + same-bar retry queue, `Signals_BindMagicBaseAll`/`ResetAll`, `Kernel_OnTradeEvent(TradeEvent)` | None (via `Platform_*`) |
+| **Bucket 1 (Portable)** | `Strategies/EMACross/EMACross.types.mqh`, `EMACrossStrategy.mqh` | Self-contained plug-and-play `CEMACrossStrategy` (`IStrategy`) + `CEntryEMACross`/`CExitEMACross`, shared `CBarDedupCache`, `CalcEMAPair`, `owned_magic`-preserving `Configure` | None |
 | **Bucket 1 (Portable)** | `Strategies/Common/MaxHoldExit.mqh` | Standalone trading-bar max-hold exit plugin (`IExitSignalBlock`) | None |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/AdapterMT5.mqh` | **Sole** MT5 API, `<Trade/Trade.mqh>`, `CLogSinkMT5`, `CPlatformAdapterMT5`, `MT5_*` converters, `MT5_TranslateTradeEvent`, `PlatformMT5_Bind()` | MT5 / MQL5 |
+| **Bucket 2 (MT5-Bound)** | `Platform/MT5/AdapterMT5.mqh` | **Sole** MT5 API, `<Trade/Trade.mqh>`, `CLogSinkMT5`, `CPlatformAdapterMT5`, `MT5_*` converters, `MT5_BuildFillCandidates`, `MT5_TranslateTradeEvent`, `PlatformMT5_Bind()` | MT5 / MQL5 |
 | **Bucket 2 (MT5-Bound)** | `Platform/MT5/Inputs.mqh` | Centralized MT5 `input group` UI parameters (`ENUM_TIMEFRAMES`, `ENUM_ORDER_TYPE_FILLING`) | MT5 / MQL5 |
 | **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mqh` | MT5 composition root tying `Inputs`, `AdapterMT5`, `RuntimeKernel`, active `Strategies/` | MT5 / MQL5 |
 | **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mq5` | Thin MT5 EA entrypoint (`OnInit`, `OnDeinit`, `OnTick`, `OnTimer`, `OnTradeTransaction`) | MT5 / MQL5 |
 
-> Enforced automatically on every run of [`tests/run_e2e_backtest.py`](tests/run_e2e_backtest.py): any MT5 API, struct, enum, I/O call, `input` declaration, or `Platform/MT5` reference inside `Core/` or `Strategies/` fails the build immediately.
+> Enforced automatically on every run of [`tests/run_e2e_backtest.py`](tests/run_e2e_backtest.py): any MT5 API, series/indicator/UI/chart/network call, struct, enum, I/O call, `input` declaration, or `Platform/MT5` reference inside `Core/` or `Strategies/` fails the build immediately.
 
 ---
 
@@ -84,7 +84,7 @@ flowchart TD
     L3R["Core L3: Risk (Validation, Floor Sizing, Margin)"]
     L3E["Core L3: Execution / OMS (Single Source of Truth)"]
     L2ST["Core L2: State (Health Bitmask, DD%, ErrorStorm, Kill)"]
-    L2M["Core L2: MarketPlatform (Meta/Session Cache, Bar Helpers)"]
+    L2M["Core L2: MarketPlatform (Meta/Session/Cycle Cache, Bar Helpers)"]
     L1["Core L1: Platform (IPlatformAdapter Port + Facade)"]
     L0["Core L0: Shared (ids, types, math, util, ILogSink)"]
     BRK["MT5 Terminal / Broker Server"]
@@ -128,13 +128,14 @@ flowchart TD
 
 ---
 
-## 4. Architectural Evolution (v2 → v3.1 → v3.2 → v4.0)
+## 4. Architectural Evolution (v2 → v3.1 → v3.2 → v4.0 → v4.1)
 
 | Version | Key Improvements |
 | :--- | :--- |
-| **v3.1** | Strict downward DAG; centralized `Inputs.mqh`; collapsed DTOs (`PositionInfo`, `OrderInfo`, `EntrySignal`); `TSB_MAGIC_SPAN = 100`; split connectivity vs AutoTrading; strict `HF_ErrorStorm` latch + `Kernel_ResetErrorStorm`/`Kernel_ClearKill`; separate `g_oms_deferred[]` registry; snapshot-fail safety; cumulative margin checks; 1-min session cache & per-bar ATR cache. |
-| **v3.2** | MetaEditor64 build 6416 verified (`0 errors, 0 warnings`); fixed `#define` magic constants and 1-arg `AccountInfoDouble`; added `Test_E2E_Integration.mq5`, 22-scenario headless stress suite, and M1/M15/H1/H4/D1 real historical backtests; fixed `PM_RearmBrackets` reference-aliasing failure double-count bug caught by E2E-17. |
-| **v4.0** | **2-Bucket Portable Split:** moved Core to `SHATrade/Core/`, plug-and-play strategies to `SHATrade/Strategies/`, MT5 shell to `SHATrade/Platform/MT5/`. Introduced `IPlatformAdapter` (29 methods), `ILogSink`, `IStrategy` (with `BindMagicBase` + auto `Reset()`), neutral `Bar`/`Timeframe`/`OrderKind`/`FillPolicy`/`DealDirection`/`TradeEvent`, pure UTC `TSB::TimeISO`, `SendResult.partial_fill`, automated Bucket 1 portability static gate, and E2E-23/24/25 proofs (non-MT5 adapter swap, `IStrategy` hot-swap, multi-strategy coexistence). |
+| **v3.1** | Strict downward DAG; centralized `Inputs.mqh`; collapsed DTOs; `TSB_MAGIC_SPAN = 100`; split connectivity vs AutoTrading; strict `HF_ErrorStorm` latch; separate `g_oms_deferred[]` registry; snapshot-fail safety; cumulative margin checks; 1-min session cache & per-bar ATR cache. |
+| **v3.2** | MetaEditor64 build 6416 verified (`0 errors, 0 warnings`); fixed `#define` magic constants and 1-arg `AccountInfoDouble`; added `Test_E2E_Integration.mq5`, 22-scenario stress suite, and M1/M15/H1/H4/D1 real historical backtests; fixed `PM_RearmBrackets` reference-aliasing bug. |
+| **v4.0** | **2-Bucket Portable Split:** moved Core to `Core/`, plug-and-play strategies to `Strategies/`, MT5 shell to `Platform/MT5/`. Introduced `IPlatformAdapter` (29 methods), `ILogSink`, `IStrategy`, neutral DTOs/enums, pure UTC `TSB::TimeISO`, `SendResult.partial_fill`, Bucket 1 portability gate, and E2E-23/24/25 proofs. |
+| **v4.1** | **Hardening, Optimization & Simplification Pass:** trimmed `IPlatformAdapter` to 28 methods (removed unused `GetSpread`); short-circuited `PM_Step`/Kill flatten on `HF_Disconnected`/`HF_TradeDisabled`; checked `pos.tp` `StopLevel` during trailing; registered unverified `BRK_FAILED` entries (`Exec_MarkUnverifiedBracket`); enforced fixed batch margin budget in `Risk_BuildIntents`; handled `equity <= 0` DD/Kill & monotonic day rollover; fixed `SendOrder` market + `ClosePosition` `INVALID_FILL` fallback & `EXCHANGE`-only `RETURN`; added `TIMEOUT` pre-ticket dedup, same-bar retry queue, `g_strategies[]` retention + collision warning + `Signals_BindMagicBaseAll`, `reverse_signals[8]`, per-cycle bar/account-mode cache, bounded `CalcEMA`/`CalcATR` + `CalcEMAPair`, `CBarDedupCache`, pre-allocated arrays, shared `PM_ResetForcedBackoff`, MT5 31-char truncation isolated in Bucket 2; hardened Bucket 1 gate, fixed shim (`as_series`, oldest-first `CopyRates`, `PeriodSeconds`), and expanded suite to 33 E2E scenarios. |
 
 ---
 
@@ -143,16 +144,17 @@ flowchart TD
 - **Platform port enforcement:** `Kernel_Init` returns `false` if no `IPlatformAdapter` is bound via `Platform_SetAdapter`. Core never references MT5 APIs or `AdapterMT5`.
 - **Execution/OMS** is the single source of truth for scoped positions and pending orders (`symbol_filter`, `[magic_base, magic_base + TSB_MAGIC_SPAN)`).
 - **Exit before Entry** on every runtime cycle (quote-dependent actions skipped cleanly on invalid snapshots).
-- **Kill switch:** allows flattening (`Exec_ClosePosition`, `Exec_CancelOrder`) with retry backoff; blocks new risk and modifications (`Exec_PlaceEntry`, `Exec_AttachOrModify`) with `RC_KILL_ACTIVE`.
+- **Offline / disabled safety:** `HF_Disconnected` and `HF_TradeDisabled` short-circuit broker-mutating `PM_Step` and Kill-flatten actions so offline states never trip `HF_ErrorStorm` and liquidate trades on reconnect.
+- **Kill switch:** allows flattening (`Exec_ClosePosition`, `Exec_CancelOrder`) with shared `PM_ResetForcedBackoff` / `PM_ExecuteForcedWithBackoff`; blocks new risk and modifications (`Exec_PlaceEntry`, `Exec_AttachOrModify`) with `RC_KILL_ACTIVE`.
 - **Pause switch:** blocks new entries while Position Manager continues managing/trailing open positions.
-- **Ticket-based mutations:** all close/modify/cancel operations target explicit tickets (NETTING and HEDGING safe).
-- **Conservative risk sizing:** lots floored to `lot_step` using `tick_value_loss`; `margin_free <= 0` rejected; pending orders project margin via `EntrySide`; cumulative margin deducted across intents.
-- **Trailing guardrails:** tighten-only, initial BE hop exempted from `min_move_pts`, respecting `ModifyThrottleSec`, `MaxModPerMin`, spread cap, `StopLevel` (new SL), and `FreezeLevel` (existing SL/TP).
-- **Bracket gap protection:** wrong-sided SL/TP rejected immediately; `StopLevel`-blocked SL/TP deferred in `g_oms_deferred[]`; `PM_RearmBrackets` snapshots fields before OMS mutation (aliasing-safe), returns `RC_SKIPPED` while waiting, and triggers emergency exit if deferred SL is breached or retries exhaust.
-- **Safe reversals:** non-reversal exits suppress same-bar re-entry; reversals close and reconcile first, rebuild SL/TP from ATR distances on fresh quotes, and re-enter Kernel gates, Risk, Portfolio, and Execution.
-- **Real-time PnL & reconcile:** `Kernel_OnTradeEvent` records net deal PnL (`profit + swap + commission + fee`, including entry costs); EA closes stamp the position's magic and manual closes (`magic = 0`) resolve ownership via opening deal history.
-- **Safety latches:** `HF_ErrorStorm` latches until restart or `Kernel_ResetErrorStorm()`; `HF_DailyDDReached` latches intraday until server day rollover.
-- **Strategy ownership & reset:** `Signals_RegisterStrategy` calls `BindMagicBase(magic_base)` and registers entry + exit blocks; `Kernel_Init` automatically invokes `Signals_ResetAll()`.
+- **Ticket-based mutations & retry dedup:** all close/modify/cancel operations target explicit tickets (NETTING and HEDGING safe); `TIMEOUT`/`CONNECTION` entry retries check broker positions/orders before resending.
+- **Conservative risk sizing:** lots floored to `lot_step` using `tick_value_loss`; `margin_free <= 0` rejected; pending orders project margin via `EntrySide`; multi-signal batches share a fixed `max_margin_usage_pct` budget.
+- **Trailing guardrails:** tighten-only, initial BE hop exempted from `min_move_pts`, respecting `ModifyThrottleSec`, `MaxModPerMin`, clock-jitter guard, spread cap, `StopLevel` (both new SL and existing `pos.tp`), and `FreezeLevel` (existing SL/TP).
+- **Bracket gap protection:** wrong-sided SL/TP rejected immediately; `StopLevel`-blocked SL/TP exits poll loop non-blockingly into `g_oms_deferred[]`; unverified `BRK_FAILED` fills record `ticket == 0` entries bound on the next `Exec_Reconcile`. `PM_RearmBrackets` snapshots fields before OMS mutation, returns `RC_SKIPPED` while waiting (without overwriting broker SL/TP), and triggers emergency exit if deferred SL is breached or retries exhaust.
+- **Safe reversals & retries:** non-reversal exits suppress same-bar re-entry and clear retries; reversals support up to 8 concurrent signals (`reverse_signals[8]`), skip unrelated entry scans when bar-blocked, check `enable_entry`/`min_strength`, and rebuild SL/TP on fresh quotes. Retryable same-bar entry signals are queued in `g_kernel_retry_signals[]` so `once_per_bar = true` never drops transient retries.
+- **Real-time PnL & reconcile:** `Kernel_OnTradeEvent` records net deal PnL (`profit + swap + commission + fee`, including entry costs); EA closes stamp the position's magic and manual closes (`magic = 0`) resolve ownership via `DEAL_ENTRY_IN` / `DEAL_ENTRY_INOUT` deal history. `entries_sent` increments on `RC_OK` only.
+- **Safety latches:** `HF_ErrorStorm` latches until restart or `Kernel_ResetErrorStorm()`; `HF_DailyDDReached` latches intraday (including `equity <= 0.0` against positive baseline) until monotonic server day rollover (`day_key > current_day_key`).
+- **Strategy ownership & reset:** `Signals_RegisterStrategy` retains `IStrategy*` in `g_strategies[]`, warns on magic-hash collisions, binds magics, and registers entry + exit blocks; `Kernel_Init` calls `Signals_BindMagicBaseAll` and `Signals_ResetAll` (resetting owned blocks once via `IStrategy::Reset()`).
 
 ---
 
@@ -160,27 +162,28 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    START(["Platform Event (OnTick / OnTimer / OnBarUpdate)"]) --> R["1. Exec_Reconcile (Scoped OMS vs Broker)"]
+    START(["Platform Event (OnTick / OnTimer / OnBarUpdate)"]) --> CC["Market_BeginCycleCache"]
+    CC --> R["1. Exec_Reconcile (Scoped OMS vs Broker)"]
     R --> ACC["2. Refresh Account, Daily DD, Connected, TradeAllowed"]
-    ACC --> MKT["3. Market_Snapshot (Meta/Session Cache, Live Levels, Latency)"]
+    ACC --> MKT["3. Market_Snapshot (Meta/Session/Mode Cache, Live Levels, Latency)"]
     MKT --> TEL["State_MaybeLogTelemetry"]
     TEL --> GPA{"4. Gate Pass A: Kill Active?"}
-    GPA -->|Yes| EXP{"Has Open Exposure & Backoff Elapsed?"}
-    EXP -->|Yes| FLATTEN["PM_ForceExit + Exec_Reconcile + Backoff"]
-    EXP -->|No| END1(["End Cycle"])
+    GPA -->|Yes| EXP{"Online & Has Exposure?"}
+    EXP -->|Yes| FLATTEN["PM_ExecuteForcedWithBackoff (Shared 2s->30s)"]
+    EXP -->|No| END1(["Market_EndCycleCache & Return"])
     FLATTEN --> END1
-    GPA -->|No| PM["PM_Step (Forced -> TTL -> Valid-Quote Re-arm/Exit/Trail)"]
+    GPA -->|No| PM["PM_Step (Skip if Offline/Disabled; Forced -> TTL -> Re-arm/Exit/Trail)"]
     PM --> GPB{"5. Gate Pass B: All Entry Gates Clear?"}
     GPB -->|No| SKIP["Log GATE_SKIP (deduped)"]
-    SKIP --> END2(["End Cycle"])
-    GPB -->|Yes| BG{"Same-Bar Exit / Bar-Gated?"}
+    SKIP --> END2(["Market_EndCycleCache & Return"])
+    GPB -->|Yes| BG{"Bar-Blocked & No Reversal/Retry?"}
     BG -->|Yes| END2
-    BG -->|No| SIG["6a. Signals_FindEntries + Merge reverse_signal"]
-    SIG --> RISK["6b. Risk_BuildIntents (Strict Side/Kind, Floor, Margin)"]
-    RISK --> PORT["6c. Portfolio_SelectIntents (Caps, Hedge Gate, Rank)"]
-    PORT --> EXEC["6d. Exec_PlaceEntry (Spread, Kill, Geometry, Retry, Bracket)"]
-    EXEC --> REC["State_RecordExec + Reconcile if Dirty"]
-    REC --> END3(["End Cycle"])
+    BG -->|No| SIG["6a. Signals_FindEntries + Merge reverse_signals[8] + Same-Bar Retries"]
+    SIG --> RISK["6b. Risk_BuildIntents (Strict Side/Kind, Floor, Fixed Batch Margin)"]
+    RISK --> PORT["6c. Portfolio_SelectIntents (Caps, Hedge Gate, Zero-Copy Rank)"]
+    PORT --> EXEC["6d. Exec_PlaceEntry (Spread, Kill, Retry Dedup, Non-Blocking Bracket)"]
+    EXEC --> REC["State_RecordExec + BRK_FAILED Error + Reconcile if Dirty"]
+    REC --> END3(["Market_EndCycleCache & Return"])
 ```
 
 ### Gate Pass B Checks (Entry Blocking)
@@ -191,7 +194,7 @@ flowchart TD
 
 ## 7. Cross-Platform Migration Guide (MT5 → NinjaTrader 8 / cTrader / Python / IBKR)
 
-When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core/` + `Strategies/`) and rewrite only Bucket 2 (`Platform/<Target>/`)**. Carefully address every behavioral difference below:
+When migrating SHATrade v4.0+ to another trading platform, **copy Bucket 1 (`Core/` + `Strategies/`) and rewrite only Bucket 2 (`Platform/<Target>/`)**. Carefully address every behavioral difference below:
 
 ### 7.1 Ten Critical Migration Points to Consider
 
@@ -199,7 +202,7 @@ When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core
 | :- | :--- | :--- | :--- |
 | **1** | **Static globals → Instance classes** | MQL5 isolates each EA chart in its own process, so `static g_*` module state is safe. | **NinjaTrader 8 runs all charts/strategies in one `.NET` AppDomain** (and Python/cTrader run multi-strategy event loops). Wrap each Core module's `static` fields into an instance class (`StateManager`, `MarketDataPlatform`, `ExecutionOMS`, `PositionManager`, `RuntimeKernel`) owned per strategy instance. |
 | **2** | **Synchronous `SleepMs` & fill polling** | `Execution.retry.mqh` and the 2-step bracket poll loop in `ExecutionOMS.mqh` may call `Platform_SleepMs(ms)`. | **Never block `OnBarUpdate` or `OnMarketData` in NinjaTrader** (it freezes the UI/data thread and deadlocks `OnExecutionUpdate`). Make `SleepMs` a no-op and convert retries/deferred brackets into non-blocking timer/event state machines (matching how `PM_RearmBrackets` and Kill backoff already work). |
-| **3** | **Numeric `magic` & 31-char comment → String tags** | MT5 identifies ownership via `ulong magic` (`[base, base + 100)`) and truncates comments to 31 chars. | NinjaTrader has **no magic numbers** — it uses string `signalName` / `order.Name`. Either maintain a small `tag ↔ ulong` lookup dictionary inside `AdapterNT8`, or generalize `magic` in Core DTOs to `string owner_tag` during the C#/Python port. |
+| **3** | **Numeric `magic` & 31-char comment → String tags** | MT5 identifies ownership via `ulong magic` (`[base, base + 100)`) and truncates comments to 31 chars inside `AdapterMT5.mqh`. | NinjaTrader has **no magic numbers** — it uses string `signalName` / `order.Name`. Either maintain a small `tag ↔ ulong` lookup dictionary inside `AdapterNT8`, or generalize `magic` in Core DTOs to `string owner_tag` during the C#/Python port. |
 | **4** | **Numeric `ulong ticket` → String/GUID IDs** | MT5 assigns integer tickets to orders, deals, and positions. | NinjaTrader (`Order.OrderId`, `Execution.ExecutionId`), IBKR, and crypto exchanges use string/GUID IDs (or instrument+account keys for netted positions). Map string IDs to monotonic `ulong` handles inside the adapter, or switch Core DTO IDs to `string`. |
 | **5** | **Attached SL/TP vs. OCO Child Orders** | MT5 attaches SL/TP onto a position (`PositionModify`) with broker `StopLevel`/`FreezeLevel` and 2-step deferral. | **NinjaTrader 8 uses OCO-linked stop/limit child orders** (`SubmitOrderUnmanaged` + `ChangeOrder` or managed `SetStopLoss`/`SetProfitTarget`). Keep `PositionManager` unchanged; have `ModifyPosition(id, sl, tp)` call `ChangeOrder` on the linked stop/target child orders and return `stop_level_pts = 0`, `freeze_level_pts = 0` in `GetSymbolMeta`. |
 | **6** | **Futures `point` vs. `tick_size` scaling** | On FX pairs `point == tick_size` (e.g., `0.00001`), while `*_pts` inputs count `point`s. | On futures (e.g., ES: `TickSize = 0.25`, `PointValue = 50`, `1 point = 4 ticks`), confusing points and ticks causes **4× sizing/stop errors**. Always set `meta.point = Instrument.MasterInstrument.TickSize` inside `AdapterNT8` (or convert all `*_pts` configs to ticks) so `RiskManagement` and `PositionManager` math stay exact. |
@@ -208,7 +211,7 @@ When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core
 | **9** | **Language & Runtime Boundary** | MT5 Strategy Tester / MQL5 VPS require native MQL5. | **Option A (Native Speed & Strategy Tester):** Port Bucket 1 1:1 to C# (`SHATrade.Net`) for NinjaTrader 8 / cTrader. **Option B (Single Codebase Everywhere):** Port Bucket 1 to Python and connect MT5 (official `MetaTrader5` package or thin MQL5 push bridge), NinjaTrader (thin C# TCP/ZeroMQ bridge), and IBKR/cTrader/Crypto via pure Python adapters (backtesting moves out of MT5 Strategy Tester into Python). |
 | **10** | **Partial Fills & Reconciliation Race** | `SendResult.partial_fill` reports partial execution; `Exec_ClosePosition` re-queries open positions to retry residual close volume. | On async/event-driven brokers, update the adapter's snapshot from `OnExecutionUpdate` / WebSocket fills before answering `GetOpenPositions` and emit `TE_DealAdded` / `TE_OrderChanged` / `TE_PositionChanged` so `Kernel_OnTradeEvent` keeps PnL and `g_oms_dirty` accurate. |
 
-### 7.2 1:1 `IPlatformAdapter` Method Mapping
+### 7.2 1:1 `IPlatformAdapter` Method Mapping (28 Methods)
 
 | `IPlatformAdapter` Method | MT5 (`AdapterMT5.mqh`) | NinjaTrader 8 (C# Adapter) | Python / Broker REST + WS |
 | :--- | :--- | :--- | :--- |
@@ -217,7 +220,6 @@ When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core
 | `GetTick` | `SymbolInfoTick` + `TERMINAL_PING_LAST` | `OnMarketData` latest bid/ask + clock latency | Best bid/ask WS stream |
 | `CopyBars` / `CopyBarsAtLeast` | `CopyRates` → `Bar[]` (newest first) | `BarsArray` loop → `Bar[]` (newest first) | Historical candles REST (reversed) |
 | `GetBarTime` / `GetBarsSince` | `iTime` / `iBarShift` / `Bars` | `Bars.GetTime(barsAgo)` / `GetBar(time)` | Cached bar timestamp index |
-| `GetSpread` | `(ask - bid) / point` | `(ask - bid) / tickSize` | `(ask - bid) / tick_size` |
 | `IsSessionOpen` | `SymbolInfoSessionTrade` (2-day check) | `SessionIterator.IsInSession(...)` | Trading-hours calendar / `true` (24/7 crypto) |
 | `GetAccountInfo` | `AccountInfoDouble` (1-arg + err check) | `Account.Get(AccountItem.CashValue / NetLiquidation / BuyingPower)` | Account balances endpoint |
 | `GetAccountMode` | `ACCOUNT_MARGIN_MODE` | `AM_Netting` (typical futures) | `AM_Netting` or `AM_Hedging` (broker-dependent) |
@@ -225,13 +227,13 @@ When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core
 | `IsTradeAllowed` | `TERMINAL/MQL/ACCOUNT_TRADE_ALLOWED` | Strategy enabled + account live | API key trade permission + kill flag |
 | `CheckMargin` | `OrderCalcMargin` | Initial margin × qty table | Pre-trade margin API or leverage formula |
 | `GetServerTime` | `TimeTradeServer` / `TimeCurrent` | `Core.Globals.Now` (UTC) | Exchange server time / `time.time()` |
-| `SendOrder` | `CTrade` (`Buy`/`Sell`/`*Limit`/`*Stop`) + fill fallback | `SubmitOrderUnmanaged` + OCO stop/target children | `POST /orders` + client order ID |
+| `SendOrder` | `CTrade` (`Buy`/`Sell`/`*Limit`/`*Stop`) + `INVALID_FILL` fallback | `SubmitOrderUnmanaged` + OCO stop/target children | `POST /orders` + client order ID |
 | `ModifyPosition` | `CTrade::PositionModify` | `ChangeOrder` on linked stop/target OCO orders | Modify child SL/TP orders |
-| `ClosePosition` | `CTrade::PositionClose` (magic-stamped) | Market order opposite side / `CloseStrategy` | Reduce-only market close order |
+| `ClosePosition` | `CTrade::PositionClose` + `INVALID_FILL` fallback | Market order opposite side / `CloseStrategy` | Reduce-only market close order |
 | `CancelOrder` | `OrderSelect` + `CTrade::OrderDelete` | `CancelOrder` | `DELETE /orders/{id}` |
 | `GetOpenPositions` | `PositionsTotal` / `PositionGet*` | `Account.Positions` (filtered by instrument/owner) | `GET /positions` |
 | `GetOpenOrders` | `OrdersTotal` / `OrderGet*` | `Account.Orders` (working states) | `GET /orders?status=open` |
-| `GetPositionOpenMagic` / `GetDealInfo` | `HistorySelectByPosition` / `HistoryDealSelect` | `Account.Executions` (matched by `OrderId`/`Name`) | `GET /trades` / fills history |
+| `GetPositionOpenMagic` / `GetDealInfo` | `HistorySelectByPosition` (`IN`/`INOUT`) / `HistoryDealSelect` | `Account.Executions` (matched by `OrderId`/`Name`) | `GET /trades` / fills history |
 | `ILogSink` (`Open`/`Write`/`Close`) | `PrintFormat` + `FileOpen`/`FileWrite` | `Print()` + `System.IO.StreamWriter` | Python `logging` + `csv.writer` |
 | `TradeEvent` translation | `MT5_TranslateTradeEvent` (`OnTradeTransaction`) | `OnExecutionUpdate` / `OnOrderUpdate` / `OnPositionUpdate` | WS execution/order stream handler |
 
@@ -240,7 +242,7 @@ When migrating SHATrade v4.0 to another trading platform, **copy Bucket 1 (`Core
 1. Implement `IPlatformAdapter` + `ILogSink` for the target platform inside `Platform/<Target>/` (do **not** touch `Core/` or `Strategies/`).
 2. Translate Bucket 1 files (`Core/` + `Strategies/`) line-for-line (or run them in-process via your chosen engine language).
 3. Run the **in-memory mock adapter test** (equivalent of `E2E-23` using `CMockPlatformAdapter` + `CMockLogSink`) to prove full lifecycle parity with zero live broker calls.
-4. Run all **25 E2E scenarios** (`E2E-1` through `E2E-25`) and the **9 CSV real-history backtests** (`tests/data/*.csv`) and confirm identical order counts, trailing behavior, and safety invariants before attaching to sim/paper trading.
+4. Run all **33 E2E scenarios** (`E2E-1` through `E2E-33`) and the **9 CSV real-history backtests** (`tests/data/*.csv`) and confirm identical order counts, trailing behavior, and safety invariants before attaching to sim/paper trading.
 
 ---
 

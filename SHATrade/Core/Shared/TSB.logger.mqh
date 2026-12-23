@@ -20,11 +20,21 @@ static datetime  g_log_now    = 0;
 
 inline void Logger_SetSink(ILogSink *sink)
   {
+   if(g_log_sink != NULL && g_log_sink != sink && CheckPointer(g_log_sink) != POINTER_INVALID)
+      g_log_sink.Close();
    g_log_sink = sink;
+  }
+
+inline void Logger_Deinit()
+  {
+   if(g_log_sink != NULL && CheckPointer(g_log_sink) != POINTER_INVALID)
+      g_log_sink.Close();
+   g_log_now = 0;
   }
 
 inline void Logger_ClearSink()
   {
+   Logger_Deinit();
    g_log_sink = NULL;
   }
 
@@ -32,12 +42,6 @@ inline void Logger_SetTime(const datetime now)
   {
    if(now > 0)
       g_log_now = now;
-  }
-
-inline void Logger_Deinit()
-  {
-   if(g_log_sink != NULL && CheckPointer(g_log_sink) != POINTER_INVALID)
-      g_log_sink.Close();
   }
 
 inline void Logger_Init(const string run_id, const bool to_file)

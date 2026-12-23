@@ -83,12 +83,6 @@ inline bool State_Init(const StateConfig &cfg,
    return(true);
   }
 
-inline bool State_Init(const double initial_equity = 0.0, const datetime now = 0)
-  {
-   StateConfig defaults;
-   return(State_Init(defaults, initial_equity, now));
-  }
-
 inline void State_IncTick()
   {
    g_state_telemetry.ticks_processed++;
@@ -99,17 +93,30 @@ inline void State_UpdateAccount(const double equity, const datetime now)
    if(now > 0)
       g_state_telemetry.last_update_time = now;
 
-   if(equity <= 0.0)
+   if(equity <= 0.0 && g_state_telemetry.day_start_equity <= 0.0)
       return;
 
    const long day_key = (now > 0 ? TSB::DayKey(now) : g_state_telemetry.current_day_key);
-   if(g_state_telemetry.day_start_equity <= 0.0 ||
-      (day_key != 0 && day_key != g_state_telemetry.current_day_key))
+   if(g_state_telemetry.day_start_equity <= 0.0)
      {
       g_state_telemetry.day_start_equity = equity;
       g_state_telemetry.current_day_key  = day_key;
       g_state_telemetry.daily_dd_pct     = 0.0;
       State_ClearHealth(HF_DailyDDReached);
+     }
+   else if(day_key > 0)
+     {
+      if(g_state_telemetry.current_day_key == 0)
+        {
+         g_state_telemetry.current_day_key = day_key;
+        }
+      else if(day_key > g_state_telemetry.current_day_key && equity > 0.0)
+        {
+         g_state_telemetry.day_start_equity = equity;
+         g_state_telemetry.current_day_key  = day_key;
+         g_state_telemetry.daily_dd_pct     = 0.0;
+         State_ClearHealth(HF_DailyDDReached);
+        }
      }
 
    g_state_telemetry.current_equity = equity;
@@ -162,11 +169,15 @@ inline void State_RecordExec(const RetInfo &ret)
    if(ret.code == RC_SKIPPED || ret.code == RC_KILL_ACTIVE)
       return;
 
-   g_state_telemetry.entries_sent++;
    if(ret.code == RC_OK)
+     {
+      g_state_telemetry.entries_sent++;
       State_RecordSuccess();
+     }
    else
+     {
       State_RecordError(ret);
+     }
   }
 
 inline void State_RecordExit(const double realized_pnl = 0.0)

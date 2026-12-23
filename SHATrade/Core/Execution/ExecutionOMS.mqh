@@ -118,13 +118,23 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       defer_bracket = (bchk == BRK_CHK_DEFER);
      }
 
-   // Snapshot existing broker tickets on this symbol before sending (HEDGING-safe post-fill match).
+   // Snapshot existing broker tickets on this symbol before sending (HEDGING-safe post-fill & retry dedup).
    PositionInfo pre_open[];
    const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
    ulong pre_tickets[];
    ArrayResize(pre_tickets, pre_count);
    for(int k = 0; k < pre_count; ++k)
       pre_tickets[k] = pre_open[k].ticket;
+
+   ulong pre_order_tickets[];
+   if(is_pending)
+     {
+      OrderInfo pre_ord[];
+      const int pre_ord_count = Platform_GetOpenOrders(req.sig.symbol, 0, false, pre_ord);
+      ArrayResize(pre_order_tickets, pre_ord_count);
+      for(int k = 0; k < pre_ord_count; ++k)
+         pre_order_tickets[k] = pre_ord[k].ticket;
+     }
 
    const int max_attempts = MathMax(1, pol.max_retries + 1);
    SendResult last_res;
@@ -151,7 +161,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       send.tp           = (defer_bracket ? 0.0 : norm_tp);
       send.deviation    = pol.deviation_pts;
       send.magic        = req.magic;
-      send.comment      = StringSubstr(req.comment, 0, 31);
+      send.comment      = req.comment;
       send.filling      = pol.filling;
       send.auto_filling = pol.auto_filling;
       send.expiration   = req.expiration;
@@ -166,6 +176,50 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          break;
 
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
+
+      // Verify a TIMEOUT/CONNECTION retry did not already fill or rest on the broker.
+      if(!is_pending)
+        {
+         PositionInfo cur_pos[];
+         const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
+         for(int k = 0; k < cur_cnt; ++k)
+           {
+            if(cur_pos[k].magic == req.magic &&
+               cur_pos[k].is_long == is_long &&
+               !Exec_TicketInList(pre_tickets, cur_pos[k].ticket))
+              {
+               last_res.position_ticket = cur_pos[k].ticket;
+               last_res.price_filled    = cur_pos[k].open_price;
+               last_res.volume_filled   = cur_pos[k].volume;
+               report.ret               = RetOk("RECOVERED_AFTER_RETRY");
+               break;
+              }
+           }
+         if(report.ret.code == RC_OK)
+            break;
+        }
+      else
+        {
+         OrderInfo cur_ord[];
+         const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
+         for(int k = 0; k < cur_cnt; ++k)
+           {
+            if(cur_ord[k].magic == req.magic &&
+               cur_ord[k].side == req.sig.side &&
+               cur_ord[k].kind == o_kind &&
+               !Exec_TicketInList(pre_order_tickets, cur_ord[k].ticket))
+              {
+               last_res.order_ticket  = cur_ord[k].ticket;
+               last_res.price_filled  = cur_ord[k].price_open;
+               last_res.volume_filled = cur_ord[k].volume;
+               report.ret             = RetOk("ORDER_RECOVERED_AFTER_RETRY");
+               break;
+              }
+           }
+         if(report.ret.code == RC_OK)
+            break;
+        }
+
       if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
          break;
       if(pol.max_spread_pts > 0.0 && mkt.spread_pts > pol.max_spread_pts)
@@ -242,14 +296,14 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    for(int p = 0; p < 10; ++p)
      {
       PositionInfo open_pos[];
-      const int found = Platform_GetOpenPositions(req.sig.symbol, req.magic, false, open_pos);
+      const int found = Platform_GetOpenPositions(req.sig.symbol, 0, false, open_pos);
       int matched_idx = -1;
 
       if(pos_ticket > 0)
         {
          for(int k = 0; k < found; ++k)
            {
-            if(open_pos[k].ticket == pos_ticket)
+            if(open_pos[k].ticket == pos_ticket && open_pos[k].is_long == is_long)
               {
                matched_idx = k;
                break;
@@ -260,7 +314,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
         {
          for(int k = 0; k < found; ++k)
            {
-            if(open_pos[k].ticket == report.order_ticket)
+            if(open_pos[k].ticket == report.order_ticket && open_pos[k].is_long == is_long)
               {
                matched_idx = k;
                break;
@@ -292,7 +346,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          pos_verified = true;
          MarketSnapshot post_mkt;
          if(Market_Snapshot(req.sig.symbol, post_mkt) &&
-            Exec_CanAttachBracket(is_long, norm_sl, norm_tp, post_mkt))
+            Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
            {
             const RetInfo mod = Platform_ModifyPosition(pos_ticket, norm_sl, norm_tp);
             if(mod.code == RC_OK)
@@ -300,6 +354,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                attached = true;
                break;
               }
+            if(!Exec_IsRetryable(mod.code))
+               break;
+           }
+         else
+           {
+            // Non-blocking: position is verified open; hand off immediately to PM_RearmBrackets.
+            break;
            }
         }
       else
@@ -327,6 +388,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    else
      {
       report.bracket_status = BRK_FAILED;
+      Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
       Kernel_Log("BRACKET_UNVERIFIED", StringFormat("sym=%s order=%llu deal=%llu sl=%.5f tp=%.5f",
                  req.sig.symbol, report.order_ticket, report.deal_ticket, norm_sl, norm_tp));
      }
@@ -348,13 +410,13 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
 
    double norm_sl = sl;
    double norm_tp = tp;
-   MarketSnapshot mkt;
-   if(symbol != "" && Market_Snapshot(symbol, mkt))
+   SymbolMeta meta;
+   if(symbol != "" && Market_GetCachedMeta(symbol, Platform_GetServerTime(), meta))
      {
       if(sl > 0.0)
-         norm_sl = TSB::NormalizePrice(sl, mkt.meta.tick_size, mkt.meta.digits);
+         norm_sl = TSB::NormalizePrice(sl, meta.tick_size, meta.digits);
       if(tp > 0.0)
-         norm_tp = TSB::NormalizePrice(tp, mkt.meta.tick_size, mkt.meta.digits);
+         norm_tp = TSB::NormalizePrice(tp, meta.tick_size, meta.digits);
      }
 
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);

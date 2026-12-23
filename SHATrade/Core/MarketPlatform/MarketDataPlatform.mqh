@@ -50,6 +50,30 @@ struct MarketSessionEntry
 static MarketConfig       g_market_cfg;
 static MarketMetaEntry    g_market_cache[];
 static MarketSessionEntry g_session_cache[];
+static bool               g_cycle_cache_active = false;
+static string             g_bar_cache_sym      = "";
+static Timeframe          g_bar_cache_tf       = TF_CURRENT;
+static Bar                g_bar_cache_bars[];
+static bool               g_cycle_mode_valid   = false;
+static AccountMarginMode  g_cycle_mode         = AM_Netting;
+
+inline void Market_BeginCycleCache()
+  {
+   g_cycle_cache_active = true;
+   g_bar_cache_sym      = "";
+   g_bar_cache_tf       = TF_CURRENT;
+   ArrayResize(g_bar_cache_bars, 0);
+   g_cycle_mode_valid   = false;
+  }
+
+inline void Market_EndCycleCache()
+  {
+   g_cycle_cache_active = false;
+   g_bar_cache_sym      = "";
+   g_bar_cache_tf       = TF_CURRENT;
+   ArrayResize(g_bar_cache_bars, 0);
+   g_cycle_mode_valid   = false;
+  }
 
 inline void Market_Configure(const MarketConfig &cfg)
   {
@@ -60,6 +84,7 @@ inline void Market_ClearCache()
   {
    ArrayResize(g_market_cache, 0);
    ArrayResize(g_session_cache, 0);
+   Market_EndCycleCache();
   }
 
 inline bool Market_GetCachedMeta(const string symbol, const datetime now, SymbolMeta &out)
@@ -125,7 +150,8 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
       return(g_session_cache[idx].broker_open);
 
    bool broker_open = false;
-   Platform_IsSessionOpen(symbol, broker_open);
+   if(!Platform_IsSessionOpen(symbol, broker_open))
+      return(false);
 
    if(idx < 0)
      {
@@ -174,12 +200,12 @@ inline bool Market_InitSymbol(const string symbol, const Timeframe tf)
    return(Platform_CopyBarsAtLeast(symbol, tf, preload, min_ok, bars));
   }
 
-inline bool Market_Snapshot(const string symbol, MarketSnapshot &out)
+inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const datetime now_override = 0)
   {
    out.Reset();
    out.symbol = symbol;
 
-   const datetime server_now = Platform_GetServerTime();
+   const datetime server_now = (now_override > 0 ? now_override : Platform_GetServerTime());
    if(!Market_GetCachedMeta(symbol, server_now, out.meta))
       return(false);
    Platform_RefreshDynamicLevels(symbol, out.meta);
@@ -192,12 +218,24 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out)
       return(false);
      }
 
-   out.time                = (tick.time > 0 ? tick.time : server_now);
-   out.bid                 = tick.bid;
-   out.ask                 = tick.ask;
-   out.latency_ms          = tick.latency_ms;
-   out.spread_pts          = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
-   out.account_mode        = Platform_GetAccountMode();
+   out.time       = (tick.time > 0 ? tick.time : server_now);
+   out.bid        = tick.bid;
+   out.ask        = tick.ask;
+   out.latency_ms = tick.latency_ms;
+   out.spread_pts = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
+   if(g_cycle_cache_active && g_cycle_mode_valid)
+     {
+      out.account_mode = g_cycle_mode;
+     }
+   else
+     {
+      out.account_mode = Platform_GetAccountMode();
+      if(g_cycle_cache_active)
+        {
+         g_cycle_mode       = out.account_mode;
+         g_cycle_mode_valid = true;
+        }
+     }
    out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now);
    out.session_open        = (out.broker_session_open && Market_InCustomSessionWindow(server_now));
 
@@ -218,7 +256,39 @@ inline bool Market_GetBars(const string symbol,
                            const int bars_count,
                            Bar &out[])
   {
-   return(Platform_CopyBars(symbol, tf, bars_count, out));
+   if(bars_count <= 0)
+     {
+      ArrayResize(out, 0);
+      return(false);
+     }
+
+   if(g_cycle_cache_active &&
+      g_bar_cache_sym == symbol &&
+      g_bar_cache_tf == tf &&
+      ArraySize(g_bar_cache_bars) >= bars_count)
+     {
+      ArrayResize(out, bars_count);
+      for(int i = 0; i < bars_count; ++i)
+         out[i] = g_bar_cache_bars[i];
+      return(true);
+     }
+
+   if(!Platform_CopyBars(symbol, tf, bars_count, out))
+      return(false);
+
+   if(g_cycle_cache_active)
+     {
+      const int cur = ArraySize(g_bar_cache_bars);
+      if(g_bar_cache_sym != symbol || g_bar_cache_tf != tf || bars_count > cur)
+        {
+         g_bar_cache_sym = symbol;
+         g_bar_cache_tf  = tf;
+         ArrayResize(g_bar_cache_bars, bars_count);
+         for(int i = 0; i < bars_count; ++i)
+            g_bar_cache_bars[i] = out[i];
+        }
+     }
+   return(true);
   }
 
 inline int Market_PeriodSeconds(const Timeframe tf)

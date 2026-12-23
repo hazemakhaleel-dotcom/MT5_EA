@@ -180,17 +180,61 @@ inline ENUM_ORDER_TYPE_FILLING MT5_ResolveFilling(const string symbol,
       return(ORDER_FILLING_FOK);
    if(preferred == ORDER_FILLING_IOC && (modes & SYMBOL_FILLING_IOC) != 0)
       return(ORDER_FILLING_IOC);
-   if(preferred == ORDER_FILLING_RETURN && exec_mode != SYMBOL_TRADE_EXECUTION_MARKET)
+   if(preferred == ORDER_FILLING_RETURN && exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE)
       return(ORDER_FILLING_RETURN);
 
    if((modes & SYMBOL_FILLING_FOK) != 0)
       return(ORDER_FILLING_FOK);
    if((modes & SYMBOL_FILLING_IOC) != 0)
       return(ORDER_FILLING_IOC);
-   if(exec_mode != SYMBOL_TRADE_EXECUTION_MARKET)
+   if(exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE)
       return(ORDER_FILLING_RETURN);
 
-   return(preferred);
+   return(preferred == ORDER_FILLING_RETURN ? ORDER_FILLING_FOK : preferred);
+  }
+
+inline int MT5_BuildFillCandidates(const string symbol,
+                                   const ENUM_ORDER_TYPE_FILLING preferred,
+                                   const bool auto_fallback,
+                                   const bool is_pending,
+                                   ENUM_ORDER_TYPE_FILLING &cands[])
+  {
+   ArrayResize(cands, 3);
+   int count = 0;
+   if(!auto_fallback)
+     {
+      cands[count++] = preferred;
+      return(count);
+     }
+
+   const ENUM_ORDER_TYPE_FILLING primary = is_pending
+      ? ORDER_FILLING_RETURN
+      : MT5_ResolveFilling(symbol, preferred, true);
+   cands[count++] = primary;
+
+   if(is_pending)
+     {
+      const ENUM_ORDER_TYPE_FILLING alt = MT5_ResolveFilling(symbol, preferred, true);
+      if(alt != primary)
+         cands[count++] = alt;
+     }
+
+   const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
+   for(int fi = 0; fi < 3 && count < 3; ++fi)
+     {
+      bool exists = false;
+      for(int fj = 0; fj < count; ++fj)
+        {
+         if(cands[fj] == fallbacks[fi])
+           {
+            exists = true;
+            break;
+           }
+        }
+      if(!exists)
+         cands[count++] = fallbacks[fi];
+     }
+   return(count);
   }
 
 inline ulong MT5_PingMs()
@@ -402,21 +446,6 @@ public:
       return(bars - 1);
      }
 
-   bool GetSpread(const string symbol, double &out_points)
-     {
-      out_points = 0.0;
-      double point = 0.0;
-      if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || point <= 0.0)
-         return(false);
-
-      TickInfo tick;
-      if(!GetTick(symbol, tick))
-         return(false);
-
-      out_points = (tick.ask - tick.bid) / point;
-      return(true);
-     }
-
    bool IsSessionOpen(const string symbol, bool &out_open)
      {
       out_open = false;
@@ -505,7 +534,7 @@ public:
       margin_free = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
       if(GetLastError() != 0)
          return(false);
-      return(equity >= 0.0 && balance >= 0.0);
+      return(true);
      }
 
    AccountMarginMode GetAccountMode()
@@ -589,49 +618,9 @@ public:
       const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
 
       ENUM_ORDER_TYPE_FILLING fill_candidates[];
-      int fill_count = 0;
-      if(req.auto_filling)
-        {
-         const ENUM_ORDER_TYPE_FILLING primary = is_pending
-            ? ORDER_FILLING_RETURN
-            : MT5_ResolveFilling(req.symbol, pref_fill, true);
-         ArrayResize(fill_candidates, 1);
-         fill_candidates[fill_count++] = primary;
-         if(is_pending)
-           {
-            const ENUM_ORDER_TYPE_FILLING alt = MT5_ResolveFilling(req.symbol, pref_fill, true);
-            if(alt != primary)
-              {
-               ArrayResize(fill_candidates, fill_count + 1);
-               fill_candidates[fill_count++] = alt;
-              }
-           }
-         const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
-         for(int fi = 0; fi < 3; ++fi)
-           {
-            bool exists = false;
-            for(int fj = 0; fj < fill_count; ++fj)
-              {
-               if(fill_candidates[fj] == fallbacks[fi])
-                 {
-                  exists = true;
-                  break;
-                 }
-              }
-            if(!exists)
-              {
-               ArrayResize(fill_candidates, fill_count + 1);
-               fill_candidates[fill_count++] = fallbacks[fi];
-              }
-           }
-        }
-      else
-        {
-         ArrayResize(fill_candidates, 1);
-         fill_candidates[fill_count++] = pref_fill;
-        }
-
+      const int fill_count = MT5_BuildFillCandidates(req.symbol, pref_fill, req.auto_filling, is_pending, fill_candidates);
       const ENUM_ORDER_TYPE_TIME time_type = (req.expiration > 0 ? ORDER_TIME_SPECIFIED : ORDER_TIME_GTC);
+      const string mt5_comment = StringSubstr(req.comment, 0, 31);
 
       bool sent = false;
       uint retcode = 0;
@@ -643,22 +632,22 @@ public:
          switch(mt5_type)
            {
             case ORDER_TYPE_BUY:
-               sent = trade.Buy(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
+               sent = trade.Buy(req.volume, req.symbol, req.price, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_SELL:
-               sent = trade.Sell(req.volume, req.symbol, req.price, req.sl, req.tp, req.comment);
+               sent = trade.Sell(req.volume, req.symbol, req.price, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_BUY_LIMIT:
-               sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+               sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_SELL_LIMIT:
-               sent = trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+               sent = trade.SellLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_BUY_STOP:
-               sent = trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+               sent = trade.BuyStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             case ORDER_TYPE_SELL_STOP:
-               sent = trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, req.comment);
+               sent = trade.SellStop(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
                break;
             default:
                out.ret = RetMake(RC_FATAL, GetLastError(), "UNSUPPORTED_ORDER_TYPE");
@@ -666,7 +655,7 @@ public:
            }
 
          retcode = trade.ResultRetcode();
-         if(retcode != TRADE_RETCODE_INVALID_FILL || !req.auto_filling || !is_pending)
+         if(retcode != TRADE_RETCODE_INVALID_FILL || !req.auto_filling)
             break;
         }
 
@@ -731,12 +720,24 @@ public:
       trade.SetExpertMagicNumber(pos_magic);
       trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
 
-      if(sym != "")
-         trade.SetTypeFilling(MT5_ResolveFilling(sym, ORDER_FILLING_IOC, true));
+      ENUM_ORDER_TYPE_FILLING fill_candidates[];
+      const int fill_count = (sym != ""
+                              ? MT5_BuildFillCandidates(sym, ORDER_FILLING_IOC, true, false, fill_candidates)
+                              : 0);
 
-      ResetLastError();
-      const bool sent = trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
-      const uint retcode = trade.ResultRetcode();
+      bool sent = false;
+      uint retcode = 0;
+      const int max_tries = (fill_count > 0 ? fill_count : 1);
+      for(int fc = 0; fc < max_tries; ++fc)
+        {
+         if(fill_count > 0)
+            trade.SetTypeFilling(fill_candidates[fc]);
+         ResetLastError();
+         sent = trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
+         retcode = trade.ResultRetcode();
+         if(retcode != TRADE_RETCODE_INVALID_FILL || fill_count <= 1)
+            break;
+        }
 
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_CLOSE_LOCAL_FAIL"));
@@ -766,8 +767,8 @@ public:
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
-      ArrayResize(out, 0);
       const int total = PositionsTotal();
+      ArrayResize(out, total);
       int count = 0;
 
       for(int i = 0; i < total; ++i)
@@ -784,7 +785,6 @@ public:
          if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
             continue;
 
-         ArrayResize(out, count + 1);
          out[count].Reset();
          out[count].ticket     = ticket;
          out[count].symbol     = sym;
@@ -800,13 +800,14 @@ public:
          out[count].comment    = PositionGetString(POSITION_COMMENT);
          count++;
         }
+      ArrayResize(out, count);
       return(count);
      }
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
-      ArrayResize(out, 0);
       const int total = OrdersTotal();
+      ArrayResize(out, total);
       int count = 0;
 
       for(int i = 0; i < total; ++i)
@@ -827,7 +828,6 @@ public:
          OrderKind kind = OK_Market;
          MT5_FromOrderType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE), side, kind);
 
-         ArrayResize(out, count + 1);
          out[count].Reset();
          out[count].ticket     = ticket;
          out[count].symbol     = sym;
@@ -843,6 +843,7 @@ public:
          out[count].comment    = OrderGetString(ORDER_COMMENT);
          count++;
         }
+      ArrayResize(out, count);
       return(count);
      }
 
@@ -872,7 +873,7 @@ public:
             fallback_magic = magic;
             found_any = true;
            }
-         if(entry == DEAL_ENTRY_IN)
+         if(entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT)
            {
             magic_out = magic;
             return(true);

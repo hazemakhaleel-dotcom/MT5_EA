@@ -95,7 +95,7 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
       Kernel_Log("PM_REVERSE", StringFormat("sym=%s closed=%llu rev_side=%d tag=%s",
                  pos.symbol, pos.ticket, (int)adv.reverse_side, adv.strategy_tag));
 
-      if(!State_IsKillActive() && !res.reverse_requested &&
+      if(!State_IsKillActive() && res.reverse_count < 8 &&
          (adv.reverse_side == ES_Long || adv.reverse_side == ES_Short))
         {
          MarketSnapshot rev_mkt = mkt;
@@ -119,16 +119,18 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
                     rev_mkt.meta.tick_size, rev_mkt.meta.digits)
                : 0.0);
 
+            const int slot = res.reverse_count;
+            res.reverse_signals[slot].Reset();
+            res.reverse_signals[slot].symbol         = pos.symbol;
+            res.reverse_signals[slot].side           = adv.reverse_side;
+            res.reverse_signals[slot].order_kind     = OK_Market;
+            res.reverse_signals[slot].entry_price    = entry_px;
+            res.reverse_signals[slot].sl_price       = sl_px;
+            res.reverse_signals[slot].tp_price       = tp_px;
+            res.reverse_signals[slot].strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
+            res.reverse_signals[slot].strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
+            res.reverse_count++;
             res.reverse_requested = true;
-            res.reverse_signal.Reset();
-            res.reverse_signal.symbol         = pos.symbol;
-            res.reverse_signal.side           = adv.reverse_side;
-            res.reverse_signal.order_kind     = OK_Market;
-            res.reverse_signal.entry_price    = entry_px;
-            res.reverse_signal.sl_price       = sl_px;
-            res.reverse_signal.tp_price       = tp_px;
-            res.reverse_signal.strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
-            res.reverse_signal.strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
            }
         }
      }

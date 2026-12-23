@@ -151,7 +151,6 @@ void OnStart()
 
    ecfg.once_per_bar = false;
    strat_ema.Configure(ecfg);
-   strat_ema.BindMagicBase(TSB_MAGIC_BASE);
    strat_ema.Reset();
    const bool f3 = entry_blk.Evaluate(sym, TF_H1, mkt, bull_bars, sig1);
    const bool f4 = entry_blk.Evaluate(sym, TF_H1, mkt, bull_bars, sig2);
@@ -178,7 +177,6 @@ void OnStart()
 
    ecfg.allow_reverse = true;
    strat_ema.Configure(ecfg);
-   strat_ema.BindMagicBase(TSB_MAGIC_BASE);
    strat_ema.Reset();
    Bar bull_bars2[];
    BuildCrossBars(t0 + 7200, 1.10000, 60, true, bull_bars2);
@@ -200,13 +198,30 @@ void OnStart()
    Check(!Exec_IsBracketSatisfied(1.09499, 1.11000, 1.09500, 1.11500, 1.09499, 1.11000),
          "S4c: 1e-8 tol rejects unedited 1-pt drift");
 
+   PositionInfo s4_broker[];
+   ArrayResize(s4_broker, 1);
+   s4_broker[0].ticket     = 99001;
+   s4_broker[0].symbol     = sym;
+   s4_broker[0].is_long    = true;
+   s4_broker[0].volume     = 0.10;
+   s4_broker[0].open_price = mkt.bid - 0.00200;
+   s4_broker[0].sl         = mkt.bid - 0.00300;
+   s4_broker[0].tp         = mkt.bid + 0.00300;
+   s4_broker[0].magic      = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+   Exec_ClearCache();
+   ReconcileReport s4_rep;
+   Exec_ReconcileDiff(g_oms_positions, s4_broker, s4_rep);
    MarketSnapshot stale_mkt = mkt;
    stale_mkt.data_valid = false;
    PMConfig pmcfg = kcfg.pm_cfg;
+   pmcfg.trail.mode                = PM_TRAIL_FIXED;
+   pmcfg.trail.fixed_pts           = 100.0;
+   pmcfg.trail.modify_throttle_sec = 0;
    PMStepResult pmres;
    PM_Step(sym, TF_H1, stale_mkt, t0 + 100, pmcfg, pmres);
    Check(pmres.trails_executed == 0 && pmres.rearms_executed == 0,
          "S4d: stale quote skips quote-dependent trailing/re-arm cleanly");
+   Exec_ClearCache();
 
    // Scenario 5: Platform_ModifyPosition returns RC_SKIPPED on closed/missing ticket.
    State_SetKill(false, "");

@@ -124,7 +124,6 @@ struct PMTrailDecision
    double            new_sl;
    double            new_tp;
    ENUM_PM_TrailSkip skip_reason;
-   string            note;
 
    PMTrailDecision()
      {
@@ -138,7 +137,6 @@ struct PMTrailDecision
       new_sl        = 0.0;
       new_tp        = 0.0;
       skip_reason   = PM_SKIP_NONE;
-      note          = "";
      }
   };
 
@@ -150,7 +148,8 @@ struct PMStepResult
    int         rearms_executed;
    int         trails_executed;
    bool        reverse_requested;
-   EntrySignal reverse_signal;
+   int         reverse_count;
+   EntrySignal reverse_signals[8];
 
    PMStepResult()
      {
@@ -165,7 +164,9 @@ struct PMStepResult
       rearms_executed   = 0;
       trails_executed   = 0;
       reverse_requested = false;
-      reverse_signal.Reset();
+      reverse_count     = 0;
+      for(int i = 0; i < 8; ++i)
+         reverse_signals[i].Reset();
      }
   };
 

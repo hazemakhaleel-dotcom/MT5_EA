@@ -27,10 +27,11 @@ See [SHATrade_Architecture.md](SHATrade_Architecture.md) (including the **Cross-
 - **Exit before Entry** on every runtime cycle (skipped cleanly on invalid snapshots).
 - **Kill-switch semantics**: new entries and modifications reject immediately with `RC_KILL_ACTIVE`, while flattening calls (`Exec_ClosePosition`, `Exec_CancelOrder`) remain allowed; `Kernel_ClearKill` explicitly clears Kill.
 - **Safety latches**: `HF_ErrorStorm` latches across `State_RecordSuccess()` until restart or `Kernel_ResetErrorStorm()`; `HF_DailyDDReached` latches until server day rollover.
-- **Connectivity vs AutoTrading**: `Platform_IsConnected()` gates OMS reconciliation while `Platform_IsTradeAllowed()` sets `HF_TradeDisabled`.
-- **Multi-chart & multi-strategy isolation**: `TSB_MAGIC_SPAN = 100` (`[base, base + 100)`) isolates charts; `IStrategy::BindMagicBase()` binds hashed per-strategy magics so Strategy A's exit never closes Strategy B's trade.
-- **Bracket & reversal safety**: wrong-sided SL/TP rejects immediately; `StopLevel`-blocked brackets defer to `g_oms_deferred[]` with aliasing-safe, throttled re-arming and SL-breach emergency exit. Non-reversal exits suppress same-bar opposite re-entry; reversals compute fresh post-close SL/TP geometry from ATR distances.
-- **Conservative sizing & margin**: floors lots to `lot_step`, rejects `margin_free <= 0`, projects pending order margin via `EntrySide`, and deducts cumulative margin across intents.
+- **Connectivity vs AutoTrading**: `Platform_IsConnected()` gates OMS reconciliation; both `HF_Disconnected` and `HF_TradeDisabled` short-circuit broker-mutating `PM_Step` and Kill-flatten actions so offline states never trip `HF_ErrorStorm`.
+- **Multi-chart & multi-strategy isolation**: `TSB_MAGIC_SPAN = 100` (`[base, base + 100)`) isolates charts; `IStrategy::BindMagicBase()` binds hashed per-strategy magics (with hash-collision warnings in `StrategyRegistry`) so Strategy A's exit never closes Strategy B's trade.
+- **Bracket, trailing & reversal safety**: wrong-sided SL/TP rejects immediately; `StopLevel`-blocked brackets defer non-blockingly to `g_oms_deferred[]` (and unverified `BRK_FAILED` fills register unresolved entries bound on the next reconcile). Trailing validates `StopLevel` for both new SL and existing `pos.tp`. `TIMEOUT`/`CONNECTION` retries verify broker positions/orders before resending. Non-reversal exits suppress same-bar opposite re-entry; reversals support up to 8 concurrent signals (`PMStepResult.reverse_signals[8]`), skip unrelated entry scans on blocked bars, and enforce `enable_entry`/`min_strength`.
+- **Conservative sizing, margin & DD**: floors lots to `lot_step`, rejects `margin_free <= 0`, projects pending order margin via `EntrySide`, enforces a fixed batch `max_margin_usage_pct` budget across multi-signal batches, and computes DD/Kill even when `equity <= 0.0` (with monotonic day rollover).
+- **MT5 filling fallback**: `ORDER_FILLING_RETURN` is restricted to `EXCHANGE` execution; both `SendOrder` (market + pending) and `ClosePosition` fall back cleanly across `FOK`/`IOC`/`RETURN` on `INVALID_FILL`.
 
 ## Plug-and-Play Strategy Guide (`IStrategy`)
 
@@ -53,7 +54,7 @@ Signals_RegisterStrategy(GetPointer(g_my_strategy), TSB::MagicBase(cfg.magic_bas
 ```
 
 Built-in strategies (Bucket 1):
-- `Strategies/EMACross/EMACrossStrategy.mqh` — `CEMACrossStrategy` (`CEntryEMACross` + `CExitEMACross`, pure `TSB::CalcEMA`/`CalcATR` on `Bar[]`).
+- `Strategies/EMACross/EMACrossStrategy.mqh` — `CEMACrossStrategy` (`CEntryEMACross` + `CExitEMACross`, pure single-pass `TSB::CalcEMAPair`/`CalcATR` on `Bar[]`, shared `CBarDedupCache`).
 - `Strategies/Common/MaxHoldExit.mqh` — `CExitMaxHoldBars` (trading-bar exit via `Market_BarsSince`, excludes weekend gaps).
 
 ## Building in MetaEditor 5
@@ -66,9 +67,9 @@ Built-in strategies (Bucket 1):
 ## Running Validation Scripts
 
 Copy or symlink `SHATrade/` into `<MT5 Data Folder>/MQL5/Scripts/SHATrade/`, compile, and drag any script in `Scripts/` onto a chart:
-- `Test_Adapter_SymbolInfo.mq5` — `IPlatformAdapter`/MT5 binding, `Bar[]`, `MT5_To/FromTimeframe`, pure UTC `TSB::TimeISO`, magic isolation.
+- `Test_Adapter_SymbolInfo.mq5` — `IPlatformAdapter`/MT5 binding, `Bar[]`, `MT5_To/FromTimeframe`, `TSB::PriceToPoints`, `CalcEMA`/`CalcEMAPair`, pure UTC `TSB::TimeISO`, magic isolation.
 - `Test_Portfolio_TieBreak.mq5` — `OrderKind` validation, floor sizing, margin checks via `EntrySide`, `OrderInfo.side`, tie-break.
-- `Test_PM_Trailing.mq5` — BE hop, trailing modes, throttle/rate-limit, `StopLevel`/`FreezeLevel`, `PM_RearmBrackets`.
+- `Test_PM_Trailing.mq5` — BE hop, trailing modes, throttle/rate-limit, `StopLevel` (SL + existing `pos.tp`), `FreezeLevel`, `PM_RearmBrackets`.
 - `Test_Reconcile.mq5` — reconcile diffs, deferred brackets, `HF_ErrorStorm` latch, Daily DD, Kill-switch gating.
 - `Test_E2E_Integration.mq5` — broker-safe 9-scenario integration test via `CEMACrossStrategy` and `Signals_RegisterStrategy`.
 
@@ -79,9 +80,9 @@ python3 tests/run_e2e_backtest.py
 ```
 
 Runs:
-1. Strict DAG + **Bucket 1 Portability Static Gate** (blocks any MT5 leak inside `Core/` or `Strategies/`).
-2. All 5 `.mq5` validation scripts against `tests/mql5_shim.hpp`.
-3. **25 E2E Kernel stress & portability scenarios**, including E2E-1..22 fault/chaos/recovery tests plus:
+1. Strict DAG + **Hardened Bucket 1 Portability Static Gate** (blocks MT5 broker, series, indicator, UI, network, object, enum, I/O, or `input` leaks inside `Core/` or `Strategies/`).
+2. All 5 `.mq5` validation scripts against `tests/mql5_shim.hpp` (with faithful oldest-first `CopyRates` + `as_series` indexing and chart-aware `PeriodSeconds`).
+3. **33 E2E Kernel stress, regression & portability scenarios** (E2E-1..33), covering fault/chaos/recovery, P0/P1 regression proofs (offline PM short-circuit, `pos.tp` StopLevel, `BRK_FAILED` binding, fixed batch margin budget, `equity <= 0` DD/Kill, market+close `INVALID_FILL` fallback, same-bar retry queue, `TIMEOUT` dedup), plus:
    - **E2E-23:** Full Core lifecycle running on a swapped non-MT5 in-memory `CMockPlatformAdapter` + `CMockLogSink` (0 MT5 API calls).
    - **E2E-24:** Plug-and-play custom `IStrategy` hot-swap with automatic `Reset()` on `Kernel_Init`.
    - **E2E-25:** Multi-strategy coexistence (strength priority, isolated magics, exit ownership isolation).

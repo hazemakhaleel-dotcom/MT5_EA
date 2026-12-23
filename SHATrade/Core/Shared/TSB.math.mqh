@@ -79,12 +79,14 @@ namespace TSB
    inline double CalcEMA(const Bar &bars[], const int period, const int shift)
      {
       const int size = ArraySize(bars);
-      if(period <= 0 || shift < 0 || size <= shift + period)
+      if(period <= 0 || shift < 0 || size < shift + period)
          return(0.0);
 
-      const int seed_start = size - period;
+      const int max_win    = shift + MathMax(period * 5 + 10, 100);
+      const int eff_size   = (size > max_win ? max_win : size);
+      const int seed_start = eff_size - period;
       double sum = 0.0;
-      for(int i = seed_start; i < size; ++i)
+      for(int i = seed_start; i < eff_size; ++i)
          sum += bars[i].close;
 
       double ema = sum / (double)period;
@@ -95,6 +97,37 @@ namespace TSB
       return(ema);
      }
 
+   // Single-pass EMA computation for shift=1 and shift=2 with bounded seed depth.
+   inline bool CalcEMAPair(const Bar &bars[], const int period, double &ema1_out, double &ema2_out)
+     {
+      ema1_out = 0.0;
+      ema2_out = 0.0;
+      const int size = ArraySize(bars);
+      if(period <= 0 || size < 2 + period)
+         return(false);
+
+      const int max_win    = 2 + MathMax(period * 5 + 10, 100);
+      const int eff_size   = (size > max_win ? max_win : size);
+      const int seed_start = eff_size - period;
+      double sum = 0.0;
+      for(int i = seed_start; i < eff_size; ++i)
+         sum += bars[i].close;
+
+      double ema = sum / (double)period;
+      const double alpha = 2.0 / ((double)period + 1.0);
+      if(seed_start == 2)
+         ema2_out = ema;
+      for(int i = seed_start - 1; i >= 1; --i)
+        {
+         ema = (bars[i].close * alpha) + (ema * (1.0 - alpha));
+         if(i == 2)
+            ema2_out = ema;
+        }
+
+      ema1_out = ema;
+      return(true);
+     }
+
    // Wilder ATR on series-ordered bars[] (bars[0] = newest, bars[n-1] = oldest).
    inline double CalcATR(const Bar &bars[], const int period, const int shift)
      {
@@ -102,7 +135,9 @@ namespace TSB
       if(period <= 0 || shift < 0 || size <= shift + period)
          return(0.0);
 
-      const int oldest_tr = size - 2;
+      const int max_win   = shift + MathMax(period * 5 + 10, 100);
+      const int eff_size  = (size > max_win ? max_win : size);
+      const int oldest_tr = eff_size - 2;
       const int seed_end  = oldest_tr - period + 1;
       if(seed_end < shift)
          return(0.0);

@@ -112,6 +112,8 @@ struct DeferredBracket
   {
    ulong    ticket;
    string   symbol;
+   ulong    magic;
+   bool     is_long;
    double   desired_sl;
    double   desired_tp;
    double   sl_at_defer;
@@ -128,6 +130,8 @@ struct DeferredBracket
      {
       ticket          = 0;
       symbol          = "";
+      magic           = 0;
+      is_long         = false;
       desired_sl      = 0.0;
       desired_tp      = 0.0;
       sl_at_defer     = 0.0;

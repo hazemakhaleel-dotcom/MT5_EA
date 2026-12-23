@@ -19,14 +19,18 @@ inline void PM_RecordModify(PMPositionTrack &track,
                             const bool mark_be = false)
   {
    track.last_modify_time = now;
-   if(track.mod_window_start == 0 || ((long)now - (long)track.mod_window_start) >= 60)
+   if(now > 0)
      {
-      track.mod_window_start    = now;
-      track.mod_count_in_window = 1;
-     }
-   else
-     {
-      track.mod_count_in_window++;
+      if(track.mod_window_start == 0 || now < track.mod_window_start ||
+         ((long)now - (long)track.mod_window_start) >= 60)
+        {
+         track.mod_window_start    = now;
+         track.mod_count_in_window = 1;
+        }
+      else
+        {
+         track.mod_count_in_window++;
+        }
      }
    if(mark_be)
       track.be_applied = true;
@@ -46,45 +50,41 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    if(cfg.mode == PM_TRAIL_NONE)
      {
       dec.skip_reason = PM_SKIP_DISABLED;
-      dec.note = "TRAIL_DISABLED";
       return(dec);
      }
 
    if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0 || pos.open_price <= 0.0)
      {
       dec.skip_reason = PM_SKIP_INVALID_DATA;
-      dec.note = "INVALID_PRICE_DATA";
       return(dec);
      }
 
    if(cfg.max_spread_pts > 0.0 && mkt.spread_pts > cfg.max_spread_pts)
      {
       dec.skip_reason = PM_SKIP_SPREAD;
-      dec.note = "SPREAD_TOO_WIDE";
       return(dec);
      }
 
-   if(cfg.modify_throttle_sec > 0 && track.last_modify_time > 0 &&
+   if(cfg.modify_throttle_sec > 0 && now > 0 && track.last_modify_time > 0 &&
+      now >= track.last_modify_time &&
       ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
      {
       dec.skip_reason = PM_SKIP_THROTTLE;
-      dec.note = "THROTTLED";
       return(dec);
      }
 
-   if(cfg.max_mod_per_min > 0 && track.mod_window_start > 0 &&
+   if(cfg.max_mod_per_min > 0 && now > 0 && track.mod_window_start > 0 &&
+      now >= track.mod_window_start &&
       ((long)now - (long)track.mod_window_start) < 60 &&
       track.mod_count_in_window >= cfg.max_mod_per_min)
      {
       dec.skip_reason = PM_SKIP_RATE_LIMIT;
-      dec.note = "RATE_LIMITED";
       return(dec);
      }
 
    if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
      {
       dec.skip_reason = PM_SKIP_FREEZE;
-      dec.note = "FROZEN";
       return(dec);
      }
 
@@ -146,7 +146,6 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    if(!has_cand)
      {
       dec.skip_reason = (cfg.mode == PM_TRAIL_BE_ONLY ? PM_SKIP_NOT_TIGHTER : PM_SKIP_INVALID_DATA);
-      dec.note = (cfg.mode == PM_TRAIL_BE_ONLY ? "BE_NOT_REACHED" : "NO_CANDIDATE");
       return(dec);
      }
 
@@ -154,7 +153,6 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    if(norm_sl <= 0.0)
      {
       dec.skip_reason = PM_SKIP_INVALID_DATA;
-      dec.note = "NORMALIZED_SL_ZERO";
       return(dec);
      }
 
@@ -164,13 +162,11 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       if(pos.is_long && norm_sl <= (pos.sl + 1e-12))
         {
          dec.skip_reason = PM_SKIP_NOT_TIGHTER;
-         dec.note = "NOT_TIGHTER_LONG";
          return(dec);
         }
       if(!pos.is_long && norm_sl >= (pos.sl - 1e-12))
         {
          dec.skip_reason = PM_SKIP_NOT_TIGHTER;
-         dec.note = "NOT_TIGHTER_SHORT";
          return(dec);
         }
 
@@ -181,20 +177,15 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
          if(cfg.min_move_pts > 0.0 && (move_pts + 1e-6) < cfg.min_move_pts)
            {
             dec.skip_reason = PM_SKIP_MIN_MOVE;
-            dec.note = "MIN_MOVE";
             return(dec);
            }
         }
      }
 
-   // StopLevel distance safety against live quote (FreezeLevel was checked above on existing SL/TP).
-   const double min_stop_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
-   const double eps = mkt.meta.point * 1e-6;
-   const double stop_dist = pos.is_long ? (mkt.bid - norm_sl) : (norm_sl - mkt.ask);
-   if(stop_dist <= 0.0 || (stop_dist + eps) < min_stop_dist)
+   // StopLevel distance safety against live quote for both new SL and existing TP.
+   if(!Exec_CanAttachBracket(pos.is_long, norm_sl, pos.tp, mkt))
      {
       dec.skip_reason = PM_SKIP_STOP_LEVEL;
-      dec.note = "STOP_LEVEL";
       return(dec);
      }
 
@@ -203,7 +194,6 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    dec.new_sl        = norm_sl;
    dec.new_tp        = pos.tp;
    dec.skip_reason   = PM_SKIP_NONE;
-   dec.note          = "OK";
    return(dec);
   }
 
@@ -220,6 +210,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       return(RetOk("NOT_DEFERRED"));
 
    if(rearm_interval_sec > 0 && pos.last_rearm_time > 0 && now > 0 &&
+      now >= pos.last_rearm_time &&
       ((long)now - (long)pos.last_rearm_time) < (long)rearm_interval_sec)
       return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
 
@@ -291,7 +282,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            }
          if(!still_open || matched)
            {
-            Exec_UpdateBracketRearmState(ticket, true, sl, tp, now);
+            Exec_UpdateBracketRearmState(ticket, true, 0.0, 0.0, now);
             return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
            }
         }

@@ -37,14 +37,16 @@ struct MqlArray {
             std::fprintf(stderr, "MqlArray OOB: idx=%d size=%zu\n", i, data.size());
             std::abort();
         }
-        return data[static_cast<size_t>(i)];
+        size_t idx = as_series ? (data.size() - 1 - static_cast<size_t>(i)) : static_cast<size_t>(i);
+        return data[idx];
     }
     const T& operator[](int i) const {
         if (i < 0 || static_cast<size_t>(i) >= data.size()) {
             std::fprintf(stderr, "MqlArray const OOB: idx=%d size=%zu\n", i, data.size());
             std::abort();
         }
-        return data[static_cast<size_t>(i)];
+        size_t idx = as_series ? (data.size() - 1 - static_cast<size_t>(i)) : static_cast<size_t>(i);
+        return data[idx];
     }
     int size() const { return static_cast<int>(data.size()); }
     int resize(int n) {
@@ -284,10 +286,6 @@ inline bool TimeToStruct(datetime t, MqlDateTime& dt) {
     dt.day_of_week = g->tm_wday; dt.day_of_year = g->tm_yday;
     return true;
 }
-inline int PeriodSeconds(ENUM_TIMEFRAMES tf) {
-    return tf == PERIOD_CURRENT ? 3600 : static_cast<int>(tf) * 60;
-}
-
 // Mock broker state
 struct MockPos {
     ulong ticket = 0; string symbol = "EURUSD"; long type = POSITION_TYPE_BUY;
@@ -331,6 +329,11 @@ struct MockEnv {
     bool calc_pnl = false;
     bool quiet_logs = false;
     bool reject_pending_return = false;
+    bool reject_market_fok = false;
+    bool reject_close_ioc = false;
+    bool timeout_still_filled = false;
+    bool hide_positions_in_poll = false;
+    bool enforce_stop_level_on_modify = false;
     bool deal_info_fail = false;
     bool partial_close_once = false;
     bool session_defined = false;
@@ -362,6 +365,10 @@ struct MockEnv {
 inline MockEnv& g_env() {
     static MockEnv e;
     return e;
+}
+inline int PeriodSeconds(ENUM_TIMEFRAMES tf) {
+    ENUM_TIMEFRAMES eff = (tf == PERIOD_CURRENT ? g_env().chart_tf : tf);
+    return eff == PERIOD_CURRENT ? 3600 : static_cast<int>(eff) * 60;
 }
 #define _Symbol (g_env().chart_symbol)
 inline ENUM_TIMEFRAMES Period() { return g_env().chart_tf; }
@@ -425,11 +432,14 @@ inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK, uint idx, da
     t = g_env().session_to_sec;
     return true;
 }
-inline int CopyRates(const string&, ENUM_TIMEFRAMES, int start, int count, MqlArray<MqlRates>& out) {
+inline int CopyRates(const string&, ENUM_TIMEFRAMES tf, int start, int count, MqlArray<MqlRates>& out) {
+    out.as_series = false;
     if (g_env().bars.empty()) {
+        int sec = PeriodSeconds(tf);
         out.resize(count);
         for (int i = 0; i < count; ++i) {
-            out[i].time = g_env().server_time - i * 3600;
+            int age = count - 1 - i;
+            out[i].time = g_env().server_time - static_cast<datetime>(age) * sec;
             out[i].open = out[i].high = out[i].low = out[i].close = 1.10000;
         }
         return count;
@@ -437,7 +447,10 @@ inline int CopyRates(const string&, ENUM_TIMEFRAMES, int start, int count, MqlAr
     int n = static_cast<int>(g_env().bars.size());
     int avail = std::min(count, std::max(0, n - start));
     out.resize(avail);
-    for (int i = 0; i < avail; ++i) out[i] = g_env().bars[static_cast<size_t>(start + i)];
+    // Populate oldest-first, matching real MT5 CopyRates before ArraySetAsSeries(raw, true).
+    for (int i = 0; i < avail; ++i) {
+        out[avail - 1 - i] = g_env().bars[static_cast<size_t>(start + i)];
+    }
     return avail;
 }
 inline datetime iTime(const string&, ENUM_TIMEFRAMES tf, int shift) {
@@ -506,7 +519,7 @@ inline bool OrderCalcMargin(ENUM_ORDER_TYPE t, const string& sym, double vol, do
     return true;
 }
 
-inline int PositionsTotal() { return static_cast<int>(g_env().positions.size()); }
+inline int PositionsTotal() { return g_env().hide_positions_in_poll ? 0 : static_cast<int>(g_env().positions.size()); }
 inline ulong PositionGetTicket(int i) {
     if (i < 0 || i >= PositionsTotal()) return 0;
     g_env().sel_pos_idx = i;
@@ -662,8 +675,19 @@ public:
     bool openMarket(double vol, const string& sym, double price, double sl, double tp,
                     const string& comment, bool is_long) {
         g_env().send_calls++;
-        m_ret = pop_rc(g_env().send_retcode_queue, g_env().next_retcode);
-        if (m_ret != TRADE_RETCODE_DONE && m_ret != TRADE_RETCODE_DONE_PARTIAL) return false;
+        if (g_env().reject_market_fok && m_filling == ORDER_FILLING_FOK) {
+            m_ret = TRADE_RETCODE_INVALID_FILL;
+            return false;
+        }
+        bool sim_timeout_filled = false;
+        if (g_env().timeout_still_filled) {
+            g_env().timeout_still_filled = false;
+            sim_timeout_filled = true;
+            m_ret = TRADE_RETCODE_TIMEOUT;
+        } else {
+            m_ret = pop_rc(g_env().send_retcode_queue, g_env().next_retcode);
+            if (m_ret != TRADE_RETCODE_DONE && m_ret != TRADE_RETCODE_DONE_PARTIAL) return false;
+        }
         double fill_vol = (m_ret == TRADE_RETCODE_DONE_PARTIAL)
             ? std::max(0.01, std::floor(vol * g_env().partial_fill_ratio * 100.0) / 100.0)
             : vol;
@@ -684,6 +708,10 @@ public:
             g_env().balance += d.commission;
             g_env().equity = g_env().balance;
             g_env().margin_free = g_env().equity;
+        }
+        if (sim_timeout_filled) {
+            m_order = 0; m_deal = 0; m_price = 0; m_vol = 0;
+            return false;
         }
         return true;
     }
@@ -734,6 +762,19 @@ public:
         }
         for (auto& p : g_env().positions) {
             if (p.ticket == ticket) {
+                if (g_env().enforce_stop_level_on_modify) {
+                    double min_d = static_cast<double>(std::max(0, g_env().stop_level_pts)) * g_env().point;
+                    double eps = g_env().point * 1e-6;
+                    bool is_long = (p.type == POSITION_TYPE_BUY);
+                    if (sl > 0.0) {
+                        double d = is_long ? (g_env().bid - sl) : (sl - g_env().ask);
+                        if (d <= 0.0 || d + eps < min_d) { m_ret = TRADE_RETCODE_INVALID_STOPS; return false; }
+                    }
+                    if (tp > 0.0) {
+                        double d = is_long ? (tp - g_env().bid) : (g_env().ask - tp);
+                        if (d <= 0.0 || d + eps < min_d) { m_ret = TRADE_RETCODE_INVALID_STOPS; return false; }
+                    }
+                }
                 p.sl = sl; p.tp = tp; m_ret = TRADE_RETCODE_DONE; return true;
             }
         }
@@ -743,6 +784,10 @@ public:
     bool PositionClose(ulong ticket, ulong /*dev*/) {
         g_env().close_calls++;
         g_env().last_close_magic = m_magic;
+        if (g_env().reject_close_ioc && m_filling == ORDER_FILLING_IOC) {
+            m_ret = TRADE_RETCODE_INVALID_FILL;
+            return false;
+        }
         uint forced = pop_rc(g_env().close_retcode_queue, 0);
         if (forced != 0 && forced != TRADE_RETCODE_DONE) {
             m_ret = forced;

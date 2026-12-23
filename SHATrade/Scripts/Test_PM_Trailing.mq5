@@ -215,6 +215,24 @@ void OnStart()
    d = PM_ComputeNextSL(spos, mkt, 0.0, cfg, strack, mkt.time + 100);
    Check(!d.should_modify && d.skip_reason == PM_SKIP_DISABLED, "PM_TRAIL_NONE skips trailing");
 
+   // 16. Trailing SL respects StopLevel on existing pos.tp even when freeze_level_pts == 0.
+   mkt.meta.stop_level_pts   = 20;
+   mkt.meta.freeze_level_pts = 0;
+   mkt.bid = 1.10200;
+   mkt.ask = 1.10210;
+   mkt.spread_pts = 10.0;
+   PositionInfo tp_pos = pos;
+   tp_pos.sl = 1.09900;
+   tp_pos.tp = 1.10210;
+   PMPositionTrack tp_track;
+   tp_track.ticket            = tp_pos.ticket;
+   tp_track.initial_risk_dist = 0.00100;
+   cfg.mode = PM_TRAIL_FIXED;
+   cfg.fixed_pts = 100.0;
+   d = PM_ComputeNextSL(tp_pos, mkt, 0.0, cfg, tp_track, mkt.time + 200);
+   Check(!d.should_modify && d.skip_reason == PM_SKIP_STOP_LEVEL,
+         "StopLevel blocks trailing when existing pos.tp is inside StopLevel");
+
    PrintFormat("Test_PM_Trailing SUMMARY: passed=%d failed=%d -> %s",
                g_passed, g_failed, (g_failed == 0 ? "PASS" : "FAIL"));
   }

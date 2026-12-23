@@ -18,7 +18,6 @@ interface IPlatformAdapter
    bool              CopyBarsAtLeast(const string symbol, const Timeframe tf, const int desired, const int min_count, Bar &bars[]);
    datetime          GetBarTime(const string symbol, const Timeframe tf, const int shift);
    int               GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time);
-   bool              GetSpread(const string symbol, double &out_points);
    bool              IsSessionOpen(const string symbol, bool &out_open);
    bool              GetAccountInfo(double &equity, double &balance, double &margin_free);
    AccountMarginMode GetAccountMode();
@@ -110,14 +109,6 @@ inline int Platform_GetBarsSince(const string symbol, const Timeframe tf, const 
    if(!Platform_HasAdapter())
       return(-1);
    return(g_platform_adapter.GetBarsSince(symbol, tf, from_time, to_time));
-  }
-
-inline bool Platform_GetSpread(const string symbol, double &out_points)
-  {
-   out_points = 0.0;
-   if(!Platform_HasAdapter())
-      return(false);
-   return(g_platform_adapter.GetSpread(symbol, out_points));
   }
 
 inline bool Platform_IsSessionOpen(const string symbol, bool &out_open)

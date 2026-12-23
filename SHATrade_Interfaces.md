@@ -24,7 +24,6 @@ classDiagram
         +bool CopyBarsAtLeast(symbol, tf, desired, min_count, bars)
         +datetime GetBarTime(symbol, tf, shift)
         +int GetBarsSince(symbol, tf, from_time, to_time)
-        +bool GetSpread(symbol, out_points)
         +bool IsSessionOpen(symbol, out_open)
         +bool GetAccountInfo(eq, bal, mf)
         +AccountMarginMode GetAccountMode()
@@ -134,9 +133,9 @@ enum ExitReason {
 
 **Helpers:**
 - `RetInfo` builders: `RetOk(msg="OK")`, `RetMake(code, err, msg)`
-- `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `CalcEMA(Bar[], period, shift)`, `CalcATR(Bar[], period, shift)`
+- `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `CalcEMA(Bar[], period, shift)` (bounded seed window), `CalcEMAPair(Bar[], period, &ema1, &ema2)` (single-pass), `CalcATR(Bar[], period, shift)` (bounded seed window)
 - `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC civil-from-days), `DayKey`, `RCToString`, `HealthMaskToString`
-- Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink(sink)`, `Logger_ClearSink()`, `Logger_SetTime(now)`, `Logger_Init(run_id, to_file)`, `Logger_Deinit()`, `Kernel_Log(event, details="")`
+- Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink(sink)` (closes prior sink), `Logger_ClearSink()` (deinits + clears), `Logger_SetTime(now)`, `Logger_Init(run_id, to_file)`, `Logger_Deinit()` (resets `g_log_now`), `Kernel_Log(event, details="")`
 
 ### Layer 1 — `Core/Platform/`
 **Files:** `Platform.types.mqh`, `PlatformContract.mqh`  
@@ -144,38 +143,39 @@ enum ExitReason {
 
 - DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`), `DealInfo` (`direction`)
 - Port binding: `Platform_SetAdapter(adapter)`, `Platform_ClearAdapter()`, `Platform_HasAdapter()`
-- Safe `Platform_*` facade (guards unbound adapter): `Platform_GetSymbolMeta`, `Platform_RefreshDynamicLevels`, `Platform_GetTick`, `Platform_CopyBars`, `Platform_CopyBarsAtLeast`, `Platform_GetBarTime(sym, tf, shift=0)`, `Platform_GetBarsSince`, `Platform_GetSpread`, `Platform_IsSessionOpen`, `Platform_GetAccountInfo`, `Platform_GetAccountMode`, `Platform_IsConnected`, `Platform_IsTradeAllowed`, `Platform_CheckMargin(sym, side, vol, price, &req)`, `Platform_GetServerTime`, `Platform_GetTimeframeSeconds`, `Platform_GetDefaultSymbol`, `Platform_GetDefaultTimeframe`, `Platform_GetTickCountMs`, `Platform_SleepMs`, `Platform_SendOrder`, `Platform_ModifyPosition`, `Platform_ClosePosition`, `Platform_CancelOrder`, `Platform_GetOpenPositions`, `Platform_GetOpenOrders`, `Platform_GetPositionOpenMagic`, `Platform_GetDealInfo`, `Platform_GetLastErrorCode`
+- Safe `Platform_*` facade (28 methods; guards unbound adapter): `Platform_GetSymbolMeta`, `Platform_RefreshDynamicLevels`, `Platform_GetTick`, `Platform_CopyBars`, `Platform_CopyBarsAtLeast`, `Platform_GetBarTime(sym, tf, shift=0)`, `Platform_GetBarsSince`, `Platform_IsSessionOpen`, `Platform_GetAccountInfo`, `Platform_GetAccountMode`, `Platform_IsConnected`, `Platform_IsTradeAllowed`, `Platform_CheckMargin(sym, side, vol, price, &req)`, `Platform_GetServerTime`, `Platform_GetTimeframeSeconds`, `Platform_GetDefaultSymbol`, `Platform_GetDefaultTimeframe`, `Platform_GetTickCountMs`, `Platform_SleepMs`, `Platform_SendOrder`, `Platform_ModifyPosition`, `Platform_ClosePosition`, `Platform_CancelOrder`, `Platform_GetOpenPositions`, `Platform_GetOpenOrders`, `Platform_GetPositionOpenMagic`, `Platform_GetDealInfo`, `Platform_GetLastErrorCode`
 
 ### Layer 2 — `Core/State/` & `Core/MarketPlatform/`
-- **State** (`State.types.mqh`, `StateManager.mqh`, L0-only): `State_Init`, `State_IncTick`, `State_UpdateAccount`, `State_AddHealth`, `State_ClearHealth`, `State_HasHealth`, `State_SetPause`, `State_SetKill`, `State_IsKillActive`, `State_RecordSuccess`, `State_ResetErrorStorm`, `State_RecordError`, `State_RecordExec`, `State_RecordExit`, `State_RecordRealizedPnL`, `State_RecordReconcile`, `State_RecordLatency`, `State_MaybeLogTelemetry`, `State_Get`
-- **MarketPlatform** (`Market.types.mqh`, `MarketDataPlatform.mqh`, L0+L1): `Market_Configure`, `Market_ClearCache`, `Market_GetCachedMeta`, `Market_GetBrokerSessionOpen`, `Market_InCustomSessionWindow`, `Market_InitSymbol(sym, Timeframe)`, `Market_Snapshot`, `Market_GetBars(sym, Timeframe, count, Bar[])`, `Market_PeriodSeconds(Timeframe)`, `Market_BarTime`, `Market_BarsSince`
+- **State** (`State.types.mqh`, `StateManager.mqh`, L0-only): `State_Init(cfg, initial_equity=0, now=0)`, `State_IncTick`, `State_UpdateAccount` (handles `equity <= 0`, monotonic rollover), `State_AddHealth`, `State_ClearHealth`, `State_HasHealth`, `State_SetPause`, `State_SetKill`, `State_IsKillActive`, `State_RecordSuccess`, `State_ResetErrorStorm`, `State_RecordError`, `State_RecordExec` (counts `entries_sent` on `RC_OK` only), `State_RecordExit`, `State_RecordRealizedPnL`, `State_RecordReconcile`, `State_RecordLatency`, `State_MaybeLogTelemetry`, `State_Get`
+- **MarketPlatform** (`Market.types.mqh`, `MarketDataPlatform.mqh`, L0+L1): `Market_BeginCycleCache`, `Market_EndCycleCache`, `Market_Configure`, `Market_ClearCache`, `Market_GetCachedMeta`, `Market_GetBrokerSessionOpen` (caches only successful probes), `Market_InCustomSessionWindow`, `Market_InitSymbol(sym, Timeframe)`, `Market_Snapshot(sym, out, now_override=0)`, `Market_GetBars(sym, Timeframe, count, Bar[])`, `Market_PeriodSeconds(Timeframe)`, `Market_BarTime`, `Market_BarsSince`
 
 ### Layer 3 — `Core/Signals/`, `Core/Risk/`, `Core/Execution/`
 - **Signals** (`Signals.types.mqh`, `EntrySignals.mqh`, `ExitSignals.mqh`, `StrategyRegistry.mqh`):
   - Interfaces: `IEntrySignalBlock`, `IExitSignalBlock` (both with `Reset()`), `IStrategy`
   - Entry: `Signals_RegisterEntry`, `Signals_ResetEntries`, `Signals_ClearEntries`, `Signals_EntryBlockCount`, `Signals_FindEntries`
   - Exit: `Signals_RegisterExit`, `Signals_ResetExits`, `Signals_ClearExits`, `Signals_ExitBlockCount`, `Signals_AdviseExit`
-  - Strategy: `Signals_RegisterStrategy(strategy, magic_base=TSB_MAGIC_BASE)`, `Signals_ResetAll()`, `Signals_ClearAll()`
-- **Risk** (`Risk.types.mqh`, `RiskManagement.mqh`, L0+L1): `Risk_Bootstrap`, `Risk_BuildOrderWithMeta`, `Risk_BuildOrder`, `Risk_BuildIntents` (validates `OrderKind`, checks margin via `EntrySide`)
+  - Strategy: `Signals_RegisterStrategy(strategy, magic_base=TSB_MAGIC_BASE)` (retains `g_strategies[]`, warns on magic collision), `Signals_BindMagicBaseAll(magic_base)`, `Signals_ResetAll()` (resets owned blocks once via `IStrategy::Reset()`), `Signals_ClearAll()`
+- **Risk** (`Risk.types.mqh`, `RiskManagement.mqh`, L0+L1): `Risk_Bootstrap`, `Risk_BuildOrderWithMeta`, `Risk_BuildOrder(rc, sig, &margin_used, margin_budget_override=-1.0)`, `Risk_BuildIntents` (validates `OrderKind`, checks margin via `EntrySide`, fixed batch margin budget)
 - **Execution / OMS** (`Execution.types.mqh`, `Execution.retry.mqh`, `Execution.brackets.mqh`, `Execution.reconcile.mqh`, `ExecutionOMS.mqh`):
+  - `DeferredBracket`: adds `magic`, `is_long` for unresolved (`ticket == 0`) `BRK_FAILED` binding
   - `Exec_IsPendingOrderKind(kind)`, `Exec_ResolveOrderKind(sig)`, `Exec_ValidatePendingOrder(side, kind, price, sl, tp, mkt)`
   - `Exec_CheckBracketGeometry`, `Exec_CanAttachBracket`, `Exec_ValidateModifyFreeze`, `Exec_IsRetryable`, `Exec_RetryDelay`
-  - `Exec_SetScope`, `Exec_ClearCache`, `Exec_MarkDirty`, `Exec_IsDirty`, `Exec_ReconcileDiff`, `Exec_ReconcileOrdersDiff`, `Exec_GetCachedPositions`, `Exec_GetCachedOrders`, `Exec_PositionCount`, `Exec_OrderCount`, `Exec_HasOpenPosition`, `Exec_HasOpenExposure`, `Exec_HasCachedTicket`, `Exec_MarkBracketDeferred`, `Exec_UpdateBracketRearmState`
-  - `Exec_SetPolicy`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition`, `Exec_CancelOrder`, `Exec_Reconcile`
+  - `Exec_SetScope`, `Exec_ClearCache`, `Exec_MarkDirty`, `Exec_IsDirty`, `Exec_FindUnresolvedDeferredIndex`, `Exec_ReconcileDiff`, `Exec_ReconcileOrdersDiff`, `Exec_GetCachedPositions`, `Exec_GetCachedOrders`, `Exec_PositionCount`, `Exec_OrderCount`, `Exec_HasOpenPosition`, `Exec_HasOpenExposure`, `Exec_HasCachedTicket`, `Exec_MarkBracketDeferred`, `Exec_MarkUnverifiedBracket`, `Exec_UpdateBracketRearmState`
+  - `Exec_SetPolicy`, `Exec_PlaceEntry` (`TIMEOUT` pre-ticket dedup, NETTING `is_long` guard, non-blocking `BRK_DEFERRED`), `Exec_AttachOrModify` (uses cached meta), `Exec_ClosePosition`, `Exec_CancelOrder`, `Exec_Reconcile`
 
 ### Layer 4 — `Core/Portfolio/` & `Core/PositionManager/`
-- **Portfolio** (`Portfolio.types.mqh`, `Portfolio.mqh`): `Portfolio_Evaluate`, `Portfolio_IsPendingLong(const OrderInfo &ord)`, `Portfolio_SelectIntents`
-- **PositionManager** (`PM.types.mqh`, `PM.TradeLifecycle.mqh`, `PM.ExitExecutor.mqh`, `PositionManager.mqh`): `PM_RecordModify`, `PM_ComputeNextSL`, `PM_RearmBrackets` (aliasing-safe field snapshots), `PM_CancelStaleOrders`, `PM_ExecuteForcedExit`, `PM_ProcessStrategyExit` (emits `OK_Market` reversal), `PM_ClearState`, `PM_Step(sym, Timeframe, mkt, now, cfg, res)`, `PM_ForceExit`
+- **Portfolio** (`Portfolio.types.mqh`, `Portfolio.mqh`): `Portfolio_Evaluate`, `Portfolio_IsPendingLong(const OrderInfo &ord)`, `Portfolio_SelectIntents` (zero-copy sort)
+- **PositionManager** (`PM.types.mqh`, `PM.TradeLifecycle.mqh`, `PM.ExitExecutor.mqh`, `PositionManager.mqh`): `PMTrailDecision` (removed dead `note`), `PMStepResult` (`reverse_count`, `reverse_signals[8]`), `PM_RecordModify`, `PM_ComputeNextSL` (`pos.tp` StopLevel check, clock-jitter guard), `PM_RearmBrackets` (`0.0, 0.0` on `RC_SKIPPED`), `PM_CancelStaleOrders`, `PM_ExecuteForcedExit`, `PM_ExecuteForcedWithBackoff`, `PM_ResetForcedBackoff`, `PM_ProcessStrategyExit` (emits `OK_Market` reversal), `PM_ClearState`, `PM_Step(sym, Timeframe, mkt, now, cfg, res)` (short-circuits when disconnected/trade-disabled), `PM_ForceExit`
 
 ### Layer 5 — `Core/Kernel/`
-- **Kernel** (`Kernel.types.mqh`, `RuntimeKernel.mqh`): `Kernel_MagicBase`, `Kernel_GetContext`, `Kernel_Init` (checks `Platform_HasAdapter()`, auto-calls `Signals_ResetAll()`), `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent(const TradeEvent &ev)`, `Kernel_TriggerKill`, `Kernel_ClearKill`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
+- **Kernel** (`Kernel.types.mqh`, `RuntimeKernel.mqh`): `Kernel_MagicBase`, `Kernel_GetContext`, `Kernel_MergeSignal`, `Kernel_Init` (checks `Platform_HasAdapter()`, binds magics & calls `Signals_ResetAll()`), `Kernel_Deinit`, `Kernel_RunCycle` (brackets `Market_BeginCycleCache`/`Market_EndCycleCache`), `Kernel_RunCycleBody`, `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent(const TradeEvent &ev)`, `Kernel_TriggerKill`, `Kernel_ClearKill`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
 
 ---
 
 ## Bucket 1 — Strategies (Plug-and-Play)
 
 - `Strategies/EMACross/EMACross.types.mqh`: `EMACrossConfig`
-- `Strategies/EMACross/EMACrossStrategy.mqh`: `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy` (`IStrategy`)
+- `Strategies/EMACross/EMACrossStrategy.mqh`: `CBarDedupCache`, `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy` (`IStrategy`; `RequiredBars() == 0` when disabled, single-pass `CalcEMAPair`, `owned_magic`-preserving `Configure`, `enable_entry`/`min_strength` checks on `XR_Reverse`)
 - `Strategies/Common/MaxHoldExit.mqh`: `MaxHoldConfig`, `CExitMaxHoldBars` (`IExitSignalBlock`)
 
 ---
@@ -183,8 +183,8 @@ enum ExitReason {
 ## Bucket 2 — `Platform/MT5/` (Platform-Bound)
 
 - **`AdapterMT5.mqh`**:
-  - Converters: `MT5_ClassifyRetcode`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFilling`, `MT5_PingMs`
-  - Implementations: `CLogSinkMT5` (`ILogSink`), `CPlatformAdapterMT5` (`IPlatformAdapter`)
+  - Converters: `MT5_ClassifyRetcode`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFilling` (`RETURN` restricted to `EXCHANGE`), `MT5_BuildFillCandidates`, `MT5_PingMs`
+  - Implementations: `CLogSinkMT5` (`ILogSink`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 28 methods; 31-char comment truncation; `INVALID_FILL` fallback on market, pending & close; `DEAL_ENTRY_IN`/`INOUT` magic lookup; allows `equity <= 0`)
   - Binder: `PlatformMT5_Bind()` (binds `g_mt5_adapter` and `g_mt5_log_sink`)
 - **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, active strategies

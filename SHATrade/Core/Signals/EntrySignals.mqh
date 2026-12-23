@@ -72,6 +72,7 @@ inline int Signals_FindEntries(const string symbol,
    if(max_bars > 0)
       have_shared = Market_GetBars(symbol, tf, max_bars, shared_bars);
 
+   ArrayResize(out_signals, n);
    int out_count = 0;
    for(int i = 0; i < n; ++i)
      {
@@ -102,11 +103,11 @@ inline int Signals_FindEntries(const string symbol,
       if(sig.strategy_tag == "")
          sig.strategy_tag = g_entry_blocks[i].Name();
 
-      ArrayResize(out_signals, out_count + 1);
       out_signals[out_count] = sig;
       out_count++;
      }
 
+   ArrayResize(out_signals, out_count);
    return(out_count);
   }
 

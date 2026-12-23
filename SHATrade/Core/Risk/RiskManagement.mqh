@@ -191,7 +191,8 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
 
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
                                       const EntrySignal &sig,
-                                      double &margin_used_out)
+                                      double &margin_used_out,
+                                      const double margin_budget_override = -1.0)
   {
    margin_used_out = 0.0;
    SymbolMeta meta;
@@ -217,7 +218,15 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
 
       const double tick_size  = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
       const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
-      const double max_margin = rc.margin_free * (rc.max_margin_usage_pct * 0.01);
+      const double max_margin = (margin_budget_override >= 0.0
+                                 ? MathMin(margin_budget_override, rc.margin_free)
+                                 : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
+      if(max_margin <= 0.0)
+        {
+         decision.lots = 0.0;
+         decision.ret  = RetMake(RC_SKIPPED, 0, "INSUFFICIENT_MARGIN");
+         return(decision);
+        }
       // Margin reflects projected filled exposure by side (EntrySide), independent of pending kind.
       double margin_req = 0.0;
       if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, margin_req))
@@ -291,8 +300,12 @@ inline int Risk_BuildIntents(const RiskContext &rc,
         }
      }
 
+   ArrayResize(out_intents, n);
    int count = 0;
    RiskContext live_rc = rc;
+   double remaining_budget = (rc.max_margin_usage_pct > 0.0
+                              ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))
+                              : -1.0);
 
    for(int k = 0; k < n; ++k)
      {
@@ -301,7 +314,7 @@ inline int Risk_BuildIntents(const RiskContext &rc,
          continue;
 
       double margin_used = 0.0;
-      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used);
+      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used, remaining_budget);
       if(sz.ret.code != RC_OK)
         {
          if(sz.ret.code == RC_RETRYABLE)
@@ -313,20 +326,19 @@ inline int Risk_BuildIntents(const RiskContext &rc,
 
       if(live_rc.max_margin_usage_pct > 0.0 && margin_used > 0.0)
         {
-         live_rc.margin_free -= margin_used;
-         if(live_rc.margin_free < 0.0)
-            live_rc.margin_free = 0.0;
+         live_rc.margin_free = MathMax(0.0, live_rc.margin_free - margin_used);
+         remaining_budget    = MathMax(0.0, remaining_budget - margin_used);
         }
 
-      ArrayResize(out_intents, count + 1);
       out_intents[count].Reset();
       out_intents[count].sig     = signals[idx];
       out_intents[count].sizing  = sz;
       out_intents[count].magic   = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
-      out_intents[count].comment = StringSubstr("SHA|" + signals[idx].strategy_tag, 0, 31);
+      out_intents[count].comment = "SHA|" + signals[idx].strategy_tag;
       count++;
      }
 
+   ArrayResize(out_intents, count);
    return(count);
   }
 

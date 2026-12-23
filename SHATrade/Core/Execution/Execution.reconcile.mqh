@@ -77,6 +77,22 @@ inline int Exec_FindDeferredIndex(const ulong ticket)
    return(-1);
   }
 
+inline int Exec_FindUnresolvedDeferredIndex(const string symbol,
+                                            const ulong magic,
+                                            const bool is_long)
+  {
+   const int n = ArraySize(g_oms_deferred);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_oms_deferred[i].ticket == 0 &&
+         g_oms_deferred[i].symbol == symbol &&
+         g_oms_deferred[i].magic == magic &&
+         g_oms_deferred[i].is_long == is_long)
+         return(i);
+     }
+   return(-1);
+  }
+
 inline void Exec_RemoveDeferredAt(const int idx)
   {
    const int n = ArraySize(g_oms_deferred);
@@ -93,7 +109,17 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
    int write = 0;
    for(int i = 0; i < nd; ++i)
      {
-      if(Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket) >= 0)
+      bool keep = false;
+      if(g_oms_deferred[i].ticket > 0)
+        {
+         keep = (Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket) >= 0);
+        }
+      else
+        {
+         g_oms_deferred[i].failures++;
+         keep = (g_oms_deferred[i].failures < 5);
+        }
+      if(keep)
         {
          if(write != i)
             g_oms_deferred[write] = g_oms_deferred[i];
@@ -153,8 +179,8 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int b = 0; b < b_count; ++b)
      {
       next[b] = broker[b];
-      const int idx     = Exec_FindCachedPosIndex(cache, broker[b].ticket);
-      const int def_idx = Exec_FindDeferredIndex(broker[b].ticket);
+      const int idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      int def_idx     = Exec_FindDeferredIndex(broker[b].ticket);
 
       if(idx < 0)
         {
@@ -174,6 +200,16 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
       double sl_at_defer = 0.0;
       double tp_at_defer = 0.0;
+      if(def_idx < 0)
+        {
+         const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
+         if(u_idx >= 0)
+           {
+            def_idx = u_idx;
+            g_oms_deferred[def_idx].ticket   = broker[b].ticket;
+            g_oms_deferred[def_idx].failures = 0;
+           }
+        }
       if(def_idx >= 0)
         {
          next[b].bracket_deferred       = true;
@@ -265,33 +301,33 @@ inline void Exec_ReconcileOrdersDiff(OrderInfo &cache[],
 
 inline int Exec_GetCachedPositions(const string symbol_filter, PositionInfo &out[])
   {
-   ArrayResize(out, 0);
    const int n = ArraySize(g_oms_positions);
+   ArrayResize(out, n);
    int count = 0;
    for(int i = 0; i < n; ++i)
      {
       if(symbol_filter != "" && g_oms_positions[i].symbol != symbol_filter)
          continue;
-      ArrayResize(out, count + 1);
       out[count] = g_oms_positions[i];
       count++;
      }
+   ArrayResize(out, count);
    return(count);
   }
 
 inline int Exec_GetCachedOrders(const string symbol_filter, OrderInfo &out[])
   {
-   ArrayResize(out, 0);
    const int n = ArraySize(g_oms_orders);
+   ArrayResize(out, n);
    int count = 0;
    for(int i = 0; i < n; ++i)
      {
       if(symbol_filter != "" && g_oms_orders[i].symbol != symbol_filter)
          continue;
-      ArrayResize(out, count + 1);
       out[count] = g_oms_orders[i];
       count++;
      }
+   ArrayResize(out, count);
    return(count);
   }
 
@@ -376,6 +412,35 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       g_oms_positions[idx].bracket_rearm_failures = 0;
       g_oms_positions[idx].last_rearm_time        = 0;
      }
+  }
+
+// Tracks an unverified BRK_FAILED fill so the next reconcile binds its ticket for PM_RearmBrackets.
+inline void Exec_MarkUnverifiedBracket(const string symbol,
+                                       const ulong magic,
+                                       const bool is_long,
+                                       const double desired_sl,
+                                       const double desired_tp)
+  {
+   if(symbol == "" || (desired_sl <= 0.0 && desired_tp <= 0.0))
+      return;
+
+   int def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
+   if(def_idx < 0)
+     {
+      def_idx = ArraySize(g_oms_deferred);
+      ArrayResize(g_oms_deferred, def_idx + 1);
+      g_oms_deferred[def_idx].Reset();
+     }
+   g_oms_deferred[def_idx].ticket          = 0;
+   g_oms_deferred[def_idx].symbol          = symbol;
+   g_oms_deferred[def_idx].magic           = magic;
+   g_oms_deferred[def_idx].is_long         = is_long;
+   g_oms_deferred[def_idx].desired_sl      = desired_sl;
+   g_oms_deferred[def_idx].desired_tp      = desired_tp;
+   g_oms_deferred[def_idx].sl_at_defer     = 0.0;
+   g_oms_deferred[def_idx].tp_at_defer     = 0.0;
+   g_oms_deferred[def_idx].failures        = 0;
+   g_oms_deferred[def_idx].last_rearm_time = 0;
   }
 
 inline void Exec_UpdateBracketRearmState(const ulong ticket,

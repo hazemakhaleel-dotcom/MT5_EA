@@ -10,15 +10,14 @@
 #include "../../Core/Shared/TSB.math.mqh"
 #include "../../Core/Shared/TSB.util.mqh"
 
-// Pure-bar EMA crossover entry block (zero indicator handles, zero MT5 types).
-class CEntryEMACross : public IEntrySignalBlock
+// Shared per-key closed-bar cache preventing redundant EMA/ATR recomputation intrabar.
+class CBarDedupCache
   {
 private:
-   EMACrossConfig m_cfg;
-   string         m_keys[];
-   datetime       m_eval_bar[];
+   string   m_keys[];
+   datetime m_bars[];
 
-   int FindKeySlot(const string key)
+   int FindSlot(const string key)
      {
       const int n = ArraySize(m_keys);
       for(int i = 0; i < n; ++i)
@@ -29,26 +28,41 @@ private:
       return(-1);
      }
 
-   bool WasBarEvaluated(const string key, const datetime bar_time)
+public:
+   bool Has(const string key, const datetime bar_time)
      {
-      const int idx = FindKeySlot(key);
+      const int idx = FindSlot(key);
       if(idx < 0)
          return(false);
-      return(m_eval_bar[idx] == bar_time);
+      return(m_bars[idx] == bar_time);
      }
 
-   void MarkBarEvaluated(const string key, const datetime bar_time)
+   void Mark(const string key, const datetime bar_time)
      {
-      int idx = FindKeySlot(key);
+      int idx = FindSlot(key);
       if(idx < 0)
         {
          idx = ArraySize(m_keys);
          ArrayResize(m_keys, idx + 1);
-         ArrayResize(m_eval_bar, idx + 1);
+         ArrayResize(m_bars, idx + 1);
          m_keys[idx] = key;
         }
-      m_eval_bar[idx] = bar_time;
+      m_bars[idx] = bar_time;
      }
+
+   void Reset()
+     {
+      ArrayResize(m_keys, 0);
+      ArrayResize(m_bars, 0);
+     }
+  };
+
+// Pure-bar EMA crossover entry block (zero indicator handles, zero MT5 types).
+class CEntryEMACross : public IEntrySignalBlock
+  {
+private:
+   EMACrossConfig m_cfg;
+   CBarDedupCache m_cache;
 
 public:
    CEntryEMACross()
@@ -58,18 +72,15 @@ public:
 
    void Configure(const EMACrossConfig &cfg)
      {
+      const ulong prev_magic = m_cfg.owned_magic;
       m_cfg = cfg;
-     }
-
-   void BindOwnedMagic(const ulong magic)
-     {
-      m_cfg.owned_magic = magic;
+      if(m_cfg.owned_magic == 0 && prev_magic != 0)
+         m_cfg.owned_magic = prev_magic;
      }
 
    void ResetDedup()
      {
-      ArrayResize(m_keys, 0);
-      ArrayResize(m_eval_bar, 0);
+      m_cache.Reset();
      }
 
    void Reset()
@@ -84,6 +95,8 @@ public:
 
    int RequiredBars()
      {
+      if(!m_cfg.enable_entry)
+         return(0);
       const int base = MathMax(MathMax(m_cfg.fast_ema, m_cfg.slow_ema), m_cfg.atr_period);
       return(base * 3 + 10);
      }
@@ -110,14 +123,14 @@ public:
 
       const string   key      = symbol + "|" + IntegerToString((int)tf);
       const datetime bar_time = bars[1].time;
-      if(WasBarEvaluated(key, bar_time))
+      if(m_cache.Has(key, bar_time))
          return(false);
 
-      const double fast1 = TSB::CalcEMA(bars, fast_p, 1);
-      const double slow1 = TSB::CalcEMA(bars, slow_p, 1);
-      const double fast2 = TSB::CalcEMA(bars, fast_p, 2);
-      const double slow2 = TSB::CalcEMA(bars, slow_p, 2);
-      const double atr1  = TSB::CalcATR(bars, atr_p, 1);
+      double fast1 = 0.0, fast2 = 0.0, slow1 = 0.0, slow2 = 0.0;
+      if(!TSB::CalcEMAPair(bars, fast_p, fast1, fast2) ||
+         !TSB::CalcEMAPair(bars, slow_p, slow1, slow2))
+         return(false);
+      const double atr1 = TSB::CalcATR(bars, atr_p, 1);
 
       if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0 || atr1 <= 0.0)
          return(false);
@@ -127,7 +140,7 @@ public:
       if(!bull_cross && !bear_cross)
         {
          // Cache non-cross closed bars so intrabar ticks do not recompute EMA/ATR.
-         MarkBarEvaluated(key, bar_time);
+         m_cache.Mark(key, bar_time);
          return(false);
         }
 
@@ -135,7 +148,7 @@ public:
       const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
       if(strength < m_cfg.min_strength)
         {
-         MarkBarEvaluated(key, bar_time);
+         m_cache.Mark(key, bar_time);
          return(false);
         }
 
@@ -163,7 +176,7 @@ public:
         }
 
       if(m_cfg.once_per_bar)
-         MarkBarEvaluated(key, bar_time);
+         m_cache.Mark(key, bar_time);
 
       return(true);
      }
@@ -174,40 +187,7 @@ class CExitEMACross : public IExitSignalBlock
   {
 private:
    EMACrossConfig m_cfg;
-   string         m_keys[];
-   datetime       m_non_exit_bar[];
-
-   int FindKeySlot(const string key)
-     {
-      const int n = ArraySize(m_keys);
-      for(int i = 0; i < n; ++i)
-        {
-         if(m_keys[i] == key)
-            return(i);
-        }
-      return(-1);
-     }
-
-   bool WasBarCleared(const string key, const datetime bar_time)
-     {
-      const int idx = FindKeySlot(key);
-      if(idx < 0)
-         return(false);
-      return(m_non_exit_bar[idx] == bar_time);
-     }
-
-   void MarkBarCleared(const string key, const datetime bar_time)
-     {
-      int idx = FindKeySlot(key);
-      if(idx < 0)
-        {
-         idx = ArraySize(m_keys);
-         ArrayResize(m_keys, idx + 1);
-         ArrayResize(m_non_exit_bar, idx + 1);
-         m_keys[idx] = key;
-        }
-      m_non_exit_bar[idx] = bar_time;
-     }
+   CBarDedupCache m_cache;
 
 public:
    CExitEMACross()
@@ -217,7 +197,10 @@ public:
 
    void Configure(const EMACrossConfig &cfg)
      {
+      const ulong prev_magic = m_cfg.owned_magic;
       m_cfg = cfg;
+      if(m_cfg.owned_magic == 0 && prev_magic != 0)
+         m_cfg.owned_magic = prev_magic;
      }
 
    void BindOwnedMagic(const ulong magic)
@@ -227,8 +210,7 @@ public:
 
    void ResetCache()
      {
-      ArrayResize(m_keys, 0);
-      ArrayResize(m_non_exit_bar, 0);
+      m_cache.Reset();
      }
 
    void Reset()
@@ -243,6 +225,8 @@ public:
 
    int RequiredBars()
      {
+      if(!m_cfg.enable_exit)
+         return(0);
       const int base = MathMax(MathMax(m_cfg.fast_ema, m_cfg.slow_ema), m_cfg.atr_period);
       return(base * 3 + 10);
      }
@@ -273,13 +257,13 @@ public:
 
       const string   key      = pos.symbol + "|" + IntegerToString((int)tf) + "|" + (pos.is_long ? "L" : "S");
       const datetime bar_time = bars[1].time;
-      if(WasBarCleared(key, bar_time))
+      if(m_cache.Has(key, bar_time))
          return(false);
 
-      const double fast1 = TSB::CalcEMA(bars, fast_p, 1);
-      const double slow1 = TSB::CalcEMA(bars, slow_p, 1);
-      const double fast2 = TSB::CalcEMA(bars, fast_p, 2);
-      const double slow2 = TSB::CalcEMA(bars, slow_p, 2);
+      double fast1 = 0.0, fast2 = 0.0, slow1 = 0.0, slow2 = 0.0;
+      if(!TSB::CalcEMAPair(bars, fast_p, fast1, fast2) ||
+         !TSB::CalcEMAPair(bars, slow_p, slow1, slow2))
+         return(false);
       if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
          return(false);
 
@@ -289,14 +273,14 @@ public:
       const bool should_exit = (pos.is_long && bear_cross) || (!pos.is_long && bull_cross);
       if(!should_exit)
         {
-         MarkBarCleared(key, bar_time);
+         m_cache.Mark(key, bar_time);
          return(false);
         }
 
       out_adv.exit_now     = true;
       out_adv.strategy_tag = "EMA_CROSS";
 
-      if(!m_cfg.allow_reverse || !mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+      if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0)
         {
          out_adv.reason = XR_Signal;
          return(true);
@@ -309,15 +293,22 @@ public:
          return(true);
         }
 
+      const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
+      const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
+      if(strength < m_cfg.min_strength)
+        {
+         out_adv.reason = XR_Signal;
+         return(true);
+        }
+
       const double stop_dist = atr1 * (m_cfg.stop_atr_mult > 0.0 ? m_cfg.stop_atr_mult : 2.0);
       const double take_dist = atr1 * (m_cfg.take_atr_mult > 0.0 ? m_cfg.take_atr_mult : 3.0);
-      const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
 
       out_adv.reason           = XR_Reverse;
       out_adv.reverse_side     = (bear_cross ? ES_Short : ES_Long);
       out_adv.reverse_sl_dist  = stop_dist;
       out_adv.reverse_tp_dist  = take_dist;
-      out_adv.reverse_strength = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
+      out_adv.reverse_strength = strength;
       return(true);
      }
   };
@@ -344,7 +335,6 @@ public:
    void BindMagicBase(const ulong magic_base)
      {
       const ulong owned = TSB::MagicFor("EMA_CROSS", magic_base);
-      m_entry.BindOwnedMagic(owned);
       m_exit.BindOwnedMagic(owned);
      }
 

@@ -47,8 +47,8 @@ void OnStart()
    Check(tick_ok && tick.valid, "Platform_GetTick valid");
    Check(tick.bid > 0.0 && tick.ask >= tick.bid, "tick bid/ask sane");
 
-   double spread = -1.0;
-   Check(Platform_GetSpread(sym, spread) && spread >= 0.0, "Platform_GetSpread non-negative");
+   const double spread = TSB::PriceToPoints(tick.bid, tick.ask, meta.point);
+   Check(spread >= 0.0, "TSB::PriceToPoints spread non-negative");
 
    double eq = 0.0, bal = 0.0, mf = 0.0;
    Check(Platform_GetAccountInfo(eq, bal, mf) && eq >= 0.0 && bal >= 0.0, "Platform_GetAccountInfo valid");
@@ -81,6 +81,29 @@ void OnStart()
    Check(MathAbs(TSB::FloorToStep(0.309, 0.01) - 0.30) < 1e-9, "TSB::FloorToStep floors downward");
    Check(MathAbs(TSB::PointsToOffset(50.0, 0.0001, true) - 0.005) < 1e-9, "TSB::PointsToOffset add");
    Check(MathAbs(TSB::PointsToOffset(50.0, 0.0001, false) + 0.005) < 1e-9, "TSB::PointsToOffset sub");
+
+   Bar ema_bars[];
+   ArrayResize(ema_bars, 6);
+   for(int i = 0; i < 6; ++i)
+     {
+      ema_bars[i].Reset();
+      ema_bars[i].time  = (datetime)(1700000000 - i * 3600);
+      ema_bars[i].close = 1.10000 + (double)(6 - i) * 0.00010;
+     }
+   Check(TSB::CalcEMA(ema_bars, 5, 1) > 0.0, "TSB::CalcEMA accepts exact minimum size == shift + period");
+
+   ArrayResize(ema_bars, 20);
+   for(int i = 0; i < 20; ++i)
+     {
+      ema_bars[i].Reset();
+      ema_bars[i].time  = (datetime)(1700000000 - i * 3600);
+      ema_bars[i].close = 1.10000 + (double)(20 - i) * 0.00010;
+     }
+   double ep1 = 0.0, ep2 = 0.0;
+   const bool ep_ok = TSB::CalcEMAPair(ema_bars, 5, ep1, ep2);
+   Check(ep_ok && MathAbs(ep1 - TSB::CalcEMA(ema_bars, 5, 1)) < 1e-12 &&
+         MathAbs(ep2 - TSB::CalcEMA(ema_bars, 5, 2)) < 1e-12,
+         "TSB::CalcEMAPair matches TSB::CalcEMA for shift=1 and shift=2");
 
    const ulong m_a = TSB::MagicFor("EMA_CROSS", 900000);
    const ulong m_b = TSB::MagicFor("EMA_CROSS", 900100);

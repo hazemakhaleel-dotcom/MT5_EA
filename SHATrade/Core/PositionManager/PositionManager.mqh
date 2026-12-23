@@ -55,9 +55,12 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
 
 inline void PM_PruneTracks()
   {
+   const int nt = ArraySize(g_pm_tracks);
+   if(nt == 0)
+      return;
+
    PositionInfo all_pos[];
    const int np = Exec_GetCachedPositions("", all_pos);
-   const int nt = ArraySize(g_pm_tracks);
    int write = 0;
 
    for(int i = 0; i < nt; ++i)
@@ -114,16 +117,21 @@ inline double PM_GetCachedATR(const string symbol, const Timeframe tf, const int
    return(atr);
   }
 
+inline void PM_ResetForcedBackoff()
+  {
+   g_pm_force_next_try    = 0;
+   g_pm_force_backoff_sec = 2;
+  }
+
 inline void PM_ClearState()
   {
    ArrayResize(g_pm_tracks, 0);
-   g_pm_atr_symbol        = "";
-   g_pm_atr_tf            = TF_CURRENT;
-   g_pm_atr_period        = 0;
-   g_pm_atr_bar_time      = 0;
-   g_pm_atr_val           = 0.0;
-   g_pm_force_next_try    = 0;
-   g_pm_force_backoff_sec = 2;
+   g_pm_atr_symbol   = "";
+   g_pm_atr_tf       = TF_CURRENT;
+   g_pm_atr_period   = 0;
+   g_pm_atr_bar_time = 0;
+   g_pm_atr_val      = 0.0;
+   PM_ResetForcedBackoff();
   }
 
 inline void PM_ExecuteForcedWithBackoff(const string symbol,
@@ -141,8 +149,7 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
      }
    else
      {
-      g_pm_force_next_try    = 0;
-      g_pm_force_backoff_sec = 2;
+      PM_ResetForcedBackoff();
      }
   }
 
@@ -162,16 +169,20 @@ inline bool PM_Step(const string symbol,
    Telemetry st;
    State_Get(st);
 
+   // Never send broker mutations or accumulate ErrorStorm faults while offline or trading is disabled.
+   if(State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
+     {
+      PM_PruneTracks();
+      return(false);
+     }
+
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(st.kill_active)
      {
       if(Exec_HasOpenExposure(symbol))
          PM_ExecuteForcedWithBackoff(symbol, XR_Kill, st.kill_reason, clock_now);
       else
-        {
-         g_pm_force_next_try    = 0;
-         g_pm_force_backoff_sec = 2;
-        }
+         PM_ResetForcedBackoff();
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -191,8 +202,7 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(true);
      }
-   g_pm_force_next_try    = 0;
-   g_pm_force_backoff_sec = 2;
+   PM_ResetForcedBackoff();
 
    // 2. Pending order TTL housekeeping (uses server_now so quiet/stale symbols still expire orders).
    res.cancels_executed = PM_CancelStaleOrders(symbol, clock_now, cfg.default_pending_ttl_sec);

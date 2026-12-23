@@ -118,22 +118,20 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
    for(int i = 0; i < n; ++i)
       order[i] = i;
 
-   // Simple stable selection sort (tiny intent lists).
+   // Simple stable selection sort (tiny intent lists) without copying OrderIntent structs.
    for(int i = 0; i < n - 1; ++i)
      {
       int best = i;
       for(int j = i + 1; j < n; ++j)
         {
-         OrderIntent a = intents[order[j]];
-         OrderIntent b = intents[order[best]];
          bool better = false;
-         if(a.sig.strength_0_100 > b.sig.strength_0_100)
+         if(intents[order[j]].sig.strength_0_100 > intents[order[best]].sig.strength_0_100)
             better = true;
-         else if(a.sig.strength_0_100 == b.sig.strength_0_100 &&
-                 a.sizing.rr > b.sizing.rr + 1e-12)
+         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
+                 intents[order[j]].sizing.rr > intents[order[best]].sizing.rr + 1e-12)
             better = true;
-         else if(a.sig.strength_0_100 == b.sig.strength_0_100 &&
-                 MathAbs(a.sizing.rr - b.sizing.rr) <= 1e-12 &&
+         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
+                 MathAbs(intents[order[j]].sizing.rr - intents[order[best]].sizing.rr) <= 1e-12 &&
                  order[j] < order[best])
             better = true;
 
@@ -150,18 +148,19 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
    const int total_existing = ArraySize(existing) + ArraySize(pending);
    const int base_open = MathMax(ps.open_positions, total_existing);
+   ArrayResize(approved, n);
    int approved_count = 0;
    int pruned_count   = 0;
 
    for(int k = 0; k < n; ++k)
      {
-      OrderIntent cand_intent = intents[order[k]];
+      const int idx = order[k];
       PortfolioState live_ps = ps;
       live_ps.open_positions = base_open + approved_count;
 
-      PortfolioDecision eval = Portfolio_Evaluate(cand_intent.sig.symbol,
-                                                  cand_intent.sig,
-                                                  cand_intent.sizing,
+      PortfolioDecision eval = Portfolio_Evaluate(intents[idx].sig.symbol,
+                                                  intents[idx].sig,
+                                                  intents[idx].sizing,
                                                   live_ps);
       if(eval.verdict != PV_Accept)
         {
@@ -170,8 +169,8 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
         }
 
       if(!ps.allow_hedging_symbol &&
-         Portfolio_HasOppositeExposure(cand_intent.sig.symbol,
-                                       cand_intent.sig.side,
+         Portfolio_HasOppositeExposure(intents[idx].sig.symbol,
+                                       intents[idx].sig.side,
                                        existing,
                                        pending,
                                        approved,
@@ -183,7 +182,7 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
       if(ps.max_per_symbol > 0)
         {
-         const int sym_open = Portfolio_CountSymbolExposure(cand_intent.sig.symbol,
+         const int sym_open = Portfolio_CountSymbolExposure(intents[idx].sig.symbol,
                                                             existing,
                                                             pending,
                                                             approved,
@@ -195,11 +194,11 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
         }
 
-      ArrayResize(approved, approved_count + 1);
-      approved[approved_count] = cand_intent;
+      approved[approved_count] = intents[idx];
       approved_count++;
      }
 
+   ArrayResize(approved, approved_count);
    Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=%d pruned=%d",
               n, approved_count, pruned_count));
    return(approved_count);
