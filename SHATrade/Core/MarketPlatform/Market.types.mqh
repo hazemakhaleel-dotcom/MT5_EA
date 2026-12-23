@@ -79,9 +79,17 @@ inline bool Market_IsAllDigits(const string s)
 // Parses "HH:MM" (or bare "HH") into minutes-of-day [0..1439] (or 1440 when allow_24=true).
 inline int Market_ParseHHMM(const string hhmm, const int fallback_min, const bool allow_24 = false)
   {
-   string s = hhmm;
-   StringReplace(s, " ", "");
-   if(s == "" || s == "-1")
+   int lo = 0;
+   int hi = StringLen(hhmm) - 1;
+   while(lo <= hi && StringGetCharacter(hhmm, lo) == ' ')
+      lo++;
+   while(hi >= lo && StringGetCharacter(hhmm, hi) == ' ')
+      hi--;
+   if(lo > hi)
+      return(fallback_min);
+
+   const string s = StringSubstr(hhmm, lo, hi - lo + 1);
+   if(s == "-1")
       return(fallback_min);
 
    const int colon = StringFind(s, ":");
@@ -95,6 +103,8 @@ inline int Market_ParseHHMM(const string hhmm, const int fallback_min, const boo
       h_str = StringSubstr(s, 0, colon);
       m_str = StringSubstr(s, colon + 1);
      }
+   if(StringLen(h_str) > 2 || StringLen(m_str) > 2)
+      return(fallback_min);
    if(!Market_IsAllDigits(h_str) || !Market_IsAllDigits(m_str))
       return(fallback_min);
    const int h = (int)StringToInteger(h_str);

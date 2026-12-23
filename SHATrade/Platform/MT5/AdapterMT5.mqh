@@ -647,6 +647,11 @@ public:
    RetInfo SendOrder(const SendRequest &req, SendResult &out)
      {
       out.Reset();
+      if(IsStopped())
+        {
+         out.ret = RetMake(RC_FATAL, 0, "TERMINAL_STOPPED");
+         return(out.ret);
+        }
 
       m_trade.SetExpertMagicNumber(req.magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
@@ -725,9 +730,9 @@ public:
             if(out.volume_filled <= 0.0)
                out.volume_filled = HistoryDealGetDouble(out.deal_ticket, DEAL_VOLUME);
            }
-         else if(!is_pending && retcode == TRADE_RETCODE_PLACED && out.deal_ticket == 0)
+         if(!is_pending && out.position_ticket == 0)
            {
-            // Async exchange market placement: force OMS 2-step fill/bracket verification.
+            // Async placement or HistoryDealSelect lag: force OMS 2-step fill/bracket verification.
             out.bracket_deferred = true;
            }
         }
@@ -739,6 +744,8 @@ public:
      {
       if(ticket == 0)
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+      if(IsStopped())
+         return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
 
       if(!PositionSelectByTicket(ticket))
          return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
@@ -757,6 +764,8 @@ public:
      {
       if(ticket == 0)
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+      if(IsStopped())
+         return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
 
       if(!PositionSelectByTicket(ticket))
          return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
@@ -777,8 +786,7 @@ public:
       const int max_tries = (fill_count > 0 ? fill_count : 1);
       for(int fc = 0; fc < max_tries; ++fc)
         {
-         if(fill_count > 0)
-            m_trade.SetTypeFilling(fill_candidates[fc]);
+         m_trade.SetTypeFilling(fill_count > 0 ? fill_candidates[fc] : ORDER_FILLING_IOC);
          ResetLastError();
          sent = m_trade.PositionClose(ticket, (ulong)MathMax(0, deviation_pts));
          retcode = m_trade.ResultRetcode();
@@ -796,6 +804,8 @@ public:
      {
       if(ticket == 0)
          return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
+      if(IsStopped())
+         return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
 
       if(!OrderSelect(ticket))
          return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));

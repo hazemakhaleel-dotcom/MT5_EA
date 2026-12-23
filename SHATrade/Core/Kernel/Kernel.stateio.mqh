@@ -142,10 +142,16 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
       const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
       if(peak_diff < min_delta && !time_due)
+        {
+         g_kernel_saved_state_rev  = cur_state_rev;
+         g_kernel_saved_pm_rev     = cur_pm_rev;
+         g_kernel_saved_def_rev    = cur_def_rev;
+         g_kernel_saved_revs_valid = true;
          return;
+        }
      }
 
-   const string payload = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
+   const string payload = core + StringFormat("PEAK_EQ=%.6f\nEND=1\n", st.peak_equity);
    const string key     = StateStore_MakeKey(symbol, magic_base);
    if(StateStore_Save(key, payload))
      {
@@ -189,6 +195,7 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
    bool   paused         = false;
    string pause_reason   = "";
    bool   has_ver        = false;
+   bool   has_end        = false;
 
    PMPositionTrack tracks[];
    int track_cnt = 0;
@@ -208,6 +215,7 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
       const string v = StringSubstr(line, eq + 1);
 
       if(k == "VER")                     has_ver        = (v == "1");
+      else if(k == "END")                has_end        = (v == "1");
       else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
       else if(k == "DAY_START_EQ")       day_start_eq   = StringToDouble(v);
       else if(k == "PEAK_EQ")            peak_eq        = StringToDouble(v);
@@ -263,7 +271,7 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
         }
      }
 
-   if(!has_ver)
+   if(!has_ver || !has_end)
       return(false);
 
    // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.

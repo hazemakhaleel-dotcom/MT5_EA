@@ -271,6 +271,11 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             bchk                 = sl_only_chk;
            }
         }
+      else if(sl <= 0.0 && tp > 0.0)
+        {
+         Exec_UpdateBracketRearmState(pkey, true, pos.sl, 0.0, now);
+         return(RetOk("BRACKET_TP_SURPASSED"));
+        }
      }
 
    if(bchk == BRK_CHK_OK)
@@ -284,12 +289,14 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
 
-      RetInfo mod = Exec_AttachOrModify(ticket, sym, sl, tp);
+      const double eff_sl = (sl > 0.0 ? sl : pos.sl);
+      const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
+      RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, eff_tp);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(pkey, true, sl, tp, now);
+         Exec_UpdateBracketRearmState(pkey, true, eff_sl, eff_tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                    sym, ticket, sl, tp));
+                    sym, ticket, eff_sl, eff_tp));
          return(mod);
         }
       if(mod.code == RC_SKIPPED)

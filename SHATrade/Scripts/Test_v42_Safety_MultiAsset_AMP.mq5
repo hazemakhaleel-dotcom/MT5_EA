@@ -173,9 +173,12 @@ void OnStart()
    State_Init(sc, 10000.0, d0);
    State_UpdateAccount(10500.0, d0 + 60);
    State_SetPause(true, "CHECK_PAUSE");
+   Telemetry st_chk;
+   State_Get(st_chk);
    Check(State_IsPaused() && MathAbs(State_PeakEquity() - 10500.0) < 1e-6 &&
-         (State_HealthMask() == State_HealthMask()) && !State_HasHealth((uint)HF_TotalDDReached),
-         "Zero-copy State getters expose paused, peak equity and health mask");
+         MathAbs(State_CurrentEquity() - st_chk.current_equity) < 1e-6 &&
+         State_HealthMask() == st_chk.health_mask && !State_HasHealth((uint)HF_TotalDDReached),
+         "Zero-copy State getters expose paused, peak/current equity and health mask");
 
    DealInfo sync_d;
    sync_d.magic = 0; sync_d.position_id = 0; sync_d.volume = 0.0; sync_d.profit = 1.25;

@@ -272,23 +272,20 @@ public:
          pos_is_long = matched.is_long;
          pos_magic   = matched.magic;
         }
-      else
+      else if(pos_key == 0)
         {
          PositionInfo pos[];
          const int np = m_inner.GetOpenPositions(req.symbol, 0, false, pos);
          for(int i = 0; i < np; ++i)
            {
-            if(pos[i].is_long != req_long)
+            if(pos[i].is_long != req_long || pos[i].magic != req.magic)
                continue;
-            if(pos[i].magic == req.magic || np == 1)
-              {
-               pos_key     = TSB::PositionKey(pos[i]);
-               pos_ticket  = pos[i].ticket;
-               pos_vol     = pos[i].volume;
-               pos_is_long = pos[i].is_long;
-               pos_magic   = pos[i].magic;
-               break;
-              }
+            pos_key     = TSB::PositionKey(pos[i]);
+            pos_ticket  = pos[i].ticket;
+            pos_vol     = pos[i].volume;
+            pos_is_long = pos[i].is_long;
+            pos_magic   = pos[i].magic;
+            break;
            }
         }
 
@@ -395,7 +392,22 @@ public:
          bool dummy = false;
          const RetInfo cr = CancelTPOrdersForKeys(pos_key, ticket, dummy);
          if(cr.code != RC_OK && cr.code != RC_SKIPPED)
-            return(cr);
+           {
+            // If TP filled between GetOpenOrders and OrderDelete, proceed to close any remaining position.
+            OrderInfo rechk[];
+            const int nr = m_inner.GetOpenOrders("", 0, false, rechk);
+            bool still_working = false;
+            for(int i = 0; i < nr; ++i)
+              {
+               if(MatchesTPKey(AMP_ParseTPTicket(rechk[i].comment), pos_key, ticket))
+                 {
+                  still_working = true;
+                  break;
+                 }
+              }
+            if(still_working)
+               return(cr);
+           }
         }
       return(m_inner.ClosePosition(ticket, deviation_pts));
      }
@@ -434,7 +446,8 @@ public:
          int match_idx = -1;
          for(int p = 0; p < np; ++p)
            {
-            if(TSB::PositionKey(out[p]) == tp_key || out[p].ticket == tp_key)
+            if(orders[i].magic == out[p].magic &&
+               (TSB::PositionKey(out[p]) == tp_key || out[p].ticket == tp_key))
               {
                match_idx = p;
                break;
@@ -474,6 +487,18 @@ public:
                  }
                else if(side_ok && !kill_active)
                  {
+                  TickInfo tick;
+                  const bool tick_ok = m_inner.GetTick(out[match_idx].symbol, tick) && tick.valid;
+                  const bool favorable_side = (tick_ok &&
+                                               (out[match_idx].is_long
+                                                ? (orders[i].price_open > tick.bid)
+                                                : (orders[i].price_open < tick.ask)));
+                  if(!favorable_side)
+                    {
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=REPLACE_SKIP msg=NOT_PROFIT_SIDE",
+                                out[match_idx].symbol, orders[i].ticket));
+                     continue;
+                    }
                   // Netting partial close/scale-in drifted volume: replace TP only when Kill is inactive & side matches.
                   const ulong live_key = TSB::PositionKey(out[match_idx]);
                   const RetInfo pr = PlaceRestingTP(out[match_idx].symbol, live_key, out[match_idx].is_long,

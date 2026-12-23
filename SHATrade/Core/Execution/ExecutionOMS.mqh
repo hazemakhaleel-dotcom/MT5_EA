@@ -121,6 +121,7 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
            }
          const bool is_new_pos = (pre_idx < 0 && cur_pos[k].magic == req.magic);
          const bool is_net_add = (pre_idx >= 0 && acct_mode != AM_Hedging &&
+                                  cur_pos[k].magic == req.magic &&
                                   (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9));
          if(is_new_pos || is_net_add)
            {
@@ -230,6 +231,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
            }
         }
       if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
+         open_pos[0].magic == req.magic &&
          open_pos[0].is_long == is_long)
          matched_idx = 0;
 
@@ -245,7 +247,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
             report.price_filled = open_pos[matched_idx].open_price;
             Exec_RecordEntrySlippage(is_long, sent_expected_px, mkt.meta, pol.distance_unit, report, slip_recorded);
            }
-         if(report.volume_filled <= 0.0 && open_pos[matched_idx].volume > 0.0)
+         if(report.volume_filled <= 0.0 && open_pos[matched_idx].volume > 0.0 && !recovered_net_add)
             report.volume_filled = open_pos[matched_idx].volume;
          if(!has_bracket)
            {
@@ -256,7 +258,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          if(Market_Snapshot(req.sig.symbol, post_mkt) &&
             Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
            {
-            const RetInfo mod = Platform_ModifyPosition(pos_ticket, norm_sl, norm_tp);
+            const double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
+            const double eff_tp = (norm_tp > 0.0 ? norm_tp : matched_tp);
+            const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
             if(mod.code == RC_OK)
               {
                attached = true;
@@ -576,16 +580,20 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
 
-   ulong live_ticket = ticket;
-   ulong pos_key     = ticket;
+   ulong live_ticket   = ticket;
+   ulong pos_key       = ticket;
+   bool  orig_is_long  = false;
+   bool  has_orig_side = false;
    PositionInfo pre_pos[];
    const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
    for(int k = 0; k < npre; ++k)
      {
       if(pre_pos[k].ticket == ticket || TSB::PositionKey(pre_pos[k]) == ticket)
         {
-         live_ticket = pre_pos[k].ticket;
-         pos_key     = TSB::PositionKey(pre_pos[k]);
+         live_ticket   = pre_pos[k].ticket;
+         pos_key       = TSB::PositionKey(pre_pos[k]);
+         orig_is_long  = pre_pos[k].is_long;
+         has_orig_side = true;
          break;
         }
      }
@@ -611,7 +619,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          bool still_open = false;
          for(int k = 0; k < nr; ++k)
            {
-            if(rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key)
+            if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
+               (!has_orig_side || rem[k].is_long == orig_is_long))
               {
                still_open  = true;
                live_ticket = rem[k].ticket;
@@ -696,6 +705,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
      {
       g_oms_dirty = false;
       out.healed  = true;
+      out.notes   = "pos=0 ord=0 adopted=0 purged=0 synced=0";
       State_RecordReconcile(0, true);
       return(true);
      }

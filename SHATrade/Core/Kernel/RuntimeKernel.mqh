@@ -189,7 +189,8 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    const bool connected = Platform_IsConnected();
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
-   const bool valid_init_eq = (acc_ok && (connected || equity > 0.0));
+   const bool transient_zero_eq = (equity <= 0.0 && balance > 0.0);
+   const bool valid_init_eq = (acc_ok && !transient_zero_eq && (connected || equity > 0.0));
    State_Init(g_kernel_cfg.state_cfg, (valid_init_eq ? equity : 0.0), now);
 
    // Load persisted latches BEFORE applying start_paused/start_kill so input toggles cannot erase real latches.
@@ -267,12 +268,15 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    ReconcileReport recon;
    Exec_Reconcile(recon);
 
-   // 2. Refresh connectivity, trade permissions, and account metrics (guard offline equity==0).
+   // 2. Refresh connectivity, trade permissions, and account metrics (guard offline/transient equity==0).
    const bool connected = Platform_IsConnected();
    if(!connected)
       State_AddHealth(HF_Disconnected);
-   else
+   else if(State_HasHealth((uint)HF_Disconnected))
+     {
       State_ClearHealth(HF_Disconnected);
+      Market_ClearCache();
+     }
 
    if(!Platform_IsTradeAllowed())
       State_AddHealth(HF_TradeDisabled);
@@ -281,7 +285,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
-   if(acc_ok && (connected || equity > 0.0))
+   if(acc_ok && !(equity <= 0.0 && balance > 0.0) && (connected || equity > 0.0))
       State_UpdateAccount(equity, server_now);
 
    // 3. Snapshot market data & log tick latency transitions (edge-triggered).
@@ -327,7 +331,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          if(Exec_HasOpenExposure(sym))
             PM_ExecuteForcedWithBackoff(sym, XR_Kill, State_KillReason(), server_now);
          else
-            PM_ResetForcedBackoff();
+            PM_ResetForcedBackoff(sym);
         }
       return(true);
      }

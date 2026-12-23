@@ -50,6 +50,7 @@ classDiagram
         #bool HasInner()
         +void SetInner(inner)
         +IPlatformAdapter* Inner()
+        +void ClearInner()
     }
 
     class ILogSink {
@@ -170,7 +171,7 @@ enum ExitReason {
 ### Layer 2 — `Core/State/` & `Core/MarketPlatform/`
 - **State** (`State.types.mqh`, `StateManager.mqh`, L0-only):
   - `StateConfig`: `log_telemetry, telemetry_interval_sec, max_daily_dd_pct, kill_on_daily_dd, max_total_dd_pct, kill_on_total_dd, day_rollover_offset_min, error_storm_count, latency_warn_ms`
-  - `Telemetry`: `ticks, entries_sent, entries_skipped, entries_failed, exits_sent, reconciles, consecutive_errors, total_errors, health_mask, paused, pause_reason, kill_active, kill_reason, day_start_equity, peak_equity, current_equity, daily_dd_pct, total_dd_pct, cum_pnl, cum_slippage_units, slippage_fills, last_latency_ms, max_latency_ms`
+  - `Telemetry`: `ticks_processed, entries_sent, exits_sent, cum_pnl, day_start_equity, peak_equity, current_equity, daily_dd_pct, total_dd_pct, cum_slippage_units, slippage_fills, current_day_key, consecutive_errors, total_errors, reconcile_mismatches, health_mask, paused, kill_active, pause_reason, kill_reason, last_tick_latency_ms, last_update_time, last_telemetry_log_time`
   - Functions: `State_PersistRev`, `State_HealthMask`, `State_IsPaused`, `State_KillReason`, `State_CurrentEquity`, `State_PeakEquity`, `State_DayKey`, `State_Init`, `State_RestorePersisted`, `State_IncTick`, `State_UpdateAccount`, `State_ResetTotalDD`, `State_RecordSlippage`, `State_AddHealth`, `State_ClearHealth`, `State_HasHealth`, `State_SetPause`, `State_SetKill`, `State_IsKillActive`, `State_RecordSuccess`, `State_ResetErrorStorm`, `State_RecordError`, `State_RecordExec`, `State_RecordExit`, `State_RecordRealizedPnL`, `State_RecordReconcile`, `State_RecordLatency`, `State_MaybeLogTelemetry` (`tdd`, `avg_slip`), `State_Get`
 - **MarketPlatform** (`Market.types.mqh`, `MarketDataPlatform.mqh`, L0+L1):
   - `MarketConfig`: `default_bars, meta_cache_sec, distance_unit, use_session_filter, session_start_min, session_end_min, use_entry_cutoff, entry_cutoff_min, use_daily_break, daily_break_start_min, daily_break_end_min, flatten_friday_only, friday_flatten_min, session_tz_offset_min, expiry_block_days, expiry_flatten_hours, max_stale_sec`
@@ -220,6 +221,6 @@ enum ExitReason {
   - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, use_resting_limit_tp=false, expiry_block_days=3, expiry_flatten_hours=24`
   - Helpers: `AMP_IsSyncCorrectionDeal(info)`, `AMP_IsTPOrderComment(comment)`, `AMP_ParseTPTicket(comment)`, `AMP_ApplyConfig(cfg, amp)` (preserves explicit non-zero user expiry overrides)
   - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (7 overrides; extracted `FindPositionByKey` & `MakeTPDeferred`, lazy `CanMutateSymbol` in `GetOpenPositions`, duplicate-TP dedup, flipped-side cancel-only, Kill/session guards, `OK_AMP_TP_DEFERRED`, `AMP_TP_UPDATED`, scoped orphan pruning), `AMP_Bind(amp)`, `AMP_Unbind()`
-- **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`91` non-group inputs, down from `104`: `6` `"HH:MM"` Market strings + `8` AMP inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
+- **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`91` non-group inputs, down from `105`: `6` `"HH:MM"` Market strings + `8` AMP inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
 - **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.40`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)

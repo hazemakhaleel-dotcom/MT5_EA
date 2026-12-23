@@ -399,10 +399,13 @@ inline datetime Market_BarTime(const string symbol,
       if(g_cycle_bar0_valid && g_cycle_bar0_sym == symbol && g_cycle_bar0_tf == tf)
          return(g_cycle_bar0_time);
       const datetime t = Platform_GetBarTime(symbol, tf, 0);
-      g_cycle_bar0_valid = true;
-      g_cycle_bar0_sym   = symbol;
-      g_cycle_bar0_tf    = tf;
-      g_cycle_bar0_time  = t;
+      if(t > 0)
+        {
+         g_cycle_bar0_valid = true;
+         g_cycle_bar0_sym   = symbol;
+         g_cycle_bar0_tf    = tf;
+         g_cycle_bar0_time  = t;
+        }
       return(t);
      }
    return(Platform_GetBarTime(symbol, tf, shift));
@@ -440,7 +443,7 @@ inline bool Market_GetBars(const string symbol,
       ArraySize(g_bar_cache_bars) >= bars_count)
      {
       Bar live[];
-      if(Platform_CopyBars(symbol, tf, 1, live) == 1 && live[0].time == cur_bar0)
+      if(Platform_CopyBars(symbol, tf, 1, live) && ArraySize(live) >= 1 && live[0].time == cur_bar0)
         {
          g_bar_cache_bars[0]     = live[0];
          g_bar_cache_cycle_fresh = g_cycle_cache_active;
@@ -457,20 +460,18 @@ inline bool Market_GetBars(const string symbol,
    const int copied = ArraySize(out);
    if(copied > 0)
      {
-      const int cur = ArraySize(g_bar_cache_bars);
-      if(g_bar_cache_sym != symbol || g_bar_cache_tf != tf ||
-         g_bar_cache_bar0_time != out[0].time || copied > cur)
+      g_bar_cache_sym       = symbol;
+      g_bar_cache_tf        = tf;
+      g_bar_cache_bar0_time = out[0].time;
+      ArrayResize(g_bar_cache_bars, copied);
+      for(int i = 0; i < copied; ++i)
+         g_bar_cache_bars[i] = out[i];
+      if(g_cycle_cache_active && out[0].time > 0)
         {
-         g_bar_cache_sym       = symbol;
-         g_bar_cache_tf        = tf;
-         g_bar_cache_bar0_time = out[0].time;
-         ArrayResize(g_bar_cache_bars, copied);
-         for(int i = 0; i < copied; ++i)
-            g_bar_cache_bars[i] = out[i];
-        }
-      else
-        {
-         g_bar_cache_bars[0] = out[0];
+         g_cycle_bar0_valid = true;
+         g_cycle_bar0_sym   = symbol;
+         g_cycle_bar0_tf    = tf;
+         g_cycle_bar0_time  = out[0].time;
         }
       g_bar_cache_cycle_fresh = g_cycle_cache_active;
      }

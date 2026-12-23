@@ -81,7 +81,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Bucket 1 gate (40 files) + DAG + 6 scripts + 60 E2E + 11 BTs
+├─ run_e2e_backtest.py                 # Static gate (40 total; 29 Bucket 1) + DAG + 6 scripts + 61 E2E + 11 BTs
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

@@ -411,6 +411,7 @@ struct MockEnv {
     double equity = 10000.0, balance = 10000.0, margin_free = 10000.0;
     long account_mode = ACCOUNT_MARGIN_MODE_RETAIL_NETTING;
     int connected = 1, trade_allowed = 1, account_trade_allowed = 1, account_trade_expert = 1, is_tester = 1;
+    bool is_stopped = false;
     bool snapshot_fail = false;
     bool calc_pnl = false;
     bool quiet_logs = false;
@@ -1220,6 +1221,8 @@ inline void sim_process_tick(double bid, double ask, double last, datetime t) {
 
     sim_update_mtm();
 }
+
+inline bool IsStopped() { return g_env().is_stopped; }
 
 class CTrade {
     ulong m_magic = 0;
