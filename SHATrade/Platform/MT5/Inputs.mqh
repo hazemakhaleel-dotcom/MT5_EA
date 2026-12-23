@@ -105,7 +105,7 @@ input double            INP_PMTrailFixedPts        = 150.0;         // Fixed tra
 input int               INP_PMTrailATRPeriod       = 14;            // ATR period for trailing
 input double            INP_PMTrailATRMult         = 2.0;           // ATR trail multiplier
 input double            INP_PMTrailPercent         = 1.0;           // Percent trail distance (%)
-input int               INP_PMMinMovePoints        = 20;            // Min SL step move (pts/ticks)
+input double            INP_PMMinMovePoints        = 20.0;          // Min SL step move (pts/ticks)
 input int               INP_PMModifyThrottleSec    = 5;             // Min seconds between SL edits
 input int               INP_PMMaxModPerMin         = 6;             // Max SL edits per minute
 input double            INP_PMMaxSpreadForTrail    = 40.0;          // Max spread to trail (0=off)

@@ -13,19 +13,12 @@
 static StateConfig g_state_cfg;
 static Telemetry   g_state_telemetry;
 
-inline HealthFlag State_PrimaryHealth(const uint mask)
+inline long State_DayKey(const datetime now)
   {
-   if((mask & (uint)HF_Disconnected)      != 0) return(HF_Disconnected);
-   if((mask & (uint)HF_TradeDisabled)     != 0) return(HF_TradeDisabled);
-   if((mask & (uint)HF_ErrorStorm)        != 0) return(HF_ErrorStorm);
-   if((mask & (uint)HF_DailyDDReached)    != 0) return(HF_DailyDDReached);
-   if((mask & (uint)HF_TotalDDReached)    != 0) return(HF_TotalDDReached);
-   if((mask & (uint)HF_ReconcileMismatch) != 0) return(HF_ReconcileMismatch);
-   if((mask & (uint)HF_ContractExpiring)  != 0) return(HF_ContractExpiring);
-   if((mask & (uint)HF_DataStale)         != 0) return(HF_DataStale);
-   if((mask & (uint)HF_LatencyHigh)       != 0) return(HF_LatencyHigh);
-   if((mask & (uint)HF_SpreadTooWide)     != 0) return(HF_SpreadTooWide);
-   return(HF_None);
+   if(now <= 0)
+      return(0);
+   const long shifted = (long)now + (long)g_state_cfg.day_rollover_offset_min * 60;
+   return(TSB::DayKey((datetime)(shifted > 0 ? shifted : 0)));
   }
 
 inline void State_AddHealth(const HealthFlag flag)
@@ -33,7 +26,6 @@ inline void State_AddHealth(const HealthFlag flag)
    if(flag == HF_None)
       return;
    g_state_telemetry.health_mask |= (uint)flag;
-   g_state_telemetry.hf = State_PrimaryHealth(g_state_telemetry.health_mask);
   }
 
 inline void State_ClearHealth(const HealthFlag flag)
@@ -41,7 +33,6 @@ inline void State_ClearHealth(const HealthFlag flag)
    if(flag == HF_None)
       return;
    g_state_telemetry.health_mask &= ~((uint)flag);
-   g_state_telemetry.hf = State_PrimaryHealth(g_state_telemetry.health_mask);
   }
 
 inline bool State_HasHealth(const uint flag_mask)
@@ -80,7 +71,7 @@ inline bool State_Init(const StateConfig &cfg,
      }
    if(now > 0)
      {
-      g_state_telemetry.current_day_key  = TSB::DayKey(now);
+      g_state_telemetry.current_day_key  = State_DayKey(now);
       g_state_telemetry.last_update_time = now;
      }
    return(true);
@@ -101,7 +92,7 @@ inline void State_RestorePersisted(const long saved_day_key,
    if(saved_peak_eq > g_state_telemetry.peak_equity)
       g_state_telemetry.peak_equity = saved_peak_eq;
 
-   const long cur_day_key = (now > 0 ? TSB::DayKey(now) : 0);
+   const long cur_day_key = (now > 0 ? State_DayKey(now) : 0);
    if(saved_day_key > 0 && saved_day_start_eq > 0.0)
      {
       if(cur_day_key <= 0 || cur_day_key == saved_day_key)
@@ -142,7 +133,7 @@ inline void State_UpdateAccount(const double equity, const datetime now)
    if(equity <= 0.0 && g_state_telemetry.day_start_equity <= 0.0 && g_state_telemetry.peak_equity <= 0.0)
       return;
 
-   const long day_key = (now > 0 ? TSB::DayKey(now) : g_state_telemetry.current_day_key);
+   const long day_key = (now > 0 ? State_DayKey(now) : g_state_telemetry.current_day_key);
    if(g_state_telemetry.day_start_equity <= 0.0 && equity > 0.0)
      {
       g_state_telemetry.day_start_equity = equity;

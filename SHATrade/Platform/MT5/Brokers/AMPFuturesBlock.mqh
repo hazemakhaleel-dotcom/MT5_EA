@@ -6,6 +6,7 @@
 #define PLATFORM_MT5_BROKERS_AMP_MQH
 
 #include "../../../Core/Platform/PlatformContract.mqh"
+#include "../../../Core/State/StateManager.mqh"
 #include "../../../Core/Kernel/Kernel.types.mqh"
 
 #define AMP_TP_COMMENT_PREFIX "AMP_TP|"
@@ -83,16 +84,7 @@ inline void AMP_ApplyConfig(KernelConfig &cfg, const AMPFuturesConfig &amp)
       return;
 
    cfg.asset_class                     = AC_Futures;
-   cfg.distance_unit                   = DU_Ticks;
-   cfg.portfolio_allow_hedging         = false;
-   cfg.pm_cfg.allow_hedging            = false;
-   cfg.enforce_single_strategy_netting = true;
-   cfg.require_integer_volume          = true;
-   cfg.market_cfg.distance_unit        = DU_Ticks;
-   cfg.exec_pol.distance_unit          = DU_Ticks;
-   cfg.pm_cfg.trail.distance_unit      = DU_Ticks;
    cfg.pm_cfg.trail.trigger_price_mode = TPM_LastOrBidAsk;
-
    cfg.market_cfg.expiry_block_days    = amp.expiry_block_days;
    cfg.market_cfg.expiry_flatten_hours = amp.expiry_flatten_hours;
 
@@ -115,26 +107,32 @@ inline void AMP_ApplyConfig(KernelConfig &cfg, const AMPFuturesConfig &amp)
       cfg.market_cfg.session_tz_offset_min  = amp.server_to_ct_offset_min;
       cfg.pm_cfg.flatten_on_session_end     = true;
      }
+
+   Kernel_ApplyAssetClassProfile(cfg);
   }
 
-// Decorator over IPlatformAdapter adding AMP margin buffer & optional resting Limit TP orders.
+// Decorator over CPlatformAdapterDecorator adding AMP margin buffer & optional resting Limit TP orders.
 // Every inner call goes through m_inner (never Platform_*) to prevent recursion.
-class CPlatformAdapterAMP : public IPlatformAdapter
+class CPlatformAdapterAMP : public CPlatformAdapterDecorator
   {
 private:
-   IPlatformAdapter *m_inner;
-   AMPFuturesConfig  m_cfg;
-
-   bool HasInner()
-     {
-      return(m_inner != NULL && CheckPointer(m_inner) != POINTER_INVALID);
-     }
+   AMPFuturesConfig m_cfg;
 
    bool MatchesTPKey(const ulong parsed, const ulong key1, const ulong key2)
      {
       if(parsed == 0)
          return(false);
       return((key1 > 0 && parsed == key1) || (key2 > 0 && parsed == key2));
+     }
+
+   bool CanMutateSymbol(const string symbol)
+     {
+      if(!HasInner() || !m_inner.IsConnected() || !m_inner.IsTradeAllowed())
+         return(false);
+      bool bs_open = true;
+      if(m_inner.IsSessionOpen(symbol, bs_open) && !bs_open)
+         return(false);
+      return(true);
      }
 
    RetInfo PlaceRestingTP(const string symbol,
@@ -191,121 +189,18 @@ private:
 public:
    CPlatformAdapterAMP()
      {
-      m_inner = NULL;
       m_cfg.Reset();
      }
 
    void Configure(IPlatformAdapter *inner, const AMPFuturesConfig &cfg)
      {
-      m_inner = inner;
-      m_cfg   = cfg;
+      SetInner(inner);
+      m_cfg = cfg;
      }
 
    void SetConfig(const AMPFuturesConfig &cfg)
      {
       m_cfg = cfg;
-     }
-
-   IPlatformAdapter *Inner()
-     {
-      return(m_inner);
-     }
-
-   void ClearInner()
-     {
-      m_inner = NULL;
-     }
-
-   bool GetSymbolMeta(const string symbol, SymbolMeta &out)
-     {
-      out.Reset();
-      if(!HasInner())
-         return(false);
-      return(m_inner.GetSymbolMeta(symbol, out));
-     }
-
-   void RefreshDynamicLevels(const string symbol, SymbolMeta &meta)
-     {
-      if(!HasInner())
-         return;
-      m_inner.RefreshDynamicLevels(symbol, meta);
-     }
-
-   bool GetTick(const string symbol, TickInfo &out)
-     {
-      out.Reset();
-      if(!HasInner())
-         return(false);
-      return(m_inner.GetTick(symbol, out));
-     }
-
-   bool CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
-     {
-      ArrayResize(bars, 0);
-      if(!HasInner())
-         return(false);
-      return(m_inner.CopyBars(symbol, tf, count, bars));
-     }
-
-   bool CopyBarsAtLeast(const string symbol, const Timeframe tf, const int desired, const int min_count, Bar &bars[])
-     {
-      ArrayResize(bars, 0);
-      if(!HasInner())
-         return(false);
-      return(m_inner.CopyBarsAtLeast(symbol, tf, desired, min_count, bars));
-     }
-
-   datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
-     {
-      if(!HasInner())
-         return(0);
-      return(m_inner.GetBarTime(symbol, tf, shift));
-     }
-
-   int GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time)
-     {
-      if(!HasInner())
-         return(-1);
-      return(m_inner.GetBarsSince(symbol, tf, from_time, to_time));
-     }
-
-   bool IsSessionOpen(const string symbol, bool &out_open)
-     {
-      out_open = false;
-      if(!HasInner())
-         return(false);
-      return(m_inner.IsSessionOpen(symbol, out_open));
-     }
-
-   bool GetAccountInfo(double &equity, double &balance, double &margin_free)
-     {
-      equity      = 0.0;
-      balance     = 0.0;
-      margin_free = 0.0;
-      if(!HasInner())
-         return(false);
-      return(m_inner.GetAccountInfo(equity, balance, margin_free));
-     }
-
-   AccountMarginMode GetAccountMode()
-     {
-      if(!HasInner())
-         return(AM_Netting);
-      return(m_inner.GetAccountMode());
-     }
-
-   bool IsConnected()
-     {
-      if(!HasInner())
-         return(false);
-      return(m_inner.IsConnected());
-     }
-
-   bool IsTradeAllowed()
-     {
-      if(!HasInner())
-         return(false);
-      return(m_inner.IsTradeAllowed());
      }
 
    bool CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required)
@@ -323,48 +218,6 @@ public:
             margin_required = MathMax(margin_required, volume * m_cfg.min_margin_per_contract);
         }
       return(true);
-     }
-
-   datetime GetServerTime()
-     {
-      if(!HasInner())
-         return(0);
-      return(m_inner.GetServerTime());
-     }
-
-   int GetTimeframeSeconds(const Timeframe tf)
-     {
-      if(!HasInner())
-         return(TSB::TimeframeSeconds(tf));
-      return(m_inner.GetTimeframeSeconds(tf));
-     }
-
-   string GetDefaultSymbol()
-     {
-      if(!HasInner())
-         return("");
-      return(m_inner.GetDefaultSymbol());
-     }
-
-   Timeframe GetDefaultTimeframe()
-     {
-      if(!HasInner())
-         return(TF_CURRENT);
-      return(m_inner.GetDefaultTimeframe());
-     }
-
-   ulong GetTickCountMs()
-     {
-      if(!HasInner())
-         return(0);
-      return(m_inner.GetTickCountMs());
-     }
-
-   void SleepMs(const uint ms)
-     {
-      if(!HasInner())
-         return;
-      m_inner.SleepMs(ms);
      }
 
    RetInfo SendOrder(const SendRequest &req, SendResult &out)
@@ -414,7 +267,6 @@ public:
 
       if(pos_key == 0 || pos_vol <= 0.0)
         {
-         // Entry filled but position handle not yet visible: hand off to OMS deferred bracket pipeline.
          RetInfo ok_deferred = r;
          ok_deferred.msg      = "OK_AMP_TP_DEFERRED";
          out.bracket_deferred = true;
@@ -561,13 +413,6 @@ public:
       return(m_inner.ClosePosition(ticket, deviation_pts));
      }
 
-   RetInfo CancelOrder(const ulong ticket)
-     {
-      if(!HasInner())
-         return(RetMake(RC_FATAL, 0, "AMP_NO_INNER"));
-      return(m_inner.CancelOrder(ticket));
-     }
-
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
       ArrayResize(out, 0);
@@ -577,7 +422,12 @@ public:
       if(!m_cfg.enabled || !m_cfg.use_resting_limit_tp)
          return(np);
 
-      const bool can_mutate = (m_inner.IsConnected() && m_inner.IsTradeAllowed());
+      bool tp_matched[];
+      ArrayResize(tp_matched, np);
+      for(int p = 0; p < np; ++p)
+         tp_matched[p] = false;
+
+      const bool kill_active = State_IsKillActive();
       OrderInfo orders[];
       const int no = m_inner.GetOpenOrders("", 0, false, orders);
       for(int i = 0; i < no; ++i)
@@ -591,6 +441,7 @@ public:
          if(tp_key == 0)
             continue;
 
+         const bool can_mutate = CanMutateSymbol(orders[i].symbol);
          int match_idx = -1;
          for(int p = 0; p < np; ++p)
            {
@@ -603,31 +454,57 @@ public:
 
          if(match_idx >= 0)
            {
+            // Cancel duplicate resting TP orders immediately to prevent double-fill netting reversal.
+            if(tp_matched[match_idx])
+              {
+               if(can_mutate)
+                 {
+                  const RetInfo dr = m_inner.CancelOrder(orders[i].ticket);
+                  if(dr.code != RC_OK && dr.code != RC_SKIPPED)
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=DEDUP rc=%s",
+                                orders[i].symbol, orders[i].ticket, TSB::RCToString(dr.code)));
+                 }
+               continue;
+              }
+
             const EntrySide expected_side = (out[match_idx].is_long ? ES_Short : ES_Long);
             const bool vol_ok  = (MathAbs(orders[i].volume - out[match_idx].volume) <= 1e-9);
             const bool side_ok = (orders[i].side == expected_side);
             if(vol_ok && side_ok)
               {
+               tp_matched[match_idx] = true;
                out[match_idx].tp = orders[i].price_open;
               }
             else if(can_mutate)
               {
-               // Netting partial close/scale-in drifted volume or side: replace TP immediately so it cannot reverse.
                const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
-               if(cr.code == RC_OK || cr.code == RC_SKIPPED)
+               if(cr.code != RC_OK && cr.code != RC_SKIPPED)
                  {
+                  Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
+                             orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
+                 }
+               else if(side_ok && !kill_active)
+                 {
+                  // Netting partial close/scale-in drifted volume: replace TP only when Kill is inactive & side matches.
                   const ulong live_key = TSB::PositionKey(out[match_idx]);
                   const RetInfo pr = PlaceRestingTP(out[match_idx].symbol, live_key, out[match_idx].is_long,
                                                     out[match_idx].volume, orders[i].price_open,
                                                     out[match_idx].magic, FP_RETURN, true);
                   if(pr.code == RC_OK)
+                    {
+                     tp_matched[match_idx] = true;
                      out[match_idx].tp = orders[i].price_open;
+                    }
+                  else
+                    {
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s key=%llu op=REPLACE rc=%s msg=%s",
+                                out[match_idx].symbol, live_key, TSB::RCToString(pr.code), pr.msg));
+                    }
                  }
               }
            }
          else if(can_mutate && (!filter_magic || TSB::IsOwnedMagic(orders[i].magic, magic_base)))
            {
-            // Confirm against unfiltered positions on this symbol before pruning as orphan.
             PositionInfo all_sym[];
             const int na = m_inner.GetOpenPositions(orders[i].symbol, 0, false, all_sym);
             bool alive_unfiltered = false;
@@ -668,14 +545,6 @@ public:
       return(kept);
      }
 
-   bool GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
-     {
-      magic_out = 0;
-      if(!HasInner())
-         return(false);
-      return(m_inner.GetPositionOpenMagic(position_id, magic_out));
-     }
-
    bool GetDealInfo(const ulong deal_ticket, DealInfo &out)
      {
       out.Reset();
@@ -689,13 +558,6 @@ public:
          return(false);
         }
       return(true);
-     }
-
-   int GetLastErrorCode()
-     {
-      if(!HasInner())
-         return(0);
-      return(m_inner.GetLastErrorCode());
      }
   };
 

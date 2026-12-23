@@ -166,6 +166,44 @@ void OnStart()
    State_UpdateAccount(9900.0, day1 + 86400);
    Check(!State_HasHealth((uint)HF_DailyDDReached), "Daily DD clears on next day rollover");
 
+   // 9. Netting position_id != ticket reconcile + multi-position BRK_FAILED does not steal existing pos bracket.
+   Exec_ClearCache();
+   PositionInfo nb_mut[];
+   ArrayResize(nb_mut, 1);
+   nb_mut[0].ticket      = 1001;
+   nb_mut[0].position_id = 1001;
+   nb_mut[0].symbol      = "MES";
+   nb_mut[0].is_long     = true;
+   nb_mut[0].volume      = 2.0;
+   nb_mut[0].sl          = 4990.0;
+   nb_mut[0].magic       = 900001;
+   ReconcileReport r_mut1;
+   Exec_ReconcileDiff(g_oms_positions, nb_mut, r_mut1);
+   nb_mut[0].ticket = 1055; // netting ticket mutation while position_id stays 1001
+   nb_mut[0].volume = 1.0;
+   ReconcileReport r_mut2;
+   Exec_ReconcileDiff(g_oms_positions, nb_mut, r_mut2);
+   Check(r_mut2.adopted == 0 && r_mut2.purged == 0 && g_oms_positions[0].ticket == 1055 &&
+         g_oms_positions[0].position_id == 1001,
+         "netting ticket mutation keeps identity with 0 adopted/purged");
+
+   Exec_ClearCache();
+   PositionInfo hedge_b[];
+   ArrayResize(hedge_b, 1);
+   hedge_b[0].ticket = 201; hedge_b[0].position_id = 201; hedge_b[0].symbol = "EURUSD";
+   hedge_b[0].is_long = true; hedge_b[0].sl = 1.09500; hedge_b[0].tp = 1.11000; hedge_b[0].magic = 900001;
+   ReconcileReport rh1;
+   Exec_ReconcileDiff(g_oms_positions, hedge_b, rh1);
+   Exec_MarkUnverifiedBracket("EURUSD", 900001, true, 1.09600, 1.11200);
+   ArrayResize(hedge_b, 2);
+   hedge_b[1].ticket = 202; hedge_b[1].position_id = 202; hedge_b[1].symbol = "EURUSD";
+   hedge_b[1].is_long = true; hedge_b[1].sl = 0.0; hedge_b[1].tp = 0.0; hedge_b[1].magic = 900001;
+   ReconcileReport rh2;
+   Exec_ReconcileDiff(g_oms_positions, hedge_b, rh2);
+   Check(!g_oms_positions[0].bracket_deferred && g_oms_positions[1].bracket_deferred &&
+         MathAbs(g_oms_positions[1].desired_sl - 1.09600) < 1e-8,
+         "multi-position BRK_FAILED binds to new naked pos, never existing protected pos");
+
    State_SetKill(false, "");
    Exec_ClearCache();
 

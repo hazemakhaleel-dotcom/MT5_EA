@@ -211,7 +211,7 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
       double sl_at_defer = 0.0;
       double tp_at_defer = 0.0;
-      if(def_idx < 0)
+      if(def_idx < 0 && (idx < 0 || (broker[b].sl <= 0.0 && broker[b].tp <= 0.0)))
         {
          const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
          if(u_idx >= 0)

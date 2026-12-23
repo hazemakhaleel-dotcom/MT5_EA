@@ -203,6 +203,20 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
    return(dec);
   }
 
+inline RetInfo PM_RearmEmergencyClose(const ulong ticket,
+                                      const string sym,
+                                      const int fails,
+                                      bool &emergency_closed)
+  {
+   emergency_closed = true;
+   Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
+              sym, ticket, fails));
+   RetInfo close_ret = Exec_ClosePosition(ticket, sym);
+   if(close_ret.code == RC_OK)
+      State_RecordExit(0.0);
+   return(close_ret);
+  }
+
 // Throttled deferred-bracket re-arming; StopLevel waits return RC_SKIPPED (never trip ErrorStorm).
 inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                                 const MarketSnapshot &mkt,
@@ -229,6 +243,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 
    double sl = pos.desired_sl;
    double tp = pos.desired_tp;
+   bool   tp_dropped_in_profit = false;
    BracketCheckResult bchk = Exec_CheckBracketGeometry(pos.is_long, sl, tp, mkt);
 
    // Immediate emergency close if price already breached the intended SL while bracket was deferred.
@@ -251,14 +266,21 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          const BracketCheckResult sl_only_chk = Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt);
          if(sl_only_chk == BRK_CHK_OK || sl_only_chk == BRK_CHK_DEFER)
            {
-            tp   = 0.0;
-            bchk = sl_only_chk;
+            tp                   = 0.0;
+            tp_dropped_in_profit = true;
+            bchk                 = sl_only_chk;
            }
         }
      }
 
    if(bchk == BRK_CHK_OK)
      {
+      if(tp_dropped_in_profit && sl > 0.0 && MathAbs(pos.sl - sl) <= 1e-8 && pos.tp <= 0.0)
+        {
+         Exec_UpdateBracketRearmState(pkey, true, sl, 0.0, now);
+         return(RetOk("BRACKET_SL_ALREADY_SET"));
+        }
+
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
 
@@ -283,7 +305,8 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
               {
                still_open = true;
-               matched = !live[k].bracket_deferred;
+               matched = (!live[k].bracket_deferred ||
+                          (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
                break;
               }
            }
@@ -296,33 +319,16 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(mod.code == RC_KILL_ACTIVE)
          return(mod);
 
-      // Broker rejected the attach: count failure toward emergency close and surface error.
       Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
       if(next_failures >= limit)
-        {
-         emergency_closed = true;
-         Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-                    sym, ticket, next_failures));
-         RetInfo close_ret = Exec_ClosePosition(ticket, sym);
-         if(close_ret.code == RC_OK)
-            State_RecordExit(0.0);
-         return(close_ret);
-        }
+         return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
       return(mod);
      }
 
    // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
    Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
    if(next_failures >= limit)
-     {
-      emergency_closed = true;
-      Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-                 sym, ticket, next_failures));
-      RetInfo close_ret = Exec_ClosePosition(ticket, sym);
-      if(close_ret.code == RC_OK)
-         State_RecordExit(0.0);
-      return(close_ret);
-     }
+      return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
 
    return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
   }

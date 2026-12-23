@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.20"
-#property description "SHATrade v4.2 Multi-Asset Portable Modular EA"
+#property version     "4.30"
+#property description "SHATrade v4.3 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
 
@@ -112,7 +112,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.trail.fixed_pts           = INP_PMTrailFixedPts;
    cfg.pm_cfg.trail.atr_mult            = INP_PMTrailATRMult;
    cfg.pm_cfg.trail.percent             = INP_PMTrailPercent;
-   cfg.pm_cfg.trail.min_move_pts        = (double)INP_PMMinMovePoints;
+   cfg.pm_cfg.trail.min_move_pts        = INP_PMMinMovePoints;
    cfg.pm_cfg.trail.modify_throttle_sec = INP_PMModifyThrottleSec;
    cfg.pm_cfg.trail.max_mod_per_min     = INP_PMMaxModPerMin;
    cfg.pm_cfg.trail.max_spread_pts      = INP_PMMaxSpreadForTrail;
@@ -122,8 +122,6 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.default_pending_ttl_sec   = INP_PMDefaultPendingTTLSec;
    cfg.pm_cfg.flatten_on_session_end    = INP_PMFlattenOnSessionEnd;
    cfg.pm_cfg.allow_hedging             = INP_PortfolioAllowHedgingSymbol;
-
-   Kernel_ApplyAssetClassProfile(cfg);
   }
 
 void ConfigureDefaultPlugins()

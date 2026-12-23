@@ -19,7 +19,9 @@ inline void Risk_Bootstrap(RiskContext &ctx,
                            const DistanceUnitMode distance_unit = DU_Auto,
                            const double max_volume_cap = 0.0,
                            const bool require_integer_volume = false,
-                           const double round_turn_cost_per_lot = 0.0)
+                           const double round_turn_cost_per_lot = 0.0,
+                           const double equity_override = -1.0,
+                           const double margin_free_override = -1.0)
   {
    ctx.risk_per_trade          = risk_pct;
    ctx.min_rr                  = min_rr;
@@ -29,6 +31,13 @@ inline void Risk_Bootstrap(RiskContext &ctx,
    ctx.max_volume_cap          = max_volume_cap;
    ctx.require_integer_volume  = require_integer_volume;
    ctx.round_turn_cost_per_lot = round_turn_cost_per_lot;
+
+   if(equity_override >= 0.0 && margin_free_override >= 0.0)
+     {
+      ctx.equity      = equity_override;
+      ctx.margin_free = margin_free_override;
+      return;
+     }
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    if(Platform_GetAccountInfo(equity, balance, margin_free))
@@ -156,33 +165,9 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
    const double ticks_to_stop = stop_distance / tick_size;
    const double risk_per_lot  = (ticks_to_stop * tick_val) + rt_cost;
 
-   if(rc.min_rr > 0.0)
+   if(tp > 0.0)
      {
-      if(tp <= 0.0)
-        {
-         decision.ret = RetMake(RC_SKIPPED, 0, "NO_TP");
-         return(decision);
-        }
-      double rr = 0.0;
-      if(rt_cost > 0.0 && tick_val > 0.0)
-        {
-         const double reward_per_lot = ((MathAbs(tp - entry) / tick_size) * tick_val) - rt_cost;
-         rr = (risk_per_lot > 0.0 ? (reward_per_lot / risk_per_lot) : 0.0);
-        }
-      else
-        {
-         rr = MathAbs(tp - entry) / stop_distance;
-        }
-      decision.rr = rr;
-      if((rr + 1e-12) < rc.min_rr)
-        {
-         decision.ret = RetMake(RC_SKIPPED, 0, "RR_TOO_LOW");
-         return(decision);
-        }
-     }
-   else if(tp > 0.0)
-     {
-      if(rt_cost > 0.0 && tick_val > 0.0)
+      if(rt_cost > 0.0)
         {
          const double reward_per_lot = ((MathAbs(tp - entry) / tick_size) * tick_val) - rt_cost;
          decision.rr = (risk_per_lot > 0.0 ? (reward_per_lot / risk_per_lot) : 0.0);
@@ -190,6 +175,20 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       else
         {
          decision.rr = MathAbs(tp - entry) / stop_distance;
+        }
+     }
+
+   if(rc.min_rr > 0.0)
+     {
+      if(tp <= 0.0)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "NO_TP");
+         return(decision);
+        }
+      if((decision.rr + 1e-12) < rc.min_rr)
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "RR_TOO_LOW");
+         return(decision);
         }
      }
 
@@ -231,42 +230,40 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
    return(decision);
   }
 
-inline double Risk_CalcPositionRiskAmount(const PositionInfo &pos,
-                                          const SymbolMeta &meta,
-                                          const double rt_cost_per_lot = 0.0)
+inline double Risk_CalcStopRiskAmount(const double volume,
+                                      const double open_px,
+                                      const double sl_px,
+                                      const bool is_long,
+                                      const SymbolMeta &meta,
+                                      const double rt_cost_per_lot = 0.0)
   {
-   if(pos.volume <= 0.0 || pos.open_price <= 0.0)
-      return(0.0);
-   const double eff_sl = (pos.sl > 0.0 ? pos.sl : (pos.bracket_deferred ? pos.desired_sl : 0.0));
-   if(eff_sl <= 0.0)
+   if(volume <= 0.0 || open_px <= 0.0 || sl_px <= 0.0)
       return(0.0);
    // SL at or past break-even carries zero initial downside stop risk.
-   const bool loss_side = (pos.is_long ? (eff_sl < pos.open_price) : (eff_sl > pos.open_price));
+   const bool loss_side = (is_long ? (sl_px < open_px) : (sl_px > open_px));
    if(!loss_side)
       return(0.0);
    const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
    const double tick_val  = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
    if(tick_size <= 0.0 || tick_val <= 0.0)
       return(0.0);
-   const double stop_dist = MathAbs(pos.open_price - eff_sl);
-   return(pos.volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
+   const double stop_dist = MathAbs(open_px - sl_px);
+   return(volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
+  }
+
+inline double Risk_CalcPositionRiskAmount(const PositionInfo &pos,
+                                          const SymbolMeta &meta,
+                                          const double rt_cost_per_lot = 0.0)
+  {
+   const double eff_sl = (pos.sl > 0.0 ? pos.sl : (pos.bracket_deferred ? pos.desired_sl : 0.0));
+   return(Risk_CalcStopRiskAmount(pos.volume, pos.open_price, eff_sl, pos.is_long, meta, rt_cost_per_lot));
   }
 
 inline double Risk_CalcOrderRiskAmount(const OrderInfo &ord,
                                        const SymbolMeta &meta,
                                        const double rt_cost_per_lot = 0.0)
   {
-   if(ord.volume <= 0.0 || ord.price_open <= 0.0 || ord.sl <= 0.0)
-      return(0.0);
-   const bool loss_side = (ord.side == ES_Long ? (ord.sl < ord.price_open) : (ord.sl > ord.price_open));
-   if(!loss_side)
-      return(0.0);
-   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-   const double tick_val  = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
-   if(tick_size <= 0.0 || tick_val <= 0.0)
-      return(0.0);
-   const double stop_dist = MathAbs(ord.price_open - ord.sl);
-   return(ord.volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
+   return(Risk_CalcStopRiskAmount(ord.volume, ord.price_open, ord.sl, (ord.side == ES_Long), meta, rt_cost_per_lot));
   }
 
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
@@ -360,10 +357,10 @@ inline int Risk_BuildIntents(const RiskContext &rc,
                              const EntrySignal &signals[],
                              const ulong magic_base,
                              OrderIntent &out_intents[],
-                             bool &any_retryable)
+                             EntrySignal &retry_signals[])
   {
    ArrayResize(out_intents, 0);
-   any_retryable = false;
+   ArrayResize(retry_signals, 0);
    const int n = ArraySize(signals);
    if(n <= 0)
       return(0);
@@ -391,7 +388,8 @@ inline int Risk_BuildIntents(const RiskContext &rc,
      }
 
    ArrayResize(out_intents, n);
-   int count = 0;
+   int count     = 0;
+   int retry_cnt = 0;
    RiskContext live_rc = rc;
    double remaining_budget = (rc.max_margin_usage_pct > 0.0
                               ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))
@@ -408,7 +406,11 @@ inline int Risk_BuildIntents(const RiskContext &rc,
       if(sz.ret.code != RC_OK)
         {
          if(sz.ret.code == RC_RETRYABLE)
-            any_retryable = true;
+           {
+            ArrayResize(retry_signals, retry_cnt + 1);
+            retry_signals[retry_cnt] = signals[idx];
+            retry_cnt++;
+           }
          Kernel_Log("RISK_REJECT", StringFormat("sym=%s tag=%s reason=%s",
                     signals[idx].symbol, signals[idx].strategy_tag, sz.ret.msg));
          continue;
@@ -435,10 +437,22 @@ inline int Risk_BuildIntents(const RiskContext &rc,
 inline int Risk_BuildIntents(const RiskContext &rc,
                              const EntrySignal &signals[],
                              const ulong magic_base,
+                             OrderIntent &out_intents[],
+                             bool &any_retryable)
+  {
+   EntrySignal retry_signals[];
+   const int cnt = Risk_BuildIntents(rc, signals, magic_base, out_intents, retry_signals);
+   any_retryable = (ArraySize(retry_signals) > 0);
+   return(cnt);
+  }
+
+inline int Risk_BuildIntents(const RiskContext &rc,
+                             const EntrySignal &signals[],
+                             const ulong magic_base,
                              OrderIntent &out_intents[])
   {
-   bool any_retryable = false;
-   return(Risk_BuildIntents(rc, signals, magic_base, out_intents, any_retryable));
+   EntrySignal retry_signals[];
+   return(Risk_BuildIntents(rc, signals, magic_base, out_intents, retry_signals));
   }
 
 #endif // RISKMANAGEMENT_MQH

@@ -184,12 +184,33 @@ void OnStart()
                   live_sym, (live_ok ? 1 : 0), (live_meta.trading_allowed ? 1 : 0));
      }
 
-   // 7. Portfolio tie-breaking & neutral OrderInfo pending direction recognition.
-   OrderInfo ord_l, ord_s;
-   ord_l.side = ES_Long;  ord_l.kind = OK_StopLimit;
-   ord_s.side = ES_Short; ord_s.kind = OK_StopLimit;
-   Check(Portfolio_IsPendingLong(ord_l), "Portfolio_IsPendingLong recognizes long OrderInfo");
-   Check(!Portfolio_IsPendingLong(ord_s), "Portfolio_IsPendingLong rejects short OrderInfo");
+   // 7. Portfolio tie-breaking & pending order directional recognition via Portfolio_SelectIntents.
+   OrderInfo pend_dir[];
+   ArrayResize(pend_dir, 1);
+   pend_dir[0].ticket = 499;
+   pend_dir[0].symbol = "EURUSD";
+   pend_dir[0].side   = ES_Long;
+   pend_dir[0].kind   = OK_StopLimit;
+   OrderIntent opp_eur[];
+   ArrayResize(opp_eur, 1);
+   opp_eur[0].sig.symbol         = "EURUSD";
+   opp_eur[0].sig.side           = ES_Short;
+   opp_eur[0].sig.strength_0_100 = 85;
+   opp_eur[0].sizing.ret         = RetOk("OK");
+   opp_eur[0].sizing.lots        = 0.20;
+   opp_eur[0].sizing.rr          = 2.0;
+   PositionInfo no_pos[];
+   OrderIntent  dir_approved[];
+   PortfolioState ps_dir;
+   ps_dir.open_positions       = 0;
+   ps_dir.max_concurrent       = 3;
+   ps_dir.max_per_symbol       = 2;
+   ps_dir.allow_hedging_symbol = false;
+   Check(Portfolio_SelectIntents(opp_eur, ps_dir, no_pos, pend_dir, dir_approved) == 0,
+         "pending long OrderInfo blocks opposite short when hedging disabled");
+   pend_dir[0].side = ES_Short;
+   Check(Portfolio_SelectIntents(opp_eur, ps_dir, no_pos, pend_dir, dir_approved) == 1,
+         "pending short OrderInfo allows same-direction short when hedging disabled");
 
    OrderIntent intents[];
    ArrayResize(intents, 4);

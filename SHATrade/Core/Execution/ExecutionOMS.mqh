@@ -6,7 +6,6 @@
 #define EXECUTIONOMS_MQH
 
 #include "Execution.types.mqh"
-#include "Execution.retry.mqh"
 #include "Execution.brackets.mqh"
 #include "Execution.reconcile.mqh"
 #include "../Platform/PlatformContract.mqh"
@@ -17,6 +16,14 @@
 #include "../Shared/TSB.logger.mqh"
 
 static ExecPolicy g_exec_policy;
+
+inline void Exec_RetryDelay(const int attempt, const int base_ms)
+  {
+   if(base_ms <= 0)
+      return;
+   const int mult = (attempt > 0 ? attempt : 1);
+   Platform_SleepMs((uint)(base_ms * mult));
+  }
 
 inline void Exec_SetPolicy(const ExecPolicy &pol)
   {
@@ -159,6 +166,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    const int max_attempts = MathMax(1, pol.max_retries + 1);
    SendResult last_res;
    double sent_expected_px = 0.0;
+   bool   recovered_net_add = false;
 
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
@@ -194,7 +202,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(report.ret.code == RC_OK)
          break;
 
-      if(!Exec_IsRetryable(report.ret.code) || attempt >= max_attempts)
+      if(report.ret.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
 
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
@@ -224,8 +232,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
             if(is_new_pos || is_net_add)
               {
                last_res.position_ticket = ckey;
-               last_res.price_filled    = cur_pos[k].open_price;
+               last_res.price_filled    = (is_net_add ? 0.0 : cur_pos[k].open_price);
                last_res.volume_filled   = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
+               recovered_net_add        = is_net_add;
                report.ret               = RetOk("RECOVERED_AFTER_RETRY");
                if(has_bracket)
                  {
@@ -304,13 +313,15 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(!is_pending && report.price_filled > 0.0 && sent_expected_px > 0.0)
+   bool slip_recorded = false;
+   if(!is_pending && !recovered_net_add && report.price_filled > 0.0 && sent_expected_px > 0.0)
      {
       const double adverse   = (is_long ? (report.price_filled - sent_expected_px) : (sent_expected_px - report.price_filled));
       const double dist_unit = TSB::DistanceUnit(mkt.meta, pol.distance_unit);
       report.slippage_price  = adverse;
       report.slippage_units  = (dist_unit > 0.0 ? (adverse / dist_unit) : 0.0);
       State_RecordSlippage(report.slippage_units);
+      slip_recorded = true;
      }
 
    Exec_MarkDirty();
@@ -325,7 +336,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
 
-   if(is_pending || !has_bracket)
+   if(is_pending || (!has_bracket && !last_res.bracket_deferred))
      {
       report.bracket_status = BRK_NONE;
       return(report);
@@ -337,7 +348,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   // Two-step bracket attach: match the newly opened position safely on NETTING and HEDGING.
+   // Two-step bracket/fill verification: match the newly opened position safely on NETTING and HEDGING.
    ulong  pos_ticket   = report.position_ticket;
    ulong  pos_key      = report.position_ticket;
    bool   pos_verified = false;
@@ -345,7 +356,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    double matched_tp   = 0.0;
    const ulong start_ms = Platform_GetTickCountMs();
    const ulong poll_ms  = (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0);
-   bool attached = false;
+   bool attached = !has_bracket;
 
    for(int p = 0; p < 10; ++p)
      {
@@ -402,6 +413,26 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          matched_sl   = open_pos[matched_idx].sl;
          matched_tp   = open_pos[matched_idx].tp;
          pos_verified = true;
+         if(report.price_filled <= 0.0 && open_pos[matched_idx].open_price > 0.0 && !recovered_net_add)
+           {
+            report.price_filled = open_pos[matched_idx].open_price;
+            if(!slip_recorded && sent_expected_px > 0.0)
+              {
+               const double adverse   = (is_long ? (report.price_filled - sent_expected_px) : (sent_expected_px - report.price_filled));
+               const double dist_unit = TSB::DistanceUnit(mkt.meta, pol.distance_unit);
+               report.slippage_price  = adverse;
+               report.slippage_units  = (dist_unit > 0.0 ? (adverse / dist_unit) : 0.0);
+               State_RecordSlippage(report.slippage_units);
+               slip_recorded = true;
+              }
+           }
+         if(report.volume_filled <= 0.0 && open_pos[matched_idx].volume > 0.0)
+            report.volume_filled = open_pos[matched_idx].volume;
+         if(!has_bracket)
+           {
+            attached = true;
+            break;
+           }
          MarketSnapshot post_mkt;
          if(Market_Snapshot(req.sig.symbol, post_mkt) &&
             Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
@@ -412,7 +443,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                attached = true;
                break;
               }
-            if(!Exec_IsRetryable(mod.code))
+            if(mod.code != RC_RETRYABLE)
                break;
            }
          else
@@ -434,7 +465,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    report.position_ticket = (pos_verified ? pos_ticket : 0);
    if(attached)
      {
-      report.bracket_status = BRK_OK;
+      report.bracket_status = (has_bracket ? BRK_OK : BRK_NONE);
      }
    else if(pos_verified)
      {
@@ -491,20 +522,34 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
             Exec_MarkDirty();
          return(last);
         }
-      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
       Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }
    return(last);
   }
 
-// Risk-reducing operation: ALWAYS allowed even when Kill is active; retries residual partial closes.
+// Risk-reducing operation: ALWAYS allowed even when Kill is active; tracks pos_key across netting ticket mutations.
 inline RetInfo Exec_ClosePosition(const ulong ticket,
                                   const string symbol,
                                   const int deviation_pts = -1)
   {
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+
+   ulong live_ticket = ticket;
+   ulong pos_key     = ticket;
+   PositionInfo pre_pos[];
+   const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
+   for(int k = 0; k < npre; ++k)
+     {
+      if(pre_pos[k].ticket == ticket || TSB::PositionKey(pre_pos[k]) == ticket)
+        {
+         live_ticket = pre_pos[k].ticket;
+         pos_key     = TSB::PositionKey(pre_pos[k]);
+         break;
+        }
+     }
 
    int dev = (deviation_pts >= 0 ? deviation_pts : g_exec_policy.deviation_pts);
    if(deviation_pts < 0 && symbol != "")
@@ -518,7 +563,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
 
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
-      last = Platform_ClosePosition(ticket, dev);
+      last = Platform_ClosePosition(live_ticket, dev);
       if(last.code == RC_OK)
         {
          Exec_MarkDirty();
@@ -527,9 +572,10 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          bool still_open = false;
          for(int k = 0; k < nr; ++k)
            {
-            if(rem[k].ticket == ticket)
+            if(rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key)
               {
-               still_open = true;
+               still_open  = true;
+               live_ticket = rem[k].ticket;
                break;
               }
            }
@@ -544,7 +590,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
         }
       if(last.code == RC_SKIPPED)
          return(last);
-      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
       Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }
@@ -569,7 +615,7 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
             Exec_MarkDirty();
          return(last);
         }
-      if(!Exec_IsRetryable(last.code) || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
       Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }

@@ -194,9 +194,9 @@ inline bool Market_InMinuteRange(const int mod_min, const int start_m, const int
    return(mod_min >= start_m || mod_min < end_m);
   }
 
-inline int Market_ClampEndMinutes(const int hour, const int minute)
+inline int Market_HMToMin(const int hour, const int minute, const bool allow_24 = false)
   {
-   if(hour >= 24)
+   if(allow_24 && hour >= 24)
       return(1440);
    return((int)TSB::Clamp((double)hour, 0.0, 23.0) * 60 + (int)TSB::Clamp((double)minute, 0.0, 59.0));
   }
@@ -207,9 +207,8 @@ inline bool Market_InCustomSessionWindow(const datetime now)
       return(true);
 
    const datetime adj     = Market_AdjustedTime(now);
-   const int      start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
-                            (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
-   const int      end_m   = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+   const int      start_m = Market_HMToMin(g_market_cfg.session_start_hour, g_market_cfg.session_start_min);
+   const int      end_m   = Market_HMToMin(g_market_cfg.session_end_hour, g_market_cfg.session_end_min, true);
    return(Market_InMinuteRange(Market_MinuteOfDay(adj), start_m, end_m));
   }
 
@@ -219,9 +218,8 @@ inline bool Market_InDailyBreak(const datetime now)
       return(false);
 
    const datetime adj     = Market_AdjustedTime(now);
-   const int      start_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
-                            (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
-   const int      end_m   = Market_ClampEndMinutes(g_market_cfg.daily_break_end_hour, g_market_cfg.daily_break_end_min);
+   const int      start_m = Market_HMToMin(g_market_cfg.daily_break_start_hour, g_market_cfg.daily_break_start_min);
+   const int      end_m   = Market_HMToMin(g_market_cfg.daily_break_end_hour, g_market_cfg.daily_break_end_min, true);
    return(Market_InMinuteRange(Market_MinuteOfDay(adj), start_m, end_m));
   }
 
@@ -243,35 +241,34 @@ inline void Market_EvalSchedule(const datetime now,
 
    if(out_session_open && g_market_cfg.use_entry_cutoff && now > 0)
      {
-      const int cutoff_m = (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_hour, 0.0, 23.0) * 60 +
-                           (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_min, 0.0, 59.0);
-      int end_m = 1440;
+      const int cutoff_m = Market_HMToMin(g_market_cfg.entry_cutoff_hour, g_market_cfg.entry_cutoff_min);
+      int start_m = 0;
+      int end_m   = 1440;
       bool full_day_session = true;
       if(g_market_cfg.use_session_filter)
         {
-         const int start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
-                             (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
-         end_m = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+         start_m = Market_HMToMin(g_market_cfg.session_start_hour, g_market_cfg.session_start_min);
+         end_m   = Market_HMToMin(g_market_cfg.session_end_hour, g_market_cfg.session_end_min, true);
          full_day_session = (start_m <= 0 && end_m >= 1440);
         }
       if(g_market_cfg.use_daily_break)
         {
-         const int brk_start_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
-                                 (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
+         const int brk_start_m = Market_HMToMin(g_market_cfg.daily_break_start_hour, g_market_cfg.daily_break_start_min);
          if(!g_market_cfg.use_session_filter || full_day_session ||
             (cutoff_m != end_m && Market_InMinuteRange(brk_start_m, cutoff_m, end_m)))
             end_m = brk_start_m;
         }
 
-      if(cutoff_m != end_m && Market_InMinuteRange(mod_min, cutoff_m, end_m))
+      const bool cutoff_valid = (!g_market_cfg.use_session_filter || full_day_session ||
+                                 Market_InMinuteRange(cutoff_m, start_m, end_m));
+      if(cutoff_valid && cutoff_m != end_m && Market_InMinuteRange(mod_min, cutoff_m, end_m))
          out_entry_open = false;
      }
 
    bool in_fri_window = false;
    if(g_market_cfg.friday_flatten_hour >= 0 && now > 0 && dow == 5)
      {
-      const int fri_m = (int)TSB::Clamp((double)g_market_cfg.friday_flatten_hour, 0.0, 23.0) * 60 +
-                        (int)TSB::Clamp((double)g_market_cfg.friday_flatten_min, 0.0, 59.0);
+      const int fri_m = Market_HMToMin(g_market_cfg.friday_flatten_hour, g_market_cfg.friday_flatten_min);
       if(mod_min >= fri_m)
         {
          in_fri_window    = true;
@@ -288,9 +285,8 @@ inline void Market_EvalSchedule(const datetime now,
         }
       else if(g_market_cfg.use_session_filter)
         {
-         const int start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
-                             (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
-         const int end_m   = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
+         const int start_m = Market_HMToMin(g_market_cfg.session_start_hour, g_market_cfg.session_start_min);
+         const int end_m   = Market_HMToMin(g_market_cfg.session_end_hour, g_market_cfg.session_end_min, true);
          out_flatten_active = (dow == 5 && !in_custom && (start_m >= end_m || mod_min >= end_m));
         }
       else

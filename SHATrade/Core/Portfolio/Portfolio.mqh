@@ -10,42 +10,6 @@
 #include "../Shared/TSB.types.mqh"
 #include "../Shared/TSB.logger.mqh"
 
-inline PortfolioDecision Portfolio_Evaluate(const string symbol,
-                                            const EntrySignal &sig,
-                                            const SizingDecision &sz,
-                                            const PortfolioState &ps)
-  {
-   PortfolioDecision decision;
-
-   if(ps.max_concurrent > 0 && ps.open_positions >= ps.max_concurrent)
-     {
-      decision.reason = "MAX_CONCURRENT";
-      return(decision);
-     }
-
-   if(sz.ret.code != RC_OK || sz.lots <= 0.0)
-     {
-      decision.reason = "INVALID_SIZING";
-      return(decision);
-     }
-
-   if(sig.side != ES_Long && sig.side != ES_Short)
-     {
-      decision.reason = "INVALID_SIDE";
-      return(decision);
-     }
-
-   decision.verdict  = PV_Accept;
-   decision.priority = sig.strength_0_100;
-   decision.reason   = StringFormat("ACCEPT %s", symbol);
-   return(decision);
-  }
-
-inline bool Portfolio_IsPendingLong(const OrderInfo &ord)
-  {
-   return(ord.side == ES_Long);
-  }
-
 inline int Portfolio_CountSymbolExposure(const string symbol,
                                          const PositionInfo &existing[],
                                          const OrderInfo &pending[],
@@ -90,7 +54,7 @@ inline bool Portfolio_HasOppositeExposure(const string symbol,
    const int np = ArraySize(pending);
    for(int i = 0; i < np; ++i)
      {
-      if(pending[i].symbol == symbol && Portfolio_IsPendingLong(pending[i]) != want_long)
+      if(pending[i].symbol == symbol && (pending[i].side == ES_Long) != want_long)
          return(true);
      }
    for(int i = 0; i < approved_count; ++i)
@@ -195,6 +159,15 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
             return(0);
            }
         }
+      const int np = ArraySize(pending);
+      for(int i = 0; i < np; ++i)
+        {
+         if(pending[i].sl <= 0.0)
+           {
+            Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=UNBOUNDED_OPEN_RISK", n, n));
+            return(0);
+           }
+        }
      }
    const double max_risk_usd   = (risk_cap_on ? (ps.account_equity * (ps.max_total_open_risk_pct * 0.01)) : 0.0);
    double running_risk         = MathMax(0.0, ps.open_risk_amount);
@@ -206,14 +179,9 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
    for(int k = 0; k < n; ++k)
      {
       const int idx = order[k];
-      PortfolioState live_ps = ps;
-      live_ps.open_positions = base_open + approved_count;
-
-      PortfolioDecision eval = Portfolio_Evaluate(intents[idx].sig.symbol,
-                                                  intents[idx].sig,
-                                                  intents[idx].sizing,
-                                                  live_ps);
-      if(eval.verdict != PV_Accept)
+      if((ps.max_concurrent > 0 && (base_open + approved_count) >= ps.max_concurrent) ||
+         intents[idx].sizing.ret.code != RC_OK || intents[idx].sizing.lots <= 0.0 ||
+         (intents[idx].sig.side != ES_Long && intents[idx].sig.side != ES_Short))
         {
          pruned_count++;
          continue;
