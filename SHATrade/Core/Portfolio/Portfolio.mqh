@@ -175,9 +175,28 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
    const int    total_existing = ArraySize(existing) + ArraySize(pending);
    const int    base_open      = MathMax(ps.open_positions, total_existing);
-   const double max_risk_usd   = (ps.max_total_open_risk_pct > 0.0 && ps.account_equity > 0.0
-                                  ? (ps.account_equity * (ps.max_total_open_risk_pct * 0.01))
-                                  : 0.0);
+   const bool   risk_cap_on    = (ps.max_total_open_risk_pct > 0.0);
+   if(risk_cap_on)
+     {
+      if(ps.account_equity <= 0.0)
+        {
+         Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=NO_EQUITY_FOR_RISK_CAP", n, n));
+         return(0);
+        }
+      const int ne = ArraySize(existing);
+      for(int i = 0; i < ne; ++i)
+        {
+         const double eff_sl = (existing[i].sl > 0.0
+                                ? existing[i].sl
+                                : (existing[i].bracket_deferred ? existing[i].desired_sl : 0.0));
+         if(eff_sl <= 0.0)
+           {
+            Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=UNBOUNDED_OPEN_RISK", n, n));
+            return(0);
+           }
+        }
+     }
+   const double max_risk_usd   = (risk_cap_on ? (ps.account_equity * (ps.max_total_open_risk_pct * 0.01)) : 0.0);
    double running_risk         = MathMax(0.0, ps.open_risk_amount);
 
    ArrayResize(approved, n);

@@ -22,6 +22,7 @@ inline RC MT5_ClassifyRetcode(const uint retcode)
 
       case TRADE_RETCODE_NO_CHANGES:
       case TRADE_RETCODE_POSITION_CLOSED:
+      case TRADE_RETCODE_MARKET_CLOSED:
          return(RC_SKIPPED);
 
       case TRADE_RETCODE_REQUOTE:
@@ -624,6 +625,8 @@ public:
       const int fill_count = MT5_BuildFillCandidates(req.symbol, pref_fill, req.auto_filling, is_pending, fill_candidates);
       const ENUM_ORDER_TYPE_TIME time_type = (req.expiration > 0 ? ORDER_TIME_SPECIFIED : ORDER_TIME_GTC);
       const string mt5_comment = StringSubstr(req.comment, 0, 31);
+      const ENUM_SYMBOL_TRADE_EXECUTION exe_mode = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
+      const double mkt_px = (exe_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE ? 0.0 : req.price);
 
       bool sent = false;
       uint retcode = 0;
@@ -635,10 +638,10 @@ public:
          switch(mt5_type)
            {
             case ORDER_TYPE_BUY:
-               sent = trade.Buy(req.volume, req.symbol, req.price, req.sl, req.tp, mt5_comment);
+               sent = trade.Buy(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_SELL:
-               sent = trade.Sell(req.volume, req.symbol, req.price, req.sl, req.tp, mt5_comment);
+               sent = trade.Sell(req.volume, req.symbol, mkt_px, req.sl, req.tp, mt5_comment);
                break;
             case ORDER_TYPE_BUY_LIMIT:
                sent = trade.BuyLimit(req.volume, req.price, req.symbol, req.sl, req.tp, time_type, req.expiration, mt5_comment);
@@ -681,7 +684,13 @@ public:
       if(rc == RC_OK)
         {
          if(out.deal_ticket > 0 && HistoryDealSelect(out.deal_ticket))
+           {
             out.position_ticket = (ulong)HistoryDealGetInteger(out.deal_ticket, DEAL_POSITION_ID);
+            if(out.price_filled <= 0.0)
+               out.price_filled = HistoryDealGetDouble(out.deal_ticket, DEAL_PRICE);
+            if(out.volume_filled <= 0.0)
+               out.volume_filled = HistoryDealGetDouble(out.deal_ticket, DEAL_VOLUME);
+           }
         }
 
       return(out.ret);
@@ -789,18 +798,20 @@ public:
             continue;
 
          out[count].Reset();
-         out[count].ticket     = ticket;
-         out[count].symbol     = sym;
-         out[count].is_long    = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
-         out[count].volume     = PositionGetDouble(POSITION_VOLUME);
-         out[count].open_price = PositionGetDouble(POSITION_PRICE_OPEN);
-         out[count].sl         = PositionGetDouble(POSITION_SL);
-         out[count].tp         = PositionGetDouble(POSITION_TP);
-         out[count].profit     = PositionGetDouble(POSITION_PROFIT);
-         out[count].swap       = PositionGetDouble(POSITION_SWAP);
-         out[count].open_time  = (datetime)PositionGetInteger(POSITION_TIME);
-         out[count].magic      = magic;
-         out[count].comment    = PositionGetString(POSITION_COMMENT);
+         out[count].ticket      = ticket;
+         const ulong pid        = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+         out[count].position_id = (pid > 0 ? pid : ticket);
+         out[count].symbol      = sym;
+         out[count].is_long     = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         out[count].volume      = PositionGetDouble(POSITION_VOLUME);
+         out[count].open_price  = PositionGetDouble(POSITION_PRICE_OPEN);
+         out[count].sl          = PositionGetDouble(POSITION_SL);
+         out[count].tp          = PositionGetDouble(POSITION_TP);
+         out[count].profit      = PositionGetDouble(POSITION_PROFIT);
+         out[count].swap        = PositionGetDouble(POSITION_SWAP);
+         out[count].open_time   = (datetime)PositionGetInteger(POSITION_TIME);
+         out[count].magic       = magic;
+         out[count].comment     = PositionGetString(POSITION_COMMENT);
          count++;
         }
       ArrayResize(out, count);
@@ -898,6 +909,10 @@ public:
       if(!HistoryDealSelect(deal_ticket))
          return(false);
 
+      const long dtype = HistoryDealGetInteger(deal_ticket, DEAL_TYPE);
+      if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL)
+         return(false);
+
       out.deal_ticket  = deal_ticket;
       out.order_ticket = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_ORDER);
       out.position_id  = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_POSITION_ID);
@@ -933,9 +948,14 @@ public:
       const int h = FileOpen(tmp_path, FILE_WRITE | FILE_TXT | FILE_ANSI);
       if(h == INVALID_HANDLE)
          return(false);
-      FileWriteString(h, payload);
+      const uint written = FileWriteString(h, payload);
       FileFlush(h);
       FileClose(h);
+      if(StringLen(payload) > 0 && written == 0)
+        {
+         FileDelete(tmp_path);
+         return(false);
+        }
       return(FileMove(tmp_path, 0, dat_path, FILE_REWRITE));
      }
 

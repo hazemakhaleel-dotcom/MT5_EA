@@ -172,6 +172,9 @@ int OnInit()
       return(INIT_FAILED);
      }
 
+   if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
+      Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
+
    if(cfg.use_timer && cfg.timer_ms > 0)
      {
       if(!EventSetMillisecondTimer(cfg.timer_ms))

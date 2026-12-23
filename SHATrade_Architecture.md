@@ -222,7 +222,7 @@ When migrating SHATrade v4.2+ to another trading platform, **copy Bucket 1 (`Cor
 1. Implement `IPlatformAdapter`, `ILogSink`, and `IStateStore` inside `Platform/<Target>/` (do **not** touch `Core/` or `Strategies/`).
 2. Translate Bucket 1 files (`Core/` + `Strategies/`) line-for-line.
 3. Run the in-memory mock adapter & state-store tests (`E2E-23`, `E2E-34`).
-4. Run all **42 E2E scenarios** (`E2E-1` through `E2E-42`) and the **9 CSV real-history backtests** (`tests/data/*.csv`) and confirm identical order counts, trailing behavior, and safety invariants before attaching to sim/paper trading.
+4. Run all **45 E2E scenarios** (`E2E-1` through `E2E-45`) and the **9 CSV real-history backtests** (`tests/data/*.csv`) and confirm identical order counts, trailing behavior, and safety invariants before attaching to sim/paper trading.
 
 ---
 

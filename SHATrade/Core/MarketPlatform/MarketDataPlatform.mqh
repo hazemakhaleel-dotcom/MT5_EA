@@ -246,11 +246,22 @@ inline void Market_EvalSchedule(const datetime now,
       const int cutoff_m = (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_hour, 0.0, 23.0) * 60 +
                            (int)TSB::Clamp((double)g_market_cfg.entry_cutoff_min, 0.0, 59.0);
       int end_m = 1440;
+      bool full_day_session = true;
       if(g_market_cfg.use_session_filter)
+        {
+         const int start_m = (int)TSB::Clamp((double)g_market_cfg.session_start_hour, 0.0, 23.0) * 60 +
+                             (int)TSB::Clamp((double)g_market_cfg.session_start_min, 0.0, 59.0);
          end_m = Market_ClampEndMinutes(g_market_cfg.session_end_hour, g_market_cfg.session_end_min);
-      else if(g_market_cfg.use_daily_break)
-         end_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
-                 (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
+         full_day_session = (start_m <= 0 && end_m >= 1440);
+        }
+      if(g_market_cfg.use_daily_break)
+        {
+         const int brk_start_m = (int)TSB::Clamp((double)g_market_cfg.daily_break_start_hour, 0.0, 23.0) * 60 +
+                                 (int)TSB::Clamp((double)g_market_cfg.daily_break_start_min, 0.0, 59.0);
+         if(!g_market_cfg.use_session_filter || full_day_session ||
+            (cutoff_m != end_m && Market_InMinuteRange(brk_start_m, cutoff_m, end_m)))
+            end_m = brk_start_m;
+        }
 
       if(cutoff_m != end_m && Market_InMinuteRange(mod_min, cutoff_m, end_m))
          out_entry_open = false;
@@ -371,11 +382,18 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
    Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);
 
    bool stale = false;
-   if(g_market_cfg.max_stale_sec > 0 && server_now > 0 && tick.time > 0)
+   if(g_market_cfg.max_stale_sec > 0 && server_now > 0)
      {
-      const long age = (long)server_now - (long)tick.time;
-      if(age > (long)g_market_cfg.max_stale_sec)
+      if(tick.time <= 0)
+        {
          stale = true;
+        }
+      else
+        {
+         const long age = (long)server_now - (long)tick.time;
+         if(age > (long)g_market_cfg.max_stale_sec)
+            stale = true;
+        }
      }
 
    out.data_valid = (tick.valid && out.meta.point > 0.0 && !stale);

@@ -84,10 +84,11 @@ python3 tests/run_e2e_backtest.py
 Runs:
 1. Strict DAG + **Hardened Bucket 1 Portability Static Gate** across all 44 MQL5 files (blocks MT5 broker, series, indicator, UI, network, object, enum, all `File*` I/O, `input`, and `AMP_*` leaks inside `Core/` or `Strategies/`).
 2. All 5 `.mq5` validation scripts against `tests/mql5_shim.hpp` (`128/128` assertions passing).
-3. **42 E2E Kernel stress, regression, persistence, multi-asset futures, AMP & portability scenarios** (E2E-1..42):
+3. **45 E2E Kernel stress, regression, persistence, multi-asset futures, AMP & portability scenarios** (E2E-1..45):
    - **E2E-23..25:** Non-MT5 mock adapter swap, custom `IStrategy` hot-swap, and multi-strategy coexistence.
    - **E2E-26..33:** Offline PM short-circuit, `pos.tp` StopLevel, `BRK_FAILED` binding, fixed batch margin budget, `equity <= 0` DD/Kill, `INVALID_FILL` fallback, same-bar retry queue, and `TIMEOUT` dedup.
    - **E2E-34..36:** Crash/restart persistence (`CMockStateStore` + atomic `CStateStoreMT5`), peak-equity Total DD + open-risk % cap (`BE = 0`), and realized entry slippage telemetry.
    - **E2E-37..39:** Minute-precise `HH:MM` Globex sessions/cutoff/break/TZ/Friday-only flatten, multi-asset `AssetClass`/`DU_Ticks`/integer sizing/RT-cost R:R/cap, contract expiry guard, `tick.last` + `TPM_LastOrBidAsk`, and single-strategy netting guard.
    - **E2E-40..42:** AMP Futures block OFF vs. ON preset/margin mult+floor, resting Limit TP full lifecycle + scoped orphan prune + `AMP_IsSyncCorrectionDeal`, and end-to-end CME `MES` simulation.
+   - **E2E-43..45:** Adversarial P0/P1 hardening (closed-pos AMP TP guard, netting `POSITION_IDENTIFIER` mutation & volume-drift TP sync, `ClosePosition` cancel-failure guard, `SendResult.bracket_deferred` OMS handoff, offline track preservation & zero-equity DD guard, `start_paused`/`start_kill` input unlock, `tick_val <= 0`, `24h + daily_break` cutoff, `EXCHANGE` `DEAL_PRICE` fallback, SL-safe manual defer, unbounded open-risk cap, and `Kernel_Init` asset profile).
 4. **9 real historical FX backtests** across 5 timeframes (`M1`, `M1* CHAOS+RESTART`, `M15`, `H1`, `H1 BE+Reverse`, `H4`, `D1`, `GBPUSD H1`, `USDJPY H1`) using `tests/data/*.csv` (`52,928` bars, `952` trades, `1,027` trail/SL edits, `0` errors).

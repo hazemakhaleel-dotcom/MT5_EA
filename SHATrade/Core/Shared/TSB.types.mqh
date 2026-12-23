@@ -303,6 +303,7 @@ struct ExitAdvice
 struct PositionInfo
   {
    ulong    ticket;
+   ulong    position_id;
    string   symbol;
    bool     is_long;
    double   volume;
@@ -328,6 +329,7 @@ struct PositionInfo
    void Reset()
      {
       ticket                 = 0;
+      position_id            = 0;
       symbol                 = "";
       is_long                = true;
       volume                 = 0.0;

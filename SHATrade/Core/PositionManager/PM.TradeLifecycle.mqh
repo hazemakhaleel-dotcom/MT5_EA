@@ -222,6 +222,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 
    // Snapshot fields before mutating OMS cache to avoid reference-aliasing double counts.
    const ulong  ticket        = pos.ticket;
+   const ulong  pkey          = TSB::PositionKey(pos);
    const string sym           = pos.symbol;
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
@@ -264,7 +265,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       RetInfo mod = Exec_AttachOrModify(ticket, sym, sl, tp);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(ticket, true, sl, tp, now);
+         Exec_UpdateBracketRearmState(pkey, true, sl, tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
                     sym, ticket, sl, tp));
          return(mod);
@@ -279,7 +280,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          bool matched    = false;
          for(int k = 0; k < nl; ++k)
            {
-            if(live[k].ticket == ticket)
+            if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
               {
                still_open = true;
                matched = !live[k].bracket_deferred;
@@ -288,7 +289,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            }
          if(!still_open || matched)
            {
-            Exec_UpdateBracketRearmState(ticket, true, 0.0, 0.0, now);
+            Exec_UpdateBracketRearmState(pkey, true, 0.0, 0.0, now);
             return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
            }
         }
@@ -296,7 +297,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          return(mod);
 
       // Broker rejected the attach: count failure toward emergency close and surface error.
-      Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+      Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
       if(next_failures >= limit)
         {
          emergency_closed = true;
@@ -311,7 +312,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      }
 
    // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
-   Exec_UpdateBracketRearmState(ticket, false, 0.0, 0.0, now);
+   Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
    if(next_failures >= limit)
      {
       emergency_closed = true;

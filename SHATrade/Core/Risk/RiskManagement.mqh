@@ -147,6 +147,11 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
      }
 
    const double tick_val      = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(tick_val <= 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_ZERO");
+      return(decision);
+     }
    const double rt_cost       = MathMax(0.0, rc.round_turn_cost_per_lot);
    const double ticks_to_stop = stop_distance / tick_size;
    const double risk_per_lot  = (ticks_to_stop * tick_val) + rt_cost;

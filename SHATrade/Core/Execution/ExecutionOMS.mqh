@@ -130,13 +130,21 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       defer_bracket = (bchk == BRK_CHK_DEFER);
      }
 
-   // Snapshot existing broker tickets on this symbol before sending (HEDGING-safe post-fill & retry dedup).
+   // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
    PositionInfo pre_open[];
    const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
-   ulong pre_tickets[];
+   ulong  pre_tickets[];
+   ulong  pre_keys[];
+   double pre_volumes[];
    ArrayResize(pre_tickets, pre_count);
+   ArrayResize(pre_keys, pre_count);
+   ArrayResize(pre_volumes, pre_count);
    for(int k = 0; k < pre_count; ++k)
+     {
       pre_tickets[k] = pre_open[k].ticket;
+      pre_keys[k]    = TSB::PositionKey(pre_open[k]);
+      pre_volumes[k] = pre_open[k].volume;
+     }
 
    ulong pre_order_tickets[];
    if(is_pending)
@@ -191,21 +199,41 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
 
-      // Verify a TIMEOUT/CONNECTION retry did not already fill or rest on the broker.
+      // Verify a TIMEOUT/CONNECTION retry did not already fill (new pos or netting scale-in) or rest.
       if(!is_pending)
         {
          PositionInfo cur_pos[];
          const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
          for(int k = 0; k < cur_cnt; ++k)
            {
-            if(cur_pos[k].magic == req.magic &&
-               cur_pos[k].is_long == is_long &&
-               !Exec_TicketInList(pre_tickets, cur_pos[k].ticket))
+            if(cur_pos[k].is_long != is_long)
+               continue;
+            const ulong ckey = TSB::PositionKey(cur_pos[k]);
+            int pre_idx = -1;
+            for(int pi = 0; pi < pre_count; ++pi)
               {
-               last_res.position_ticket = cur_pos[k].ticket;
+               if(pre_keys[pi] == ckey || pre_tickets[pi] == cur_pos[k].ticket)
+                 {
+                  pre_idx = pi;
+                  break;
+                 }
+              }
+            const bool is_new_pos = (pre_idx < 0 && cur_pos[k].magic == req.magic);
+            const bool is_net_add = (pre_idx >= 0 && mkt.account_mode != AM_Hedging &&
+                                     (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9));
+            if(is_new_pos || is_net_add)
+              {
+               last_res.position_ticket = ckey;
                last_res.price_filled    = cur_pos[k].open_price;
-               last_res.volume_filled   = cur_pos[k].volume;
+               last_res.volume_filled   = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
                report.ret               = RetOk("RECOVERED_AFTER_RETRY");
+               if(has_bracket)
+                 {
+                  const bool missing_sl = (norm_sl > 0.0 && cur_pos[k].sl <= 0.0);
+                  const bool missing_tp = (norm_tp > 0.0 && cur_pos[k].tp <= 0.0);
+                  if(missing_sl || missing_tp)
+                     defer_bracket = true;
+                 }
                break;
               }
            }
@@ -303,14 +331,15 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(!defer_bracket)
+   if(!defer_bracket && !last_res.bracket_deferred)
      {
       report.bracket_status = BRK_OK;
       return(report);
      }
 
-   // Two-step bracket attach: match the newly opened position ticket safely on NETTING and HEDGING.
+   // Two-step bracket attach: match the newly opened position safely on NETTING and HEDGING.
    ulong  pos_ticket   = report.position_ticket;
+   ulong  pos_key      = report.position_ticket;
    bool   pos_verified = false;
    double matched_sl   = 0.0;
    double matched_tp   = 0.0;
@@ -328,7 +357,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
         {
          for(int k = 0; k < found; ++k)
            {
-            if(open_pos[k].ticket == pos_ticket && open_pos[k].is_long == is_long)
+            if((open_pos[k].ticket == pos_ticket || TSB::PositionKey(open_pos[k]) == pos_ticket) &&
+               open_pos[k].is_long == is_long)
               {
                matched_idx = k;
                break;
@@ -339,7 +369,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
         {
          for(int k = 0; k < found; ++k)
            {
-            if(open_pos[k].ticket == report.order_ticket && open_pos[k].is_long == is_long)
+            if((open_pos[k].ticket == report.order_ticket || TSB::PositionKey(open_pos[k]) == report.order_ticket) &&
+               open_pos[k].is_long == is_long)
               {
                matched_idx = k;
                break;
@@ -352,20 +383,22 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
            {
             if(open_pos[k].magic == req.magic &&
                open_pos[k].is_long == is_long &&
-               !Exec_TicketInList(pre_tickets, open_pos[k].ticket))
+               !Exec_TicketInList(pre_tickets, open_pos[k].ticket) &&
+               !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[k])))
               {
                matched_idx = k;
                break;
               }
            }
         }
-      if(matched_idx < 0 && mkt.account_mode == AM_Netting && found == 1 &&
+      if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
          open_pos[0].is_long == is_long)
          matched_idx = 0;
 
       if(matched_idx >= 0)
         {
          pos_ticket   = open_pos[matched_idx].ticket;
+         pos_key      = TSB::PositionKey(open_pos[matched_idx]);
          matched_sl   = open_pos[matched_idx].sl;
          matched_tp   = open_pos[matched_idx].tp;
          pos_verified = true;
@@ -406,9 +439,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    else if(pos_verified)
      {
       report.bracket_status = BRK_DEFERRED;
-      Exec_MarkBracketDeferred(pos_ticket, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp);
+      Exec_MarkBracketDeferred(pos_key, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp);
       Kernel_Log("BRACKET_DEFERRED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                 req.sig.symbol, pos_ticket, norm_sl, norm_tp));
+                 req.sig.symbol, pos_key, norm_sl, norm_tp));
      }
    else
      {

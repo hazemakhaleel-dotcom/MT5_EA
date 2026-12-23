@@ -131,7 +131,7 @@ enum ENUM_ACCOUNT_INFO_INTEGER { ACCOUNT_MARGIN_MODE, ACCOUNT_TRADE_ALLOWED, ACC
 enum ENUM_TERMINAL_INFO_INTEGER { TERMINAL_CONNECTED, TERMINAL_TRADE_ALLOWED, TERMINAL_PING_LAST };
 enum ENUM_MQL_INFO_INTEGER { MQL_TRADE_ALLOWED, MQL_TESTER };
 enum ENUM_POSITION_PROPERTY_INTEGER {
-    POSITION_TICKET, POSITION_TYPE, POSITION_TIME, POSITION_MAGIC
+    POSITION_TICKET, POSITION_IDENTIFIER, POSITION_TYPE, POSITION_TIME, POSITION_MAGIC
 };
 enum ENUM_POSITION_PROPERTY_DOUBLE {
     POSITION_VOLUME, POSITION_PRICE_OPEN, POSITION_SL, POSITION_TP,
@@ -146,7 +146,7 @@ enum ENUM_ORDER_PROPERTY_DOUBLE {
 };
 enum ENUM_ORDER_PROPERTY_STRING { ORDER_SYMBOL, ORDER_COMMENT };
 enum ENUM_DEAL_PROPERTY_INTEGER {
-    DEAL_ORDER, DEAL_POSITION_ID, DEAL_ENTRY, DEAL_MAGIC, DEAL_TIME
+    DEAL_ORDER, DEAL_POSITION_ID, DEAL_ENTRY, DEAL_TYPE, DEAL_MAGIC, DEAL_TIME
 };
 enum ENUM_DEAL_PROPERTY_DOUBLE {
     DEAL_VOLUME, DEAL_PRICE, DEAL_PROFIT, DEAL_SWAP, DEAL_COMMISSION, DEAL_FEE
@@ -160,6 +160,9 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define ACCOUNT_MARGIN_MODE_RETAIL_HEDGING 2
 #define POSITION_TYPE_BUY 0
 #define POSITION_TYPE_SELL 1
+#define DEAL_TYPE_BUY 0
+#define DEAL_TYPE_SELL 1
+#define DEAL_TYPE_BALANCE 2
 #define INIT_SUCCEEDED 0
 #define INIT_FAILED 1
 #define TIME_DATE 1
@@ -179,6 +182,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define TRADE_RETCODE_DONE_PARTIAL 10010
 #define TRADE_RETCODE_TIMEOUT 10012
 #define TRADE_RETCODE_INVALID_STOPS 10016
+#define TRADE_RETCODE_MARKET_CLOSED 10018
 #define TRADE_RETCODE_PRICE_CHANGED 10020
 #define TRADE_RETCODE_PRICE_OFF 10021
 #define TRADE_RETCODE_TOO_MANY_REQUESTS 10024
@@ -326,7 +330,7 @@ inline bool TimeToStruct(datetime t, MqlDateTime& dt) {
 }
 // Mock broker state
 struct MockPos {
-    ulong ticket = 0; string symbol = "EURUSD"; long type = POSITION_TYPE_BUY;
+    ulong ticket = 0; ulong position_id = 0; string symbol = "EURUSD"; long type = POSITION_TYPE_BUY;
     double volume = 0.1, open_price = 1.10000, sl = 0, tp = 0, profit = 0, swap = 0;
     datetime time = 1700000000; ulong magic = 900000; string comment = "";
 };
@@ -337,7 +341,7 @@ struct MockOrd {
 };
 struct MockDeal {
     ulong ticket = 0, order = 0, position_id = 0; string symbol = "EURUSD";
-    ENUM_DEAL_ENTRY entry = DEAL_ENTRY_IN; double volume = 0.1, price = 1.10000;
+    ENUM_DEAL_ENTRY entry = DEAL_ENTRY_IN; long type = DEAL_TYPE_BUY; double volume = 0.1, price = 1.10000;
     double profit = 0, swap = 0, commission = 0, fee = 0; ulong magic = 900000; datetime time = 1700000000;
 };
 struct MockFileHandle {
@@ -382,6 +386,7 @@ struct MockEnv {
     bool enforce_stop_level_on_modify = false;
     bool deal_info_fail = false;
     bool partial_close_once = false;
+    bool zero_result_price = false;
     bool session_defined = false;
     long session_from_sec = 0;
     long session_to_sec = 86400;
@@ -392,6 +397,7 @@ struct MockEnv {
     std::vector<uint> send_retcode_queue;
     std::vector<uint> modify_retcode_queue;
     std::vector<uint> close_retcode_queue;
+    std::vector<uint> cancel_retcode_queue;
     ulong next_ticket = 1000;
     ulong last_close_magic = 999999;
     ENUM_ORDER_TYPE_FILLING last_filling = ORDER_FILLING_FOK;
@@ -667,6 +673,7 @@ inline bool PositionSelectByTicket(ulong t) {
 inline long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER p) {
     const auto& pos = g_env().positions[static_cast<size_t>(g_env().sel_pos_idx)];
     if (p == POSITION_TICKET) return static_cast<long>(pos.ticket);
+    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos.position_id > 0 ? pos.position_id : pos.ticket);
     if (p == POSITION_TYPE) return pos.type;
     if (p == POSITION_TIME) return static_cast<long>(pos.time);
     return static_cast<long>(pos.magic);
@@ -746,6 +753,7 @@ inline long HistoryDealGetInteger(ulong t, ENUM_DEAL_PROPERTY_INTEGER p) {
     if (p == DEAL_ORDER) return static_cast<long>(d.order);
     if (p == DEAL_POSITION_ID) return static_cast<long>(d.position_id);
     if (p == DEAL_ENTRY) return d.entry;
+    if (p == DEAL_TYPE) return d.type;
     if (p == DEAL_MAGIC) return static_cast<long>(d.magic);
     return static_cast<long>(d.time);
 }
@@ -821,17 +829,18 @@ public:
         double fill_vol = (m_ret == TRADE_RETCODE_DONE_PARTIAL)
             ? std::max(0.01, std::floor(vol * g_env().partial_fill_ratio * 100.0) / 100.0)
             : vol;
-        double fill_px = price + (is_long ? g_env().fill_slippage_price : -g_env().fill_slippage_price);
+        double base_px = (price > 0.0 ? price : (is_long ? g_env().ask : g_env().bid));
+        double fill_px = base_px + (is_long ? g_env().fill_slippage_price : -g_env().fill_slippage_price);
         ulong t = g_env().next_ticket++;
-        m_order = t; m_deal = t + 10000; m_price = fill_px; m_vol = fill_vol;
+        m_order = t; m_deal = t + 10000; m_price = (g_env().zero_result_price ? 0.0 : fill_px); m_vol = fill_vol;
         MockPos p;
-        p.ticket = t; p.symbol = sym; p.type = is_long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+        p.ticket = t; p.position_id = t; p.symbol = sym; p.type = is_long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
         p.volume = fill_vol; p.open_price = fill_px; p.sl = sl; p.tp = tp;
         p.time = g_env().server_time; p.magic = m_magic; p.comment = comment;
         g_env().positions.push_back(p);
         MockDeal d;
         d.ticket = m_deal; d.order = t; d.position_id = t; d.symbol = sym;
-        d.entry = DEAL_ENTRY_IN; d.volume = fill_vol; d.price = fill_px;
+        d.entry = DEAL_ENTRY_IN; d.type = (is_long ? DEAL_TYPE_BUY : DEAL_TYPE_SELL); d.volume = fill_vol; d.price = fill_px;
         d.commission = -g_env().commission_per_lot * fill_vol * 0.5;
         d.magic = m_magic; d.time = p.time;
         g_env().deals[d.ticket] = d;
@@ -938,9 +947,10 @@ public:
                 MockDeal d;
                 d.ticket = g_env().next_ticket++ + 20000;
                 d.order = d.ticket;
-                d.position_id = ticket;
+                d.position_id = (it->position_id > 0 ? it->position_id : ticket);
                 d.symbol = it->symbol;
                 d.entry = DEAL_ENTRY_OUT;
+                d.type = (it->type == POSITION_TYPE_BUY ? DEAL_TYPE_SELL : DEAL_TYPE_BUY);
                 d.volume = it->volume;
                 d.price = close_px;
                 d.profit = pnl;
@@ -964,6 +974,11 @@ public:
     }
     bool OrderDelete(ulong ticket) {
         g_env().cancel_calls++;
+        uint forced = pop_rc(g_env().cancel_retcode_queue, 0);
+        if (forced != 0 && forced != TRADE_RETCODE_DONE) {
+            m_ret = forced;
+            return false;
+        }
         for (auto it = g_env().orders.begin(); it != g_env().orders.end(); ++it) {
             if (it->ticket == ticket) {
                 g_env().orders.erase(it);

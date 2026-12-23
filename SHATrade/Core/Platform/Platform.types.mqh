@@ -57,6 +57,7 @@ struct SendResult
    double  volume_filled;
    uint    raw_retcode;
    bool    partial_fill;
+   bool    bracket_deferred;
 
    SendResult()
      {
@@ -66,13 +67,14 @@ struct SendResult
    void Reset()
      {
       ret.Reset();
-      order_ticket    = 0;
-      deal_ticket     = 0;
-      position_ticket = 0;
-      price_filled    = 0.0;
-      volume_filled   = 0.0;
-      raw_retcode     = 0;
-      partial_fill    = false;
+      order_ticket     = 0;
+      deal_ticket      = 0;
+      position_ticket  = 0;
+      price_filled     = 0.0;
+      volume_filled    = 0.0;
+      raw_retcode      = 0;
+      partial_fill     = false;
+      bracket_deferred = false;
      }
   };
 

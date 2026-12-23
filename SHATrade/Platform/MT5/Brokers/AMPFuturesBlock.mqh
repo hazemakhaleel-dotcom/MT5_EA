@@ -85,6 +85,7 @@ inline void AMP_ApplyConfig(KernelConfig &cfg, const AMPFuturesConfig &amp)
    cfg.asset_class                     = AC_Futures;
    cfg.distance_unit                   = DU_Ticks;
    cfg.portfolio_allow_hedging         = false;
+   cfg.pm_cfg.allow_hedging            = false;
    cfg.enforce_single_strategy_netting = true;
    cfg.require_integer_volume          = true;
    cfg.market_cfg.distance_unit        = DU_Ticks;
@@ -129,8 +130,15 @@ private:
       return(m_inner != NULL && CheckPointer(m_inner) != POINTER_INVALID);
      }
 
+   bool MatchesTPKey(const ulong parsed, const ulong key1, const ulong key2)
+     {
+      if(parsed == 0)
+         return(false);
+      return((key1 > 0 && parsed == key1) || (key2 > 0 && parsed == key2));
+     }
+
    RetInfo PlaceRestingTP(const string symbol,
-                          const ulong pos_ticket,
+                          const ulong pos_key,
                           const bool pos_is_long,
                           const double volume,
                           const double tp_price,
@@ -150,7 +158,7 @@ private:
       tp_req.tp           = 0.0;
       tp_req.deviation    = 0;
       tp_req.magic        = magic;
-      tp_req.comment      = AMP_TP_COMMENT_PREFIX + IntegerToString((long)pos_ticket);
+      tp_req.comment      = AMP_TP_COMMENT_PREFIX + IntegerToString((long)pos_key);
       tp_req.filling      = filling;
       tp_req.auto_filling = auto_filling;
       tp_req.expiration   = 0;
@@ -158,17 +166,26 @@ private:
       return(m_inner.SendOrder(tp_req, tp_res));
      }
 
-   void CancelTPOrdersForTicket(const ulong pos_ticket)
+   // Cancels all resting TP orders matching key1 or key2; propagates any broker cancel failure.
+   RetInfo CancelTPOrdersForKeys(const ulong key1, const ulong key2, bool &canceled_any)
      {
-      if(!HasInner() || pos_ticket == 0)
-         return;
+      canceled_any = false;
+      if(!HasInner() || (key1 == 0 && key2 == 0))
+         return(RetOk("NO_TP"));
       OrderInfo orders[];
       const int n = m_inner.GetOpenOrders("", 0, false, orders);
       for(int i = 0; i < n; ++i)
         {
-         if(AMP_ParseTPTicket(orders[i].comment) == pos_ticket)
-            m_inner.CancelOrder(orders[i].ticket);
+         const ulong parsed = AMP_ParseTPTicket(orders[i].comment);
+         if(MatchesTPKey(parsed, key1, key2))
+           {
+            const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
+            if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+               return(cr);
+            canceled_any = true;
+           }
         }
+      return(RetOk("TP_CANCELED"));
      }
 
 public:
@@ -369,18 +386,24 @@ public:
       if(r.code != RC_OK)
          return(r);
 
-      ulong pos_ticket = out.position_ticket;
-      double pos_vol   = (out.volume_filled > 0.0 ? out.volume_filled : req.volume);
-      bool pos_is_long = (req.side == ES_Long);
-      ulong pos_magic  = req.magic;
+      ulong  pos_key     = out.position_ticket;
+      ulong  pos_ticket  = out.position_ticket;
+      double pos_vol     = (out.volume_filled > 0.0 ? out.volume_filled : req.volume);
+      const bool req_long = (req.side == ES_Long);
+      bool   pos_is_long = req_long;
+      ulong  pos_magic   = req.magic;
 
       PositionInfo pos[];
       const int np = m_inner.GetOpenPositions(req.symbol, 0, false, pos);
       for(int i = 0; i < np; ++i)
         {
-         if((pos_ticket > 0 && pos[i].ticket == pos_ticket) ||
-            (pos_ticket == 0 && (pos[i].magic == req.magic || np == 1)))
+         if(pos[i].is_long != req_long)
+            continue;
+         const ulong pkey = TSB::PositionKey(pos[i]);
+         if((pos_key > 0 && (pkey == pos_key || pos[i].ticket == pos_key)) ||
+            (pos_key == 0 && (pos[i].magic == req.magic || np == 1)))
            {
+            pos_key     = pkey;
             pos_ticket  = pos[i].ticket;
             pos_vol     = pos[i].volume;
             pos_is_long = pos[i].is_long;
@@ -388,23 +411,39 @@ public:
             break;
            }
         }
-      if(pos_ticket == 0)
-         pos_ticket = out.order_ticket;
 
-      if(pos_ticket > 0 && pos_vol > 0.0)
+      if(pos_key == 0 || pos_vol <= 0.0)
         {
-         CancelTPOrdersForTicket(pos_ticket);
-         const RetInfo tp_ret = PlaceRestingTP(req.symbol, pos_ticket, pos_is_long,
-                                               pos_vol, req.tp, pos_magic,
-                                               FP_RETURN, true);
-         if(tp_ret.code != RC_OK)
-           {
-            // Entry already filled; never return failure here or OMS would risk double-entry.
-            RetInfo ok_deferred = r;
-            ok_deferred.msg = "OK_AMP_TP_DEFERRED";
-            out.ret = ok_deferred;
-            return(ok_deferred);
-           }
+         // Entry filled but position handle not yet visible: hand off to OMS deferred bracket pipeline.
+         RetInfo ok_deferred = r;
+         ok_deferred.msg      = "OK_AMP_TP_DEFERRED";
+         out.bracket_deferred = true;
+         out.ret              = ok_deferred;
+         return(ok_deferred);
+        }
+
+      bool canceled_any = false;
+      const RetInfo cr = CancelTPOrdersForKeys(pos_key, pos_ticket, canceled_any);
+      if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+        {
+         RetInfo ok_deferred = r;
+         ok_deferred.msg      = "OK_AMP_TP_DEFERRED";
+         out.bracket_deferred = true;
+         out.ret              = ok_deferred;
+         return(ok_deferred);
+        }
+
+      const RetInfo tp_ret = PlaceRestingTP(req.symbol, pos_key, pos_is_long,
+                                            pos_vol, req.tp, pos_magic,
+                                            FP_RETURN, true);
+      if(tp_ret.code != RC_OK)
+        {
+         // Entry already filled; never fail entry (prevents double-entry), defer TP to OMS/PM re-arm.
+         RetInfo ok_deferred = r;
+         ok_deferred.msg      = "OK_AMP_TP_DEFERRED";
+         out.bracket_deferred = true;
+         out.ret              = ok_deferred;
+         return(ok_deferred);
         }
       return(r);
      }
@@ -422,7 +461,7 @@ public:
       PositionInfo pos;
       for(int i = 0; i < np; ++i)
         {
-         if(positions[i].ticket == ticket)
+         if(positions[i].ticket == ticket || TSB::PositionKey(positions[i]) == ticket)
            {
             pos = positions[i];
             found_pos = true;
@@ -430,42 +469,52 @@ public:
            }
         }
 
-      RetInfo r = RetOk("AMP_SL_UNCHANGED");
+      const ulong tp_key = (found_pos ? TSB::PositionKey(pos) : ticket);
+      const ulong live_ticket = (found_pos ? pos.ticket : ticket);
+      bool sl_modified = false;
+      RetInfo r = RetMake(RC_SKIPPED, 0, "NO_CHANGES");
+
       if(!found_pos || MathAbs(pos.sl - sl) > 1e-9 || MathAbs(pos.tp) > 1e-9)
         {
-         r = m_inner.ModifyPosition(ticket, sl, 0.0);
+         r = m_inner.ModifyPosition(live_ticket, sl, 0.0);
+         if(r.code == RC_SKIPPED && (r.msg == "POSITION_ALREADY_CLOSED" || r.last_error == 10036))
+           {
+            bool dummy = false;
+            CancelTPOrdersForKeys(tp_key, live_ticket, dummy);
+            return(r);
+           }
          if(r.code != RC_OK && r.code != RC_SKIPPED)
             return(r);
+         sl_modified = (r.code == RC_OK);
         }
 
       if(tp <= 0.0)
         {
-         OrderInfo orders[];
-         const int no = m_inner.GetOpenOrders("", 0, false, orders);
          bool canceled = false;
-         for(int i = 0; i < no; ++i)
-           {
-            if(AMP_ParseTPTicket(orders[i].comment) == ticket)
-              {
-               m_inner.CancelOrder(orders[i].ticket);
-               canceled = true;
-              }
-           }
-         return(canceled ? RetOk("AMP_TP_UPDATED") : r);
+         const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, canceled);
+         if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+            return(cr);
+         if(sl_modified || canceled)
+            return(RetOk(sl_modified ? "OK" : "AMP_TP_UPDATED"));
+         return(r);
         }
 
       if(!found_pos)
-         return(RetMake(RC_RETRYABLE, 0, "AMP_TP_POS_MISSING"));
+         return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
+      const EntrySide expected_side = (pos.is_long ? ES_Short : ES_Long);
       OrderInfo orders[];
       const int no = m_inner.GetOpenOrders("", 0, false, orders);
       bool match_exists = false;
       bool canceled_any = false;
       for(int i = 0; i < no; ++i)
         {
-         if(AMP_ParseTPTicket(orders[i].comment) == ticket)
+         const ulong parsed = AMP_ParseTPTicket(orders[i].comment);
+         if(MatchesTPKey(parsed, tp_key, live_ticket))
            {
             if(!match_exists &&
+               parsed == tp_key &&
+               orders[i].side == expected_side &&
                MathAbs(orders[i].price_open - tp) <= 1e-9 &&
                MathAbs(orders[i].volume - pos.volume) <= 1e-9)
               {
@@ -473,14 +522,18 @@ public:
               }
             else
               {
-               m_inner.CancelOrder(orders[i].ticket);
+               const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
+               if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+                  return(cr);
                canceled_any = true;
               }
            }
         }
       if(!match_exists)
-         return(PlaceRestingTP(pos.symbol, pos.ticket, pos.is_long, pos.volume, tp, pos.magic, FP_RETURN, true));
-      return(canceled_any ? RetOk("AMP_TP_UPDATED") : r);
+         return(PlaceRestingTP(pos.symbol, tp_key, pos.is_long, pos.volume, tp, pos.magic, FP_RETURN, true));
+      if(sl_modified || canceled_any)
+         return(RetOk(sl_modified ? "OK" : "AMP_TP_UPDATED"));
+      return(r);
      }
 
    RetInfo ClosePosition(const ulong ticket, const int deviation_pts)
@@ -488,7 +541,23 @@ public:
       if(!HasInner())
          return(RetMake(RC_FATAL, 0, "AMP_NO_INNER"));
       if(m_cfg.enabled && m_cfg.use_resting_limit_tp)
-         CancelTPOrdersForTicket(ticket);
+        {
+         ulong pos_key = ticket;
+         PositionInfo positions[];
+         const int np = m_inner.GetOpenPositions("", 0, false, positions);
+         for(int i = 0; i < np; ++i)
+           {
+            if(positions[i].ticket == ticket || TSB::PositionKey(positions[i]) == ticket)
+              {
+               pos_key = TSB::PositionKey(positions[i]);
+               break;
+              }
+           }
+         bool dummy = false;
+         const RetInfo cr = CancelTPOrdersForKeys(pos_key, ticket, dummy);
+         if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+            return(cr);
+        }
       return(m_inner.ClosePosition(ticket, deviation_pts));
      }
 
@@ -508,6 +577,7 @@ public:
       if(!m_cfg.enabled || !m_cfg.use_resting_limit_tp)
          return(np);
 
+      const bool can_mutate = (m_inner.IsConnected() && m_inner.IsTradeAllowed());
       OrderInfo orders[];
       const int no = m_inner.GetOpenOrders("", 0, false, orders);
       for(int i = 0; i < no; ++i)
@@ -517,14 +587,14 @@ public:
          if(symbol_filter != "" && orders[i].symbol != symbol_filter)
             continue;
 
-         const ulong tp_ticket = AMP_ParseTPTicket(orders[i].comment);
-         if(tp_ticket == 0)
+         const ulong tp_key = AMP_ParseTPTicket(orders[i].comment);
+         if(tp_key == 0)
             continue;
 
          int match_idx = -1;
          for(int p = 0; p < np; ++p)
            {
-            if(out[p].ticket == tp_ticket)
+            if(TSB::PositionKey(out[p]) == tp_key || out[p].ticket == tp_key)
               {
                match_idx = p;
                break;
@@ -533,12 +603,44 @@ public:
 
          if(match_idx >= 0)
            {
-            out[match_idx].tp = orders[i].price_open;
+            const EntrySide expected_side = (out[match_idx].is_long ? ES_Short : ES_Long);
+            const bool vol_ok  = (MathAbs(orders[i].volume - out[match_idx].volume) <= 1e-9);
+            const bool side_ok = (orders[i].side == expected_side);
+            if(vol_ok && side_ok)
+              {
+               out[match_idx].tp = orders[i].price_open;
+              }
+            else if(can_mutate)
+              {
+               // Netting partial close/scale-in drifted volume or side: replace TP immediately so it cannot reverse.
+               const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
+               if(cr.code == RC_OK || cr.code == RC_SKIPPED)
+                 {
+                  const ulong live_key = TSB::PositionKey(out[match_idx]);
+                  const RetInfo pr = PlaceRestingTP(out[match_idx].symbol, live_key, out[match_idx].is_long,
+                                                    out[match_idx].volume, orders[i].price_open,
+                                                    out[match_idx].magic, FP_RETURN, true);
+                  if(pr.code == RC_OK)
+                     out[match_idx].tp = orders[i].price_open;
+                 }
+              }
            }
-         else if(!filter_magic || TSB::IsOwnedMagic(orders[i].magic, magic_base))
+         else if(can_mutate && (!filter_magic || TSB::IsOwnedMagic(orders[i].magic, magic_base)))
            {
-            // Prune orphan resting TP only within the queried symbol/magic scope.
-            m_inner.CancelOrder(orders[i].ticket);
+            // Confirm against unfiltered positions on this symbol before pruning as orphan.
+            PositionInfo all_sym[];
+            const int na = m_inner.GetOpenPositions(orders[i].symbol, 0, false, all_sym);
+            bool alive_unfiltered = false;
+            for(int a = 0; a < na; ++a)
+              {
+               if(TSB::PositionKey(all_sym[a]) == tp_key || all_sym[a].ticket == tp_key)
+                 {
+                  alive_unfiltered = true;
+                  break;
+                 }
+              }
+            if(!alive_unfiltered)
+               m_inner.CancelOrder(orders[i].ticket);
            }
         }
       return(np);
@@ -579,7 +681,14 @@ public:
       out.Reset();
       if(!HasInner())
          return(false);
-      return(m_inner.GetDealInfo(deal_ticket, out));
+      if(!m_inner.GetDealInfo(deal_ticket, out))
+         return(false);
+      if(m_cfg.enabled && AMP_IsSyncCorrectionDeal(out))
+        {
+         out.Reset();
+         return(false);
+        }
+      return(true);
      }
 
    int GetLastErrorCode()

@@ -29,6 +29,12 @@ namespace TSB
       return(magic >= base && magic < (base + TSB_MAGIC_SPAN));
      }
 
+   // Returns invariant position identifier when available (NETTING-safe), falling back to ticket.
+   inline ulong PositionKey(const PositionInfo &pos)
+     {
+      return(pos.position_id > 0 ? pos.position_id : pos.ticket);
+     }
+
    inline int TimeframeSeconds(const Timeframe tf)
      {
       return((int)tf);

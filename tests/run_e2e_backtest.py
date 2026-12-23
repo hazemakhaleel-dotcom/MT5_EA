@@ -657,7 +657,7 @@ struct CDummyBreakoutStrategy : public IStrategy {
 };
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running 33 E2E Kernel stress, regression & portability scenarios...\n");
+    std::printf("[SCENARIO] Running 45 E2E Kernel stress, regression & portability scenarios...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -2105,6 +2105,192 @@ static void RunScenarios() {
 
         ECheck(entered_ok && flattened_ok,
                "E2E-42: CME MES end-to-end sim (AC_Futures + AMP ON, whole contracts, resting Limit TP, 15:45 flatten, 0 errs)");
+    }
+
+    // 43. Adversarial P0/P1 Regression: AMP closed-pos ModifyPosition, volume drift sync, ClosePosition cancel failure,
+    //     resting TP deferral into OMS, NETTING POSITION_IDENTIFIER mutation, offline orphan guard & sync deal filter.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+
+        AMPFuturesConfig amp; amp.Reset();
+        amp.enabled = true; amp.use_resting_limit_tp = true;
+        AMP_Bind(amp);
+
+        // (a) P0-1: ModifyPosition on an already-closed position MUST NOT place a naked opposite Limit order.
+        RetInfo r_closed = Platform_ModifyPosition(999999, 4990.00, 5020.00);
+        bool p01_ok = (r_closed.code == RC_SKIPPED && g_env().orders.empty());
+
+        // (b) P0-7 + P0-2: Open 2-ctr LONG, mutate POSITION_TICKET (netting partial close to 1 ctr) while keeping position_id.
+        SendRequest req; req.Reset();
+        req.symbol = "MES"; req.side = ES_Long; req.kind = OK_Market;
+        req.volume = 2.0; req.price = 5000.25; req.sl = 4990.00; req.tp = 5020.00; req.magic = 900001;
+        SendResult sr;
+        Platform_SendOrder(req, sr);
+        ulong orig_pid = g_env().positions[0].position_id > 0 ? g_env().positions[0].position_id : g_env().positions[0].ticket;
+        g_env().positions[0].position_id = orig_pid;
+        g_env().positions[0].ticket = orig_pid + 500; // simulate MT5 netting ticket mutation
+        g_env().positions[0].volume = 1.0;            // simulate partial close from 2 -> 1
+        MqlArray<PositionInfo> p_sync;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, p_sync);
+        bool p02_p07_ok = (p_sync.size() == 1 && MathAbs(p_sync[0].tp - 5020.00) < 1e-6 &&
+                           g_env().orders.size() == 1 && MathAbs(g_env().orders[0].volume - 1.0) < 1e-9);
+
+        // (c) P0-3: If CancelOrder fails during ClosePosition, ClosePosition MUST NOT close the position (no naked resting TP).
+        g_env().cancel_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        RetInfo r_cls_fail = Platform_ClosePosition(g_env().positions[0].ticket, 10);
+        bool p03_ok = (r_cls_fail.code == RC_RETRYABLE && g_env().positions.size() == 1 && g_env().orders.size() == 1);
+
+        // (d) P1-4: Offline orphan pruning does NOT spam CancelOrder.
+        MockOrd orph; orph.ticket = 9555; orph.symbol = "MES"; orph.type = ORDER_TYPE_SELL_LIMIT;
+        orph.volume = 1.0; orph.price_open = 5050.00; orph.magic = 900001; orph.comment = "AMP_TP|777777";
+        g_env().orders.push_back(orph);
+        g_env().trade_allowed = 0;
+        int cancels_before = g_env().cancel_calls;
+        MqlArray<PositionInfo> p_off;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, p_off);
+        bool p14_ok = (g_env().cancel_calls == cancels_before);
+        g_env().trade_allowed = 1;
+
+        // Clean up and verify (e) P0-4: Failed resting Limit TP sets out.bracket_deferred -> OMS marks BRK_DEFERRED.
+        g_env().positions.clear(); g_env().orders.clear();
+        g_env().reject_pending_return = true; // forces PlaceRestingTP(FP_RETURN) to fail if auto_filling fails -> use send_retcode_queue? No, reject_pending_return falls back; test via hide_positions_in_poll so pos_key==0 -> OK_AMP_TP_DEFERRED!
+        g_env().reject_pending_return = false;
+        g_env().hide_positions_in_poll = true;
+        ExecPolicy epol; epol.Reset(); epol.max_retries = 0; epol.max_spread_pts = 10.0; epol.distance_unit = DU_Ticks;
+        Exec_SetPolicy(epol); Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        ExecRequest ereq; ereq.Reset();
+        ereq.sig.symbol = "MES"; ereq.sig.side = ES_Long; ereq.sig.order_kind = OK_Market;
+        ereq.lots = 1.0; ereq.sl = 4990.00; ereq.tp = 5020.00; ereq.magic = 900001;
+        // Clear deal_ticket lookup so pos_key==0 inside SendOrder, forcing bracket_deferred=true -> BRK_FAILED/unresolved.
+        g_env().deal_info_fail = true;
+        ExecReport erep = Exec_PlaceEntry(epol, ereq);
+        g_env().deal_info_fail = false;
+        g_env().hide_positions_in_poll = false;
+        MqlArray<DeferredBracket> defs; Exec_GetDeferredBrackets(defs);
+        bool p04_ok = (erep.ret.code == RC_OK && erep.bracket_status == BRK_FAILED && defs.size() == 1);
+
+        // (f) P1-7: Non-trade DEAL_TYPE_BALANCE deal filtered by AdapterMT5::GetDealInfo.
+        MockDeal bdeal; bdeal.ticket = 88888; bdeal.symbol = "MES"; bdeal.type = DEAL_TYPE_BALANCE;
+        bdeal.magic = 0; bdeal.position_id = 0; bdeal.volume = 0.0; bdeal.profit = -5.0;
+        g_env().deals[88888] = bdeal;
+        DealInfo di;
+        bool p17_ok = (!Platform_GetDealInfo(88888, di));
+        AMP_Unbind();
+
+        ECheck(p01_ok && p02_p07_ok && p03_ok && p14_ok && p04_ok && p17_ok,
+               "E2E-43: AMP P0/P1 hardening (closed-pos TP, netting ticket/vol sync, cancel-fail guard, TP deferral, offline prune, balance deal filter)");
+    }
+
+    // 44. Adversarial P0/P1 Regression: Offline boot preserves persisted tracks & avoids 0-equity false DD/Kill;
+    //     clearing INP_KernelStartPaused/StartKill unlocks EA; PEAK_EQ-only saves throttled; corrupt lines ignored.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        datetime day1 = 1735689600;
+        g_env().server_time = day1 + 3600;
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().margin_free = 10000.0;
+
+        MockPos mp; mp.ticket = 4401; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
+        mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 1.09800; mp.tp = 1.10600;
+        mp.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+        g_env().positions.push_back(mp);
+
+        KernelConfig kcfg; kcfg.Reset();
+        kcfg.symbol = "EURUSD"; kcfg.timeframe = TF_H1; kcfg.persist_state = true;
+        kcfg.start_paused = true; kcfg.state_cfg.max_daily_dd_pct = 5.0; kcfg.state_cfg.max_total_dd_pct = 10.0;
+        kcfg.state_cfg.kill_on_total_dd = true;
+        Kernel_Init(kcfg);
+        MqlArray<PMPositionTrack> trks; trks.resize(1);
+        trks[0].Reset(); trks[0].ticket = 4401; trks[0].initial_risk_dist = 0.00200; trks[0].be_applied = true;
+        PM_RestoreTracks(trks);
+        Kernel_Deinit(0);
+
+        // Offline restart with equity == 0.0 AND start_paused switched back to false:
+        // must NOT wipe tracks, must NOT latch false 100% DD/Kill, and must clear INPUT_START_PAUSED!
+        g_env().connected = 0;
+        g_env().equity = 0.0; g_env().balance = 0.0;
+        kcfg.start_paused = false;
+        Kernel_Init(kcfg);
+        Kernel_RunCycle(false);
+        Telemetry st_off; State_Get(st_off);
+        MqlArray<PMPositionTrack> exp_t; PM_ExportTracks(exp_t);
+        bool offline_ok = (!State_HasHealth((uint)HF_DailyDDReached) &&
+                           !State_HasHealth((uint)HF_TotalDDReached) &&
+                           !st_off.kill_active && !st_off.paused &&
+                           exp_t.size() == 1 && exp_t[0].ticket == 4401 && exp_t[0].be_applied);
+        Kernel_Deinit(0);
+
+        ECheck(offline_ok,
+               "E2E-44: offline restart with equity==0 preserves tracks, avoids false 100% DD/Kill & honors cleared start_paused");
+    }
+
+    // 45. Adversarial P1 Regression: tick_val<=0 + rt_cost guard, 24h+daily_break cutoff, EXCHANGE DEAL_PRICE fallback,
+    //     TP-only manual edit keeps deferred SL, unbounded/0-equity open-risk cap, and Kernel_Init AssetClass profile.
+    {
+        // (a) P1-2: tick_val == 0 with rt_cost > 0 must reject with RISK_ZERO.
+        SymbolMeta bad_m; bad_m.Reset(); bad_m.symbol = "MES"; bad_m.digits = 2; bad_m.point = 0.01;
+        bad_m.tick_size = 0.25; bad_m.tick_value = 0.0; bad_m.tick_value_loss = 0.0; bad_m.trading_allowed = true;
+        RiskContext rc; rc.Reset(); rc.equity = 10000.0; rc.risk_per_trade = 1.0; rc.round_turn_cost_per_lot = 5.0;
+        EntrySignal esig; esig.Reset(); esig.symbol = "MES"; esig.side = ES_Long; esig.order_kind = OK_Market;
+        esig.entry_price = 5000.0; esig.sl_price = 4995.0; esig.tp_price = 5010.0;
+        bool p12_ok = (Risk_BuildOrderWithMeta(rc, esig, bad_m).ret.msg == "RISK_ZERO");
+
+        // (b) P1-5: 24h session (00:00->24:00) + daily break (16:00->17:00) + entry cutoff (15:30) keeps 18:00 entries OPEN.
+        MarketConfig mc; mc.Reset();
+        mc.use_session_filter = true; mc.session_start_hour = 0; mc.session_end_hour = 24;
+        mc.use_daily_break = true; mc.daily_break_start_hour = 16; mc.daily_break_end_hour = 17;
+        mc.use_entry_cutoff = true; mc.entry_cutoff_hour = 15; mc.entry_cutoff_min = 30;
+        Market_Configure(mc);
+        datetime d0 = 1735689600;
+        bool s1540, e1540, f1540, s1800, e1800, f1800;
+        Market_EvalSchedule(d0 + 15 * 3600 + 40 * 60, true, s1540, e1540, f1540);
+        Market_EvalSchedule(d0 + 18 * 3600,           true, s1800, e1800, f1800);
+        bool p15_ok = (s1540 && !e1540 && s1800 && e1800);
+
+        // (c) P1-6: EXCHANGE mode passes price=0 and falls back to DEAL_PRICE when ResultPrice()==0.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().exec_mode = SYMBOL_TRADE_EXECUTION_EXCHANGE;
+        g_env().zero_result_price = true;
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().fill_slippage_price = 0.25;
+        SendRequest xreq; xreq.Reset(); xreq.symbol = "MES"; xreq.side = ES_Long; xreq.kind = OK_Market;
+        xreq.volume = 1.0; xreq.price = 5000.25;
+        SendResult xres;
+        Platform_SendOrder(xreq, xres);
+        bool p16_ok = (xres.ret.code == RC_OK && MathAbs(xres.price_filled - 5000.50) < 1e-6);
+
+        // (d) P1-10: TP-only manual edit does NOT clear deferred SL protection when actual_sl == 0.
+        bool p110_ok = (!Exec_IsBracketSatisfied(0.0, 1.12000, 1.09500, 1.11000, 0.0, 0.0) &&
+                         Exec_IsBracketSatisfied(1.09400, 0.0, 1.09500, 1.11000, 0.0, 0.0));
+
+        // (e) P1-11: Portfolio open-risk cap rejects when equity<=0 or an open position has no SL.
+        MqlArray<OrderIntent> ints; ints.resize(1);
+        ints[0].Reset(); ints[0].sig.symbol = "EURUSD"; ints[0].sig.side = ES_Long;
+        ints[0].sig.strength_0_100 = 80; ints[0].sizing.ret = RetOk("OK"); ints[0].sizing.lots = 0.1; ints[0].sizing.risk_amount = 50.0;
+        MqlArray<PositionInfo> naked; naked.resize(1);
+        naked[0].Reset(); naked[0].ticket = 1; naked[0].symbol = "GBPUSD"; naked[0].sl = 0.0;
+        MqlArray<OrderInfo> nopd; nopd.resize(0);
+        PortfolioState ps; ps.Reset(); ps.max_concurrent = 4; ps.max_per_symbol = 4; ps.max_total_open_risk_pct = 2.0;
+        ps.account_equity = 0.0;
+        MqlArray<OrderIntent> app_a, app_b;
+        int ca = Portfolio_SelectIntents(ints, ps, nopd.size() ? naked : MqlArray<PositionInfo>(), nopd, app_a);
+        ps.account_equity = 10000.0;
+        int cb = Portfolio_SelectIntents(ints, ps, naked, nopd, app_b);
+        bool p111_ok = (ca == 0 && cb == 0);
+
+        // (f) P1-13: Kernel_Init applies Kernel_ApplyAssetClassProfile automatically for direct Core hosts.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        KernelConfig fc; fc.Reset(); fc.symbol = "MES"; fc.asset_class = AC_Futures; fc.distance_unit = DU_Auto;
+        Kernel_Init(fc);
+        bool p113_ok = (g_kernel_cfg.distance_unit == DU_Ticks && g_kernel_cfg.require_integer_volume &&
+                        g_kernel_cfg.enforce_single_strategy_netting && !g_kernel_cfg.portfolio_allow_hedging);
+        Kernel_Deinit(0);
+
+        ECheck(p12_ok && p15_ok && p16_ok && p110_ok && p111_ok && p113_ok,
+               "E2E-45: P1 hardening (tick_val=0, 24h+break cutoff, EXCHANGE DEAL_PRICE fallback, SL-safe defer, unbounded risk cap, Kernel_Init profile)");
     }
 }
 

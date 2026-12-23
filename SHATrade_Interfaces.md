@@ -143,13 +143,13 @@ enum ExitReason {
 - `MarketSnapshot`: `symbol, time, bid, ask, last, spread_pts, spread_units, broker_session_open, session_open, entry_window_open, flatten_window_active, contract_expiring, expiry_flatten_active, data_valid, latency_ms, account_mode, meta`
 - `EntrySignal`: `symbol, side, order_kind, entry_price, sl_price, tp_price, strength_0_100, ttl_sec, strategy_tag`
 - `ExitAdvice`: `exit_now, reason, reverse_side, reverse_sl_dist, reverse_tp_dist, reverse_strength, strategy_tag`
-- `PositionInfo`: `ticket, symbol, is_long, volume, open_price, sl, tp, profit, swap, open_time, magic, comment, bracket_deferred, desired_sl, desired_tp, bracket_rearm_failures, last_rearm_time`
+- `PositionInfo`: `ticket, position_id, symbol, is_long, volume, open_price, sl, tp, profit, swap, open_time, magic, comment, bracket_deferred, desired_sl, desired_tp, bracket_rearm_failures, last_rearm_time`
 - `OrderInfo`: `ticket, symbol, side, kind, volume, price_open, sl, tp, setup_time, expiration, magic, comment`
 
 **Helpers:**
 - `RetInfo` builders: `RetOk(msg="OK")`, `RetMake(code, err, msg)`
 - `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `DistanceUnit(meta, mode)`, `CalcEMA(Bar[], period, shift)`, `CalcEMAPair(Bar[], period, &ema1, &ema2)`, `CalcATR(Bar[], period, shift)`
-- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`)
+- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`)
 - Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink`, `Logger_ClearSink`, `Logger_SetTime`, `Logger_Init`, `Logger_Deinit`, `Kernel_Log`
 - Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_MakeKey(symbol, magic_base)`
 
@@ -157,7 +157,7 @@ enum ExitReason {
 **Files:** `Platform.types.mqh`, `PlatformContract.mqh`  
 **Deps:** `Core/Shared/`
 
-- DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`), `DealInfo` (`direction`)
+- DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`, `bracket_deferred`), `DealInfo` (`direction`)
 - Port binding: `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
 - Safe `Platform_*` facade (28 methods): `GetSymbolMeta`, `RefreshDynamicLevels`, `GetTick`, `CopyBars`, `CopyBarsAtLeast`, `GetBarTime`, `GetBarsSince`, `IsSessionOpen`, `GetAccountInfo`, `GetAccountMode`, `IsConnected`, `IsTradeAllowed`, `CheckMargin`, `GetServerTime`, `GetTimeframeSeconds`, `GetDefaultSymbol`, `GetDefaultTimeframe`, `GetTickCountMs`, `SleepMs`, `SendOrder`, `ModifyPosition`, `ClosePosition`, `CancelOrder`, `GetOpenPositions`, `GetOpenOrders`, `GetPositionOpenMagic`, `GetDealInfo`, `GetLastErrorCode`
 

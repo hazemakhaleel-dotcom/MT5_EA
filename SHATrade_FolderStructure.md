@@ -85,7 +85,7 @@ SHATrade/
    └─ Test_E2E_Integration.mq5
 
 tests/                                 # Headless C++20 portability, E2E & backtest runner
-├─ run_e2e_backtest.py                 # Bucket 1 gate (44 files) + DAG + 5 scripts + 42 E2E + 9 BTs
+├─ run_e2e_backtest.py                 # Bucket 1 gate (44 files) + DAG + 5 scripts + 45 E2E + 9 BTs
 ├─ mql5_shim.hpp                       # Lightweight MQL5 runtime/file/broker simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

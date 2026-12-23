@@ -81,9 +81,9 @@ input bool            INP_RiskRequireIntVol       = false;          // Require w
 input double          INP_RiskRoundTurnCost       = 0.0;            // Round-turn cost/lot in R:R & risk
 
 input group "Portfolio Constraints"
-input int             INP_PortfolioMaxConcurrent      = 1;          // Max open positions total
+input int             INP_PortfolioMaxConcurrent      = 1;          // Max open positions (chart scope)
 input int             INP_PortfolioMaxPerSymbol       = 1;          // Max open positions/symbol
-input double          INP_PortfolioMaxOpenRiskPct     = 0.0;        // Max total open risk % (0=off)
+input double          INP_PortfolioMaxOpenRiskPct     = 0.0;        // Max open risk % (chart scope, 0=off)
 input bool            INP_PortfolioAllowHedgingSymbol = false;      // Allow hedge on HEDGING acct
 input bool            INP_PortfolioSingleStratNet     = false;      // One strategy/symbol on netting
 
@@ -125,7 +125,7 @@ input int               INP_AMPBreakStartHour      = 16;            // CME break
 input int               INP_AMPBreakStartMin       = 0;             // CME break start minute (CT)
 input int               INP_AMPBreakEndHour        = 17;            // CME break end hour (CT)
 input int               INP_AMPBreakEndMin         = 0;             // CME break end minute (CT)
-input int               INP_AMPServerToCTOffsetMin = 0;             // Offset from server time to CT min
+input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-480 EET)
 input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>1.0)
 input double            INP_AMPMinMarginPerCtr     = 0.0;           // Min margin floor per contract
 input bool              INP_AMPUseRestingLimitTP   = false;         // Use Limit TP instead of MIT TP
