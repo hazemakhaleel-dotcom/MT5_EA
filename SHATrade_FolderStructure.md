@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v4.4 — Two-Bucket Multi-Asset Layout)
+# SHATrade — Folder Structure (v4.5 — Two-Bucket Multi-Asset Layout)
 
 ```text
 SHATrade/
@@ -12,7 +12,7 @@ SHATrade/
 │  │  └─ TSB.persistence.mqh           # IStateStore port (Save/Load/Remove) + StateStore_* facade
 │  │
 │  ├─ Platform/                        # Layer 1: swappable platform port (no MT5 code!)
-│  │  └─ PlatformContract.mqh          # Inlined Send*/DealInfo; IPlatformAdapter (26), Decorator, Facade
+│  │  └─ PlatformContract.mqh          # Inlined Send*/DealInfo; IPlatformAdapter (27), Decorator, Facade
 │  │
 │  ├─ State/                           # Layer 2: telemetry, health mask, pause/kill (L0-only)
 │  │  ├─ State.types.mqh               # StateConfig (Total DD, TZ rollover), Telemetry (peak, tdd, slip)
@@ -63,7 +63,7 @@ SHATrade/
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
 │     ├─ Inputs.mqh                    # 91 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.40, parses HH:MM strings)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, parses HH:MM strings)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
@@ -72,7 +72,7 @@ SHATrade/
 │  ├─ config/                          # Optional external configs
 │  └─ exports/                         # Optional tester exports
 │
-└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 149 checks)
+└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 150 checks)
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
@@ -81,7 +81,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (40 total; 29 Bucket 1) + DAG + 6 scripts + 61 E2E + 11 BTs
+├─ run_e2e_backtest.py                 # Static gate (41 total; 29 Bucket 1) + DAG + 6 scripts + 108 E2E + 11 BTs
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

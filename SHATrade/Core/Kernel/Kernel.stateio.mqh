@@ -161,7 +161,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const ulong    cur_def_rev   = Exec_DeferredRev();
    const double   cur_peak      = State_PeakEquity();
    const datetime now           = Platform_GetServerTime();
-   const datetime fail_clock    = (now > 0 ? now : (datetime)(Platform_GetTickCountMs() / 1000));
+   const datetime fail_clock    = (now > 0 ? now : (datetime)((Platform_GetTickCountMs() / 1000) + 1));
 
    if(!force && g_kernel_last_save_fail_time > 0 && fail_clock > 0 &&
       ((long)fail_clock - (long)g_kernel_last_save_fail_time) >= 0 &&
@@ -337,13 +337,16 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
            {
             const long   raw_t = StringToInteger(f[0]);
             const long   raw_m = StringToInteger(f[2]);
-            const double dsl   = StringToDouble(f[4]);
-            const double dtp   = StringToDouble(f[5]);
+            const double dsl    = StringToDouble(f[4]);
+            const double dtp    = StringToDouble(f[5]);
+            const double sl_def = StringToDouble(f[6]);
+            const double tp_def = StringToDouble(f[7]);
             if(raw_t < 0 || raw_m < 0 || f[1] == "" || f[1] != symbol)
                continue;
             if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic((ulong)raw_m, magic_base))
                continue;
-            if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0)
+            if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0 ||
+               !TSB::IsFinite(sl_def) || !TSB::IsFinite(tp_def) || sl_def < 0.0 || tp_def < 0.0)
                continue;
             ArrayResize(defs, def_cnt + 1, 16);
             defs[def_cnt].Reset();
@@ -353,8 +356,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             defs[def_cnt].is_long         = (StringToInteger(f[3]) != 0);
             defs[def_cnt].desired_sl      = dsl;
             defs[def_cnt].desired_tp      = dtp;
-            defs[def_cnt].sl_at_defer     = StringToDouble(f[6]);
-            defs[def_cnt].tp_at_defer     = StringToDouble(f[7]);
+            defs[def_cnt].sl_at_defer     = sl_def;
+            defs[def_cnt].tp_at_defer     = tp_def;
             defs[def_cnt].failures        = (int)StringToInteger(f[8]);
             defs[def_cnt].last_rearm_time = (datetime)StringToInteger(f[9]);
             defs[def_cnt].created_time    = now;

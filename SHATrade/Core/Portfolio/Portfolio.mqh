@@ -188,7 +188,7 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
          const double eff_sl = (existing[i].sl > 0.0
                                 ? existing[i].sl
                                 : (existing[i].bracket_deferred ? existing[i].desired_sl : 0.0));
-         if(eff_sl <= 0.0)
+         if(!TSB::IsFinite(eff_sl) || eff_sl <= 0.0)
            {
             Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=UNBOUNDED_OPEN_RISK", n, n));
             return(0);
@@ -197,7 +197,7 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
       const int np = ArraySize(pending);
       for(int i = 0; i < np; ++i)
         {
-         if(pending[i].sl <= 0.0)
+         if(!TSB::IsFinite(pending[i].sl) || pending[i].sl <= 0.0)
            {
             Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=UNBOUNDED_OPEN_RISK", n, n));
             return(0);
@@ -262,17 +262,24 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
         }
 
-      if(max_risk_usd > 0.0 && (!TSB::IsFinite(intents[idx].sizing.sl_price) || intents[idx].sizing.sl_price <= 0.0))
+      if(risk_cap_on)
         {
-         Kernel_Log("PORTFOLIO_SKIP", StringFormat("sym=%s reason=UNPROTECTED_INTENT_SL", intents[idx].sig.symbol));
-         pruned_count++;
-         continue;
-        }
-      if(max_risk_usd > 0.0 && intents[idx].sizing.risk_amount > 0.0 &&
-         (running_risk + intents[idx].sizing.risk_amount) > (max_risk_usd + 1e-6))
-        {
-         pruned_count++;
-         continue;
+         const double isl = intents[idx].sizing.sl_price;
+         const double iep = intents[idx].sig.entry_price;
+         const bool wrong_side_sl = (TSB::IsFinite(iep) && iep > 0.0 &&
+                                     ((intents[idx].sig.side == ES_Long && isl >= iep) ||
+                                      (intents[idx].sig.side == ES_Short && isl <= iep)));
+         if(!TSB::IsFinite(isl) || isl <= 0.0 || !TSB::IsFinite(iep) || wrong_side_sl || intents[idx].sizing.risk_amount <= 0.0)
+           {
+            Kernel_Log("PORTFOLIO_SKIP", StringFormat("sym=%s reason=UNPROTECTED_INTENT_SL", intents[idx].sig.symbol));
+            pruned_count++;
+            continue;
+           }
+         if((running_risk + intents[idx].sizing.risk_amount) > (max_risk_usd + 1e-6))
+           {
+            pruned_count++;
+            continue;
+           }
         }
 
       running_risk += MathMax(0.0, intents[idx].sizing.risk_amount);

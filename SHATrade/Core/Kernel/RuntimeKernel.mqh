@@ -131,9 +131,20 @@ inline void Kernel_TriggerKill(const string reason)
    Kernel_SaveState(true);
   }
 
-inline void Kernel_ClearKill(const string reason = "MANUAL")
+inline void Kernel_ClearKill(const string reason = "MANUAL", const bool clear_quarantine = false)
   {
-   g_kernel_state_corrupt = false;
+   if(g_kernel_state_corrupt)
+     {
+      if(clear_quarantine)
+        {
+         g_kernel_state_corrupt = false;
+         Kernel_Log("STATE_QUARANTINE_CLEARED", StringFormat("reason=%s", reason));
+        }
+      else
+        {
+         Kernel_Log("KERNEL_WARN", StringFormat("msg=CLEAR_KILL_CORRUPT_PRESERVED reason=%s", reason));
+        }
+     }
    State_SetKill(false, "");
    PM_ResetForcedBackoff();
    Logger_SetTime(Platform_GetServerTime());
@@ -588,17 +599,61 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(approved_count <= 0)
       return(true);
 
+   bool loop_placed_any = false;
    for(int i = 0; i < approved_count; ++i)
      {
       if(i > 0)
         {
-         if(!Platform_IsConnected())
+         const bool loop_conn = Platform_IsConnected();
+         if(!loop_conn)
             State_AddHealth(HF_Disconnected);
          if(!Platform_IsTradeAllowed())
             State_AddHealth(HF_TradeDisabled);
+         if(State_IsKillActive() || State_IsPaused() ||
+            State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
+                            (uint)HF_Disconnected | (uint)HF_TradeDisabled))
+            break;
          double loop_eq = 0.0, loop_bal = 0.0, loop_mf = 0.0;
-         if(Platform_GetAccountInfo(loop_eq, loop_bal, loop_mf) && TSB::IsFinite(loop_eq) && loop_eq > 0.0)
-            State_UpdateAccount(loop_eq, server_now);
+         if(Platform_GetAccountInfo(loop_eq, loop_bal, loop_mf) && TSB::IsFinite(loop_eq))
+           {
+            const bool loop_blowup = (loop_conn && TSB::IsFinite(loop_bal) && loop_bal > 0.0 &&
+                                      (loop_eq < 0.0 ||
+                                       (loop_eq == 0.0 && (recon.open_positions > 0 || loop_placed_any || Exec_HasOpenExposure(sym)))));
+            if(loop_eq > 0.0 || loop_blowup)
+               State_UpdateAccount(loop_eq, server_now);
+            if(g_kernel_cfg.max_margin_pct > 0.0 && (!TSB::IsFinite(loop_mf) || loop_mf <= 0.0))
+              {
+               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_FREE_MARGIN", sym));
+               break;
+              }
+            if(g_kernel_cfg.max_margin_pct > 0.0 && loop_eq > 0.0 &&
+               TSB::IsFinite(approved[i].sizing.lots) && approved[i].sizing.lots > 0.0)
+              {
+               double req_m = 0.0;
+               const double est_px = (approved[i].sig.entry_price > 0.0
+                                      ? approved[i].sig.entry_price
+                                      : (approved[i].sig.side == ES_Long ? mkt.ask : mkt.bid));
+               if(est_px <= 0.0 ||
+                  !Platform_CheckMargin(approved[i].sig.symbol, approved[i].sig.side, approved[i].sizing.lots, est_px, req_m) ||
+                  !TSB::IsFinite(req_m) || req_m <= 0.0)
+                 {
+                  Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARGIN_CHECK_FAIL", approved[i].sig.symbol));
+                  continue;
+                 }
+               const double max_m = loop_mf * (g_kernel_cfg.max_margin_pct * 0.01);
+               if(req_m > max_m + 1e-6)
+                 {
+                  Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARGIN_CAP req=%.2f max=%.2f",
+                             approved[i].sig.symbol, req_m, max_m));
+                  continue;
+                 }
+              }
+           }
+         else if(g_kernel_cfg.max_margin_pct > 0.0)
+           {
+            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_ACCOUNT_INFO", sym));
+            break;
+           }
         }
       if(State_IsKillActive() || State_IsPaused() ||
          State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
@@ -618,6 +673,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       req.expiration = (approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
 
       ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
+      if(report.ret.code == RC_OK || report.position_ticket > 0)
+         loop_placed_any = true;
       State_RecordExec(report.ret, report.bracket_status != BRK_FAILED);
       if(!report.unknown_outcome &&
          (report.ret.code == RC_RETRYABLE ||

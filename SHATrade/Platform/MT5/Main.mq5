@@ -160,7 +160,7 @@ bool ValidateInputs()
       return(false);
    if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
       return(false);
-   if(INP_AMPEnable && INP_AMPUseRestingLimitTP && INP_KernelMagicBase == 0)
+   if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
       return(false);
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
       return(false);

@@ -21,10 +21,14 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    if(reason == XR_None)
       return(RetMake(RC_SKIPPED, 0, "NO_REASON"));
 
-   if((Exec_IsDirty() || !Exec_HasOpenExposure(symbol)) && Platform_IsConnected())
+   if(!Platform_IsConnected())
+      return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_DISCONNECTED"));
+
+   if(Exec_IsDirty() || !Exec_HasOpenExposure(symbol))
      {
       ReconcileReport pre_rep;
-      Exec_Reconcile(pre_rep);
+      if(!Exec_Reconcile(pre_rep))
+         return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_RECON_FAILED"));
      }
 
    bool any_action = false;

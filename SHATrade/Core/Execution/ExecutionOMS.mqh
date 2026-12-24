@@ -105,6 +105,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
      {
       PositionInfo cur_pos[];
       const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
+      if(!Platform_LastReadOk())
+         return(false);
       for(int k = 0; k < cur_cnt; ++k)
         {
          if(cur_pos[k].is_long != is_long)
@@ -145,6 +147,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
 
    OrderInfo cur_ord[];
    const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
+   if(!Platform_LastReadOk())
+      return(false);
    for(int k = 0; k < cur_cnt; ++k)
      {
       if(cur_ord[k].magic == req.magic &&
@@ -190,6 +194,13 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
      {
       PositionInfo open_pos[];
       const int found = Platform_GetOpenPositions(req.sig.symbol, 0, false, open_pos);
+      if(!Platform_LastReadOk())
+        {
+         if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+            break;
+         Platform_SleepMs(200);
+         continue;
+        }
       int matched_idx = -1;
 
       if(pos_ticket > 0)
@@ -408,6 +419,12 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
    PositionInfo pre_open[];
    const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
+   if(!Platform_LastReadOk())
+     {
+      report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_POS_READ_FAILED");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_POS_READ_FAILED", req.sig.symbol));
+      return(report);
+     }
 
    // P0-2: Block entries on netting accounts when foreign-magic exposure exists on the symbol
    // so EA volume cannot merge into an aggregate position invisible to magic-filtered Kill/PM.
@@ -442,6 +459,12 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
      {
       OrderInfo pre_ord[];
       const int pre_ord_count = Platform_GetOpenOrders(req.sig.symbol, 0, false, pre_ord);
+      if(!Platform_LastReadOk())
+        {
+         report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_ORD_READ_FAILED");
+         Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_ORD_READ_FAILED", req.sig.symbol));
+         return(report);
+        }
       ArrayResize(pre_order_tickets, pre_ord_count);
       for(int k = 0; k < pre_ord_count; ++k)
          pre_order_tickets[k] = pre_ord[k].ticket;
@@ -623,7 +646,7 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
       if(tp > 0.0)
          norm_tp = TSB::NormalizePrice(tp, meta.tick_size, meta.digits);
      }
-   if(norm_sl <= 0.0 && norm_tp <= 0.0)
+   if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
@@ -661,15 +684,29 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    bool   has_orig_side = false;
    PositionInfo pre_pos[];
    const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
-   for(int k = 0; k < npre; ++k)
+   if(Platform_LastReadOk())
      {
-      if(pre_pos[k].ticket == ticket || TSB::PositionKey(pre_pos[k]) == ticket)
+      for(int k = 0; k < npre; ++k)
         {
-         live_ticket   = pre_pos[k].ticket;
-         pos_key       = TSB::PositionKey(pre_pos[k]);
-         orig_is_long  = pre_pos[k].is_long;
+         if(pre_pos[k].ticket == ticket || TSB::PositionKey(pre_pos[k]) == ticket)
+           {
+            live_ticket   = pre_pos[k].ticket;
+            pos_key       = TSB::PositionKey(pre_pos[k]);
+            orig_is_long  = pre_pos[k].is_long;
+            has_orig_side = true;
+            break;
+           }
+        }
+     }
+   if(!has_orig_side)
+     {
+      const int cidx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+      if(cidx >= 0)
+        {
+         live_ticket   = g_oms_positions[cidx].ticket;
+         pos_key       = TSB::PositionKey(g_oms_positions[cidx]);
+         orig_is_long  = g_oms_positions[cidx].is_long;
          has_orig_side = true;
-         break;
         }
      }
 
@@ -712,6 +749,11 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
               }
             PositionInfo rem[];
             const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
+            if(!Platform_LastReadOk())
+              {
+               settle_disconn = true;
+               break;
+              }
             still_open = false;
             double rem_vol = 0.0;
             for(int k = 0; k < nr; ++k)
@@ -735,8 +777,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                return(last);
               }
             const ulong now_ms = Platform_GetTickCountMs();
-            if(last_rem_vol > 0.0 && rem_vol < (last_rem_vol - 1e-9))
-               stable_start_ms = now_ms; // Volume actively decreasing: extend stability window.
+            if(last_rem_vol > 0.0 && MathAbs(rem_vol - last_rem_vol) > 1e-9)
+               stable_start_ms = now_ms; // Volume actively changing (close or scale-in): extend stability window.
             last_rem_vol = rem_vol;
             if(sp + 1 >= max_settle_polls || base_window_ms == 0)
                break;
@@ -839,8 +881,21 @@ inline bool Exec_Reconcile(ReconcileReport &out,
 
    PositionInfo broker_pos[];
    Platform_GetOpenPositions(symbol_filter, magic_base, filter_magic, broker_pos);
+   const bool pos_read_ok = Platform_LastReadOk();
    OrderInfo broker_ord[];
    Platform_GetOpenOrders(symbol_filter, magic_base, filter_magic, broker_ord);
+   const bool ord_read_ok = Platform_LastReadOk();
+   if(!pos_read_ok || !ord_read_ok)
+     {
+      out.open_positions = ArraySize(g_oms_positions);
+      out.open_orders    = ArraySize(g_oms_orders);
+      out.error_count    = 1;
+      out.healed         = false;
+      out.notes          = "BROKER_READ_FAILED_CACHE_PRESERVED";
+      State_RecordReconcile(out.mismatches, out.healed);
+      Kernel_Log("RECON_MISMATCH", out.notes);
+      return(false);
+     }
 
    if(ArraySize(broker_pos) == 0 && ArraySize(broker_ord) == 0 &&
       ArraySize(g_oms_positions) == 0 && ArraySize(g_oms_orders) == 0 &&

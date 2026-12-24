@@ -1,6 +1,6 @@
 # SHATrade — Block Interfaces (Single Source of Truth)
 
-**Version:** v4.4 • **Updated:** December 23, 2026
+**Version:** v4.5 • **Updated:** December 24, 2026
 
 ## Conventions
 
@@ -42,6 +42,7 @@ classDiagram
         +int GetOpenOrders(sf, magic_base, filter, out)
         +bool GetPositionOpenMagic(pos_id, magic_out)
         +bool GetDealInfo(deal_ticket, out)
+        +bool LastReadOk()
         +int GetLastErrorCode()
     }
 
@@ -165,8 +166,8 @@ enum ExitReason {
 **Deps:** `Core/Shared/`
 
 - DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`, `bracket_deferred`), `DealInfo` (`direction`)
-- Port & decorator: `IPlatformAdapter` (26 methods, `int CopyBars`), `CPlatformAdapterDecorator`, `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
-- Safe `Platform_*` facade: all 26 port methods plus `Platform_CopyBarsAtLeast` (wraps `CopyBars`) and `Platform_GetTimeframeSeconds` (resolves `TF_CURRENT` via `GetDefaultTimeframe` + `TSB::TimeframeSeconds`)
+- Port & decorator: `IPlatformAdapter` (27 methods, `int CopyBars`, `LastReadOk()`), `CPlatformAdapterDecorator`, `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
+- Safe `Platform_*` facade: all 27 port methods plus `Platform_CopyBarsAtLeast` (wraps `CopyBars`) and `Platform_GetTimeframeSeconds` (resolves `TF_CURRENT` via `GetDefaultTimeframe` + `TSB::TimeframeSeconds`)
 
 ### Layer 2 — `Core/State/` & `Core/MarketPlatform/`
 - **State** (`State.types.mqh`, `StateManager.mqh`, L0-only):
@@ -215,7 +216,7 @@ enum ExitReason {
 
 - **`AdapterMT5.mqh`**:
   - Converters: `MT5_ClassifyRetcode`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFillingWithMode`, `MT5_ResolveFilling`, `MT5_BuildFillCandidates` (`exec_mode` overload + wrapper; `ORDER_FILLING_RETURN` restricted to pending/`EXCHANGE`), `MT5_PingMs`
-  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 26 methods; reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, empty-list early returns in `GetOpenPositions`/`GetOpenOrders`, prefers `real_volume`, sets `bracket_deferred` on async `PLACED`, exposes `expiration_time` & `tick.last`, 31-char comment truncation, `INVALID_FILL` fallback)
+  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 27 methods; reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, empty-list early returns in `GetOpenPositions`/`GetOpenOrders`, prefers `real_volume`, sets `bracket_deferred` on async `PLACED`, exposes `expiration_time` & `tick.last`, 31-char comment truncation, `INVALID_FILL` fallback)
   - Binder: `PlatformMT5_Bind()` (calls `g_mt5_adapter.ResetCaches()` and binds `g_mt5_adapter`, `g_mt5_log_sink`, `g_mt5_state_store`)
 - **`Brokers/AMPFuturesBlock.mqh`** (Optional Bucket 2 broker plugin extending `CPlatformAdapterDecorator`):
   - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, use_resting_limit_tp=false, expiry_block_days=3, expiry_flatten_hours=24`
@@ -223,4 +224,4 @@ enum ExitReason {
   - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (7 overrides; extracted `FindPositionByKey` & `MakeTPDeferred`, lazy `CanMutateSymbol` in `GetOpenPositions`, duplicate-TP dedup, flipped-side cancel-only, Kill/session guards, `OK_AMP_TP_DEFERRED`, `AMP_TP_UPDATED`, scoped orphan pruning), `AMP_Bind(amp)`, `AMP_Unbind()`
 - **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`91` non-group inputs, down from `105`: `6` `"HH:MM"` Market strings + `8` AMP inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
-- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.40`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)
+- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)

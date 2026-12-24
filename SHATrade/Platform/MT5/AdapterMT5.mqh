@@ -359,6 +359,7 @@ private:
    string m_sess_sym;
    long   m_sess_min_key;
    bool   m_sess_open;
+   bool   m_last_read_ok;
 
    void ConvertRatesToBars(const MqlRates &raw[], const int count, Bar &bars[])
      {
@@ -387,6 +388,7 @@ public:
       m_sess_sym     = "";
       m_sess_min_key = -1;
       m_sess_open    = false;
+      m_last_read_ok = true;
      }
 
    bool GetSymbolMeta(const string symbol, SymbolMeta &out)
@@ -523,8 +525,8 @@ public:
          now = TimeCurrent();
       if(now <= 0)
         {
-         out_open = true;
-         return(true);
+         out_open = false;
+         return(false);
         }
 
       const long min_key = (long)now / 60;
@@ -705,7 +707,7 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "INVALID_REQUEST");
          return(out.ret);
         }
-      if(req.kind == OK_StopLimit)
+      if(req.kind != OK_Market && req.kind != OK_Limit && req.kind != OK_Stop)
         {
          out.ret = RetMake(RC_FATAL, 0, "UNSUPPORTED_ORDER_TYPE");
          return(out.ret);
@@ -716,7 +718,7 @@ public:
          return(out.ret);
         }
       const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
-      if(is_pending && (!TSB::IsFinite(req.price) || req.price <= 0.0))
+      if(!TSB::IsFinite(req.price) || req.price < 0.0 || (is_pending && req.price <= 0.0))
         {
          out.ret = RetMake(RC_FATAL, 0, "INVALID_PRICE");
          return(out.ret);
@@ -894,6 +896,14 @@ public:
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
+      m_last_read_ok = true;
+      if(!IsConnected())
+        {
+         m_last_read_ok = false;
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       const int total = PositionsTotal();
       if(total <= 0)
         {
@@ -908,7 +918,10 @@ public:
         {
          const ulong ticket = PositionGetTicket(i);
          if(ticket == 0)
+           {
+            m_last_read_ok = false;
             continue;
+           }
 
          const string sym = PositionGetString(POSITION_SYMBOL);
          if(symbol_filter != "" && sym != symbol_filter)
@@ -941,6 +954,14 @@ public:
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
+      m_last_read_ok = true;
+      if(!IsConnected())
+        {
+         m_last_read_ok = false;
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       const int total = OrdersTotal();
       if(total <= 0)
         {
@@ -955,7 +976,10 @@ public:
         {
          const ulong ticket = OrderGetTicket(i);
          if(ticket == 0)
+           {
+            m_last_read_ok = false;
             continue;
+           }
 
          const string sym = OrderGetString(ORDER_SYMBOL);
          if(symbol_filter != "" && sym != symbol_filter)
@@ -1059,6 +1083,11 @@ public:
    int GetLastErrorCode()
      {
       return(GetLastError());
+     }
+
+   bool LastReadOk()
+     {
+      return(m_last_read_ok);
      }
   };
 

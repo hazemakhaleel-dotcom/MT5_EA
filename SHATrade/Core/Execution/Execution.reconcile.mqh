@@ -591,6 +591,8 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
    ArrayResize(g_oms_deferred, 0);
    const int n = ArraySize(in);
    int dropped = 0;
+   int deduped = 0;
+   int unresolved_kept = 0;
    for(int i = 0; i < n; ++i)
      {
       const DeferredBracket d = in[i];
@@ -611,20 +613,29 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
          if(existing >= 0)
            {
             g_oms_deferred[existing] = d; // Keep-last: newer persisted state supersedes older row.
+            deduped++;
             continue;
            }
+        }
+      else if(unresolved_kept >= 16)
+        {
+         dropped++;
+         continue;
         }
       if(ArraySize(g_oms_deferred) >= 64)
         {
          dropped++;
          continue;
         }
+      if(d.ticket == 0)
+         unresolved_kept++;
       const int sz = ArraySize(g_oms_deferred);
       ArrayResize(g_oms_deferred, sz + 1);
       g_oms_deferred[sz] = d;
      }
-   if(dropped > 0)
-      Kernel_Log("DEFER_RESTORE_SKIP", StringFormat("dropped=%d restored=%d", dropped, ArraySize(g_oms_deferred)));
+   if(dropped > 0 || deduped > 0)
+      Kernel_Log("DEFER_RESTORE_SKIP", StringFormat("dropped=%d deduped=%d restored=%d", dropped, deduped, ArraySize(g_oms_deferred)));
+   g_oms_dirty = true;
    g_oms_deferred_rev++;
   }
 
