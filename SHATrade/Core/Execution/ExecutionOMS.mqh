@@ -422,8 +422,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    const int max_attempts = MathMax(1, pol.max_retries + 1);
    SendResult last_res;
-   double sent_expected_px = 0.0;
-   bool   recovered_net_add = false;
+   double sent_expected_px   = 0.0;
+   bool   recovered_net_add  = false;
+   bool   had_ambiguous_send = false;
 
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
@@ -461,6 +462,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
          break;
 
+      if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
+         had_ambiguous_send = true;
+
       // P0-1: Always attempt post-retry recovery on EVERY RC_RETRYABLE send, including the final attempt.
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
 
@@ -469,16 +473,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, report.ret,
                                    defer_bracket, recovered_net_add))
-         break;
-
-      if(attempt >= max_attempts)
         {
-         // Only mark unknown_outcome on ambiguous transport errors (TIMEOUT=10012, CONNECTION=10031, or 0).
-         // Deterministic broker rejections (REQUOTE, PRICE_CHANGED, etc.) remain safe to re-queue.
-         if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
-            report.unknown_outcome = true;
+         had_ambiguous_send = false;
          break;
         }
+
+      if(attempt >= max_attempts)
+         break;
 
       if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
          break;
@@ -516,9 +517,11 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    if(report.ret.code != RC_OK)
      {
-      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d msg=%s",
+      if(had_ambiguous_send)
+         report.unknown_outcome = true;
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d unk=%d msg=%s",
                  req.sig.symbol, TSB::RCToString(report.ret.code), report.ret.last_error,
-                 report.attempts, report.ret.msg));
+                 report.attempts, (report.unknown_outcome ? 1 : 0), report.ret.msg));
       return(report);
      }
 

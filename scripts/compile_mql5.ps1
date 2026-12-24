@@ -4,7 +4,7 @@
 .DESCRIPTION
     Works both locally on Windows (auto-detecting MetaTrader 5 installation) and
     in GitHub Actions (windows-latest). Decodes MetaEditor's UTF-16LE compile logs,
-    enforces 0 errors (and 0 warnings when -StrictWarnings is enabled), and verifies
+    enforces 0 errors (and 0 warnings unless -AllowWarnings is passed), and verifies
     that every .ex5 binary was produced.
 #>
 [CmdletBinding()]
@@ -72,7 +72,7 @@ function Read-MetaEditorLog {
 
 $repoRoot   = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $metaEditor = Resolve-MetaEditor -ExplicitPath $MetaEditorPath
-$mql5Root   = Resolve-IncludeRoot -ExplicitRoot $IncludeRoot -EditorExe $metaEditor
+$mql5Root   = (Resolve-IncludeRoot -ExplicitRoot $IncludeRoot -EditorExe $metaEditor).TrimEnd('\')
 
 Write-Host "MetaEditor : $metaEditor"
 Write-Host "MQL5 Root  : $mql5Root"
@@ -81,7 +81,7 @@ Write-Host "Repo Root  : $repoRoot"
 $targets = @(
     (Join-Path $repoRoot "SHATrade\Platform\MT5\Main.mq5")
 )
-$scriptFiles = Get-ChildItem -Path (Join-Path $repoRoot "SHATrade\Scripts") -Filter "*.mq5" |
+$scriptFiles = Get-ChildItem -Path (Join-Path $repoRoot "SHATrade\Scripts") -Filter "*.mq5" -File -ErrorAction Stop |
     Sort-Object Name |
     Select-Object -ExpandProperty FullName
 $targets += $scriptFiles
@@ -89,42 +89,47 @@ $targets += $scriptFiles
 $failed = 0
 $passed = 0
 
+$logTempDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+
 foreach ($src in $targets) {
     $rel  = $src.Substring($repoRoot.Length + 1)
     $ex5  = [System.IO.Path]::ChangeExtension($src, ".ex5")
-    $log  = [System.IO.Path]::ChangeExtension($src, ".compile.log")
+    $safeName = ($rel -replace '[\\/:\s]+', '_')
+    $log  = Join-Path $logTempDir ("shatrade_" + $safeName + ".compile.log")
 
-    if (Test-Path -LiteralPath $ex5) { Remove-Item -LiteralPath $ex5 -Force }
-    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+    try {
+        if (Test-Path -LiteralPath $ex5) { Remove-Item -LiteralPath $ex5 -Force }
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
 
-    $argList = "/compile:`"$src`" /inc:`"$mql5Root`" /log:`"$log`""
-    $proc = Start-Process -FilePath $metaEditor -ArgumentList $argList -Wait -PassThru -NoNewWindow
+        $argList = "/compile:`"$src`" /inc:`"$mql5Root`" /log:`"$log`""
+        $proc = Start-Process -FilePath $metaEditor -ArgumentList $argList -Wait -PassThru -NoNewWindow
 
-    $logText = Read-MetaEditorLog -LogPath $log
-    $errors = -1
-    $warnings = -1
-    if ($logText -match "Result:\s*(\d+)\s+errors?,\s*(\d+)\s+warnings?") {
-        $errors   = [int]$Matches[1]
-        $warnings = [int]$Matches[2]
-    }
-
-    $ex5Exists = Test-Path -LiteralPath $ex5
-    $ok = ($errors -eq 0) -and $ex5Exists -and ($AllowWarnings.IsPresent -or $warnings -eq 0)
-
-    if ($ok) {
-        Write-Host "[MQL5 PASS] $rel (0 errors, $warnings warnings)" -ForegroundColor Green
-        $passed++
-    } else {
-        Write-Host "[MQL5 FAIL] $rel (exit=$($proc.ExitCode), errors=$errors, warnings=$warnings, ex5=$ex5Exists)" -ForegroundColor Red
-        if ($logText) {
-            Write-Host $logText
+        $logText = Read-MetaEditorLog -LogPath $log
+        $errors = -1
+        $warnings = -1
+        if ($logText -match "Result:\s*(\d+)\s+errors?,\s*(\d+)\s+warnings?") {
+            $errors   = [int]$Matches[1]
+            $warnings = [int]$Matches[2]
         }
-        $failed++
-    }
 
-    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-    if (-not $KeepBinaries.IsPresent -and (Test-Path -LiteralPath $ex5)) {
-        Remove-Item -LiteralPath $ex5 -Force
+        $ex5Exists = Test-Path -LiteralPath $ex5
+        $ok = ($errors -eq 0) -and $ex5Exists -and ($AllowWarnings.IsPresent -or $warnings -eq 0)
+
+        if ($ok) {
+            Write-Host "[MQL5 PASS] $rel (0 errors, $warnings warnings)" -ForegroundColor Green
+            $passed++
+        } else {
+            Write-Host "[MQL5 FAIL] $rel (exit=$($proc.ExitCode), errors=$errors, warnings=$warnings, ex5=$ex5Exists)" -ForegroundColor Red
+            if ($logText) {
+                Write-Host $logText
+            }
+            $failed++
+        }
+    } finally {
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
+        if (-not $KeepBinaries.IsPresent -and (Test-Path -LiteralPath $ex5)) {
+            Remove-Item -LiteralPath $ex5 -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

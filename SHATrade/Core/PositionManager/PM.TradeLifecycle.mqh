@@ -66,12 +66,19 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(cfg.modify_throttle_sec > 0 && now > 0 && track.last_modify_time > 0 &&
-      now >= track.last_modify_time &&
-      ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
+   if(now > 0 && track.last_modify_time > 0)
      {
-      dec.skip_reason = PM_SKIP_THROTTLE;
-      return(dec);
+      if(cfg.modify_throttle_sec > 0 && now >= track.last_modify_time &&
+         ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
+        {
+         dec.skip_reason = PM_SKIP_THROTTLE;
+         return(dec);
+        }
+      if(cfg.modify_throttle_sec <= 0 && (long)now < (long)track.last_modify_time)
+        {
+         dec.skip_reason = PM_SKIP_THROTTLE;
+         return(dec);
+        }
      }
 
    if(cfg.max_mod_per_min > 0 && now > 0 && track.mod_window_start > 0 &&
@@ -333,6 +340,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      }
 
    // P1-1: If SL alone is valid while TP is inside StopLevel, attach SL immediately to protect the position.
+   double applied_sl = pos.sl;
    if(bchk == BRK_CHK_DEFER && sl > 0.0 && tp > 0.0 && pos.sl <= 0.0)
      {
       if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
@@ -340,14 +348,18 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         {
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp);
          if(sl_mod.code == RC_OK)
+           {
+            applied_sl = sl;
+            Exec_SyncCachedSL(pkey, sl);
             Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+           }
         }
      }
 
    // P1-1: Legal StopLevel waits (BRK_CHK_DEFER) are NOT broker failures and must not trip emergency market flatten.
    if(bchk == BRK_CHK_DEFER)
      {
-      Exec_UpdateBracketRearmState(pkey, false, pos.sl, pos.tp, now, false);
+      Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, false);
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
      }
 

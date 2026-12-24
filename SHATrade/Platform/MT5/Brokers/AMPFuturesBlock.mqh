@@ -385,21 +385,33 @@ public:
      {
       if(!HasInner())
          return(RetMake(RC_FATAL, 0, "AMP_NO_INNER"));
+      ulong pos_key = ticket;
+      bool  tp_cancel_failed = false;
       if(m_cfg.enabled && m_cfg.use_resting_limit_tp)
         {
          PositionInfo pos;
-         const ulong pos_key = (FindPositionByKey("", ticket, pos) ? TSB::PositionKey(pos) : ticket);
+         pos_key = (FindPositionByKey("", ticket, pos) ? TSB::PositionKey(pos) : ticket);
          bool dummy = false;
          const RetInfo cr = CancelTPOrdersForKeys(pos_key, ticket, dummy);
          if(cr.code != RC_OK && cr.code != RC_SKIPPED)
            {
+            tp_cancel_failed = true;
             // Never block an emergency/SL/Kill position close on a stuck resting TP cancel;
-            // orphan TP pruning in GetOpenPositions will clean up once the position is closed.
+            // retry cancel immediately after close and rely on orphan TP pruning if still stuck.
             Kernel_Log("AMP_TP_CANCEL_FAIL", StringFormat("ticket=%llu rc=%s msg=%s",
                        ticket, TSB::RCToString(cr.code), cr.msg));
            }
         }
-      return(m_inner.ClosePosition(ticket, deviation_pts));
+      const RetInfo close_ret = m_inner.ClosePosition(ticket, deviation_pts);
+      if(tp_cancel_failed && m_cfg.enabled && m_cfg.use_resting_limit_tp)
+        {
+         bool dummy2 = false;
+         const RetInfo cr2 = CancelTPOrdersForKeys(pos_key, ticket, dummy2);
+         if(cr2.code != RC_OK && cr2.code != RC_SKIPPED)
+            Kernel_Log("AMP_TP_ORPHAN_ALERT", StringFormat("ticket=%llu rc=%s msg=%s",
+                       ticket, TSB::RCToString(cr2.code), cr2.msg));
+        }
+      return(close_ret);
      }
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])

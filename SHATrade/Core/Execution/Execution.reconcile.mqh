@@ -7,6 +7,7 @@
 
 #include "Execution.types.mqh"
 #include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.logger.mqh"
 
 static PositionInfo    g_oms_positions[];
 static OrderInfo       g_oms_orders[];
@@ -135,6 +136,11 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
             keep = (((long)now_t - (long)g_oms_deferred[i].created_time) < 30);
          else
             keep = (g_oms_deferred[i].prune_ticks < 60);
+         if(!keep)
+            Kernel_Log("DEFER_UNRESOLVED_EXPIRED",
+                       StringFormat("sym=%s magic=%llu long=%d",
+                                    g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
+                                    (g_oms_deferred[i].is_long ? 1 : 0)));
         }
       if(keep)
         {
@@ -235,7 +241,7 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
       double sl_at_defer = 0.0;
       double tp_at_defer = 0.0;
-      if(def_idx < 0 && (idx < 0 || (broker[b].sl <= 0.0 && broker[b].tp <= 0.0)))
+      if(def_idx < 0 && idx < 0)
         {
          const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
          if(u_idx >= 0)
@@ -244,6 +250,32 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
             g_oms_deferred[def_idx].ticket   = pkey;
             g_oms_deferred[def_idx].failures = 0;
             g_oms_deferred_rev++;
+           }
+        }
+      else if(def_idx < 0 && broker[b].sl <= 0.0 && broker[b].tp <= 0.0)
+        {
+         // Only bind to an already-cached naked position if no newly adopted broker row matches the same key.
+         bool has_newer_adopted = false;
+         for(int nb = b + 1; nb < b_count; ++nb)
+           {
+            const ulong nb_key = TSB::PositionKey(broker[nb]);
+            if(broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
+               broker[nb].is_long == broker[b].is_long && Exec_FindCachedPosIndex(cache, nb_key) < 0)
+              {
+               has_newer_adopted = true;
+               break;
+              }
+           }
+         if(!has_newer_adopted)
+           {
+            const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
+            if(u_idx >= 0)
+              {
+               def_idx = u_idx;
+               g_oms_deferred[def_idx].ticket   = pkey;
+               g_oms_deferred[def_idx].failures = 0;
+               g_oms_deferred_rev++;
+              }
            }
         }
       if(def_idx >= 0)
@@ -412,6 +444,13 @@ inline bool Exec_HasOpenExposure(const string symbol = "")
 inline bool Exec_HasCachedTicket(const ulong ticket)
   {
    return(ticket > 0 && Exec_FindCachedPosIndex(g_oms_positions, ticket) >= 0);
+  }
+
+inline void Exec_SyncCachedSL(const ulong pkey, const double sl)
+  {
+   const int idx = Exec_FindCachedPosIndex(g_oms_positions, pkey);
+   if(idx >= 0 && sl > 0.0)
+      g_oms_positions[idx].sl = sl;
   }
 
 // Stores deferred bracket metadata separately so no zeroed skeleton row enters g_oms_positions.

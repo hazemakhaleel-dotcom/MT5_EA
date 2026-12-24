@@ -4,7 +4,7 @@
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
 #property version     "4.40"
-#property description "SHATrade v4.4 Multi-Asset Portable Modular EA"
+#property description "SHATrade v4.5 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
 
@@ -135,17 +135,27 @@ bool ValidateInputs()
   {
    if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
       return(false);
-   if(INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
+   if(!TSB::IsFinite(INP_RiskPerTradePct) || INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
       return(false);
-   if(INP_MinRiskReward < 0.0 || INP_RiskMaxMarginPct < 0.0 || INP_RiskMaxMarginPct > 100.0)
+   if(!TSB::IsFinite(INP_MinRiskReward) || INP_MinRiskReward < 0.0)
       return(false);
-   if(INP_RiskMaxVolumeCap < 0.0 || INP_RiskRoundTurnCost < 0.0)
+   if(!TSB::IsFinite(INP_RiskMinStopPts) || INP_RiskMinStopPts < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskMaxMarginPct) || INP_RiskMaxMarginPct < 0.0 || INP_RiskMaxMarginPct > 100.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskMaxVolumeCap) || INP_RiskMaxVolumeCap < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskRoundTurnCost) || INP_RiskRoundTurnCost < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
       return(false);
    if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0)
       return(false);
    if(INP_EntryEnableEMA && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
       return(false);
-   if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 || INP_AMPMarginSafetyMult < 1.0))
+   if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||
+      !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 ||
+      !TSB::IsFinite(INP_AMPMinMarginPerCtr) || INP_AMPMinMarginPerCtr < 0.0))
       return(false);
    return(true);
   }

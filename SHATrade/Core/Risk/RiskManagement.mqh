@@ -112,7 +112,7 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
-   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
    const double entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
    const double sl    = TSB::NormalizePrice(sig.sl_price, tick_size, meta.digits);
    const double tp    = (sig.tp_price > 0.0 ? TSB::NormalizePrice(sig.tp_price, tick_size, meta.digits) : 0.0);
@@ -228,15 +228,15 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
    if(floored > max_lot)
       floored = TSB::FloorToStep(max_lot, step);
 
-   if((floored + 1e-12) < min_lot)
+   if(!TSB::IsFinite(floored) || !TSB::IsFinite(risk_per_lot) || !TSB::IsFinite(ticks_to_stop))
      {
-      decision.ret = RetMake(RC_SKIPPED, 0, "SIZE_BELOW_MIN");
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
       return(decision);
      }
 
-   if(!TSB::IsFinite(floored) || !TSB::IsFinite(risk_per_lot) || floored <= 0.0)
+   if((floored + 1e-12) < min_lot || floored <= 0.0)
      {
-      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      decision.ret = RetMake(RC_SKIPPED, 0, "SIZE_BELOW_MIN");
       return(decision);
      }
    decision.lots        = NormalizeDouble(floored, TSB::StepDigits(step));
@@ -252,18 +252,21 @@ inline double Risk_CalcStopRiskAmount(const double volume,
                                       const SymbolMeta &meta,
                                       const double rt_cost_per_lot = 0.0)
   {
+   if(!TSB::IsFinite(volume) || !TSB::IsFinite(open_px) || !TSB::IsFinite(sl_px) || !TSB::IsFinite(rt_cost_per_lot))
+      return(-1.0);
    if(volume <= 0.0 || open_px <= 0.0 || sl_px <= 0.0)
       return(0.0);
    // SL at or past break-even carries zero initial downside stop risk.
    const bool loss_side = (is_long ? (sl_px < open_px) : (sl_px > open_px));
    if(!loss_side)
       return(0.0);
-   const double tick_size = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-   const double tick_val  = (meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
-   if(tick_size <= 0.0 || tick_val <= 0.0)
-      return(0.0);
+   const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double tick_val  = (TSB::IsFinite(meta.tick_value_loss) && meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(!TSB::IsFinite(tick_size) || tick_size <= 0.0 || !TSB::IsFinite(tick_val) || tick_val <= 0.0)
+      return(-1.0);
    const double stop_dist = MathAbs(open_px - sl_px);
-   return(volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot)));
+   const double risk_amt  = volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot));
+   return(TSB::IsFinite(risk_amt) ? risk_amt : -1.0);
   }
 
 inline double Risk_CalcPositionRiskAmount(const PositionInfo &pos,
@@ -301,7 +304,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
 
    if(rc.max_margin_usage_pct > 0.0)
      {
-      if(rc.margin_free <= 0.0)
+      if(!TSB::IsFinite(rc.margin_free) || rc.margin_free <= 0.0)
         {
          decision.lots        = 0.0;
          decision.risk_amount = 0.0;
@@ -309,12 +312,12 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          return(decision);
         }
 
-      const double tick_size  = (meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+      const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
       const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
-      const double max_margin = (margin_budget_override >= 0.0
+      const double max_margin = (TSB::IsFinite(margin_budget_override) && margin_budget_override >= 0.0
                                  ? MathMin(margin_budget_override, rc.margin_free)
                                  : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
-      if(max_margin <= 0.0)
+      if(!TSB::IsFinite(max_margin) || max_margin <= 0.0)
         {
          decision.lots        = 0.0;
          decision.risk_amount = 0.0;
@@ -354,8 +357,21 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          decision.lots = NormalizeDouble(floored, TSB::StepDigits(step));
          // P1-11: Re-verify actual broker margin at final scaled volume.
          double recheck_margin = 0.0;
-         if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, recheck_margin) ||
-            !TSB::IsFinite(recheck_margin) || recheck_margin < 0.0 || recheck_margin > (max_margin + 1e-6))
+         if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, recheck_margin))
+           {
+            decision.lots        = 0.0;
+            decision.risk_amount = 0.0;
+            decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+            return(decision);
+           }
+         if(!TSB::IsFinite(recheck_margin) || recheck_margin < 0.0)
+           {
+            decision.lots        = 0.0;
+            decision.risk_amount = 0.0;
+            decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_INVALID");
+            return(decision);
+           }
+         if(recheck_margin > (max_margin + 1e-6))
            {
             decision.lots        = 0.0;
             decision.risk_amount = 0.0;

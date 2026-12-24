@@ -355,8 +355,11 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
    out.ask          = tick.ask;
    out.last         = tick.last;
    out.latency_ms   = tick.latency_ms;
-   out.spread_pts   = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
-   out.spread_units = (dist_unit > 0.0 ? (tick.ask - tick.bid) / dist_unit : out.spread_pts);
+   const bool finite_quote = (TSB::IsFinite(tick.bid) && TSB::IsFinite(tick.ask));
+   out.spread_pts   = (finite_quote && TSB::IsFinite(out.meta.point) && out.meta.point > 0.0
+                       ? TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point) : 0.0);
+   out.spread_units = (finite_quote && TSB::IsFinite(dist_unit) && dist_unit > 0.0
+                       ? ((tick.ask - tick.bid) / dist_unit) : out.spread_pts);
    if(g_cycle_cache_active && g_cycle_mode_valid)
      {
       out.account_mode = g_cycle_mode;
@@ -390,7 +393,7 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
         }
      }
 
-   out.data_valid = (tick.valid && TSB::IsFinite(tick.bid) && TSB::IsFinite(tick.ask) &&
+   out.data_valid = (tick.valid && finite_quote && TSB::IsFinite(out.meta.point) &&
                      tick.bid > 0.0 && tick.ask >= tick.bid && out.meta.point > 0.0 && !stale);
    return(true);
   }

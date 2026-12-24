@@ -20,7 +20,10 @@ namespace TSB
          return(0.0);
       if(!IsFinite(step) || step <= 0.0)
          return(value);
-      return(MathRound(value / step) * step);
+      const double ratio = value / step;
+      if(!IsFinite(ratio))
+         return(0.0);
+      return(MathRound(ratio) * step);
      }
 
    // Floors toward zero for non-negative values so lot sizing never exceeds risk cap.
@@ -31,6 +34,8 @@ namespace TSB
       if(!IsFinite(step) || step <= 0.0)
          return(value);
       const double ratio = value / step;
+      if(!IsFinite(ratio))
+         return(0.0);
       const double eps   = MathMin(1e-9, MathMax(1e-12, ratio * 1e-12));
       return(MathFloor(ratio + eps) * step);
      }
@@ -77,6 +82,8 @@ namespace TSB
 
    inline double Clamp(const double value, const double lo, const double hi)
      {
+      if(!IsFinite(value))
+         return(lo);
       if(value < lo)
          return(lo);
       if(value > hi)

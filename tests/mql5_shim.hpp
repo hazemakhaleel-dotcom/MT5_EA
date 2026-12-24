@@ -67,7 +67,7 @@ template <typename T>
 inline int ArraySize(const MqlArray<T>& a) { return a.size(); }
 
 template <typename T>
-inline int ArrayResize(MqlArray<T>& a, int new_size) { return a.resize(new_size); }
+inline int ArrayResize(MqlArray<T>& a, int new_size, int /*reserve_size*/ = 0) { return a.resize(new_size); }
 
 template <typename T>
 inline bool ArraySetAsSeries(MqlArray<T>& a, bool flag) {
@@ -1362,9 +1362,11 @@ public:
         if (forced != 0) {
             m_ret = forced;
             if (forced == TRADE_RETCODE_DONE) {
+                bool found = false;
                 for (auto& p : g_env().positions) {
-                    if (p.ticket == ticket) { p.sl = sl; p.tp = tp; break; }
+                    if (p.ticket == ticket) { p.sl = sl; p.tp = tp; found = true; break; }
                 }
+                if (!found) { m_ret = TRADE_RETCODE_NO_CHANGES; return false; }
                 return true;
             }
             return false;

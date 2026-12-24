@@ -107,7 +107,6 @@ inline void Kernel_QueueRetrySignal(const EntrySignal &sig, const datetime bar_t
      }
    if(g_kernel_retry_count >= 3)
       return;
-   g_kernel_retry_count++;
    int rq = ArraySize(g_kernel_retry_signals);
    Kernel_MergeSignal(g_kernel_retry_signals, rq, sig);
   }
@@ -376,7 +375,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(pm_res.exits_executed > 0 && !pm_res.reverse_requested)
      {
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar = 0;
+      g_kernel_retry_bar   = 0;
+      g_kernel_retry_count = 0;
       if(cur_bar_time > 0)
         {
          g_kernel_last_entry_bar = cur_bar_time;
@@ -465,6 +465,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    // Merge same-bar queued retry signals, refreshing market entry/SL/TP to live quotes.
    if(has_retry)
      {
+      g_kernel_retry_count++;
       const int rq = ArraySize(g_kernel_retry_signals);
       for(int qi = 0; qi < rq; ++qi)
         {
@@ -530,7 +531,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
      {
       SymbolMeta emeta;
       if(Market_GetCachedMeta(existing[i].symbol, server_now, emeta))
-         open_risk_amount += Risk_CalcPositionRiskAmount(existing[i], emeta, rt_cost);
+        {
+         const double r_amt = Risk_CalcPositionRiskAmount(existing[i], emeta, rt_cost);
+         if(!TSB::IsFinite(r_amt) || r_amt < 0.0)
+            risk_meta_missing = true;
+         else
+            open_risk_amount += r_amt;
+        }
       else
          risk_meta_missing = true;
      }
@@ -539,7 +546,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
      {
       SymbolMeta pmeta;
       if(Market_GetCachedMeta(pending[i].symbol, server_now, pmeta))
-         open_risk_amount += Risk_CalcOrderRiskAmount(pending[i], pmeta, rt_cost);
+        {
+         const double r_amt = Risk_CalcOrderRiskAmount(pending[i], pmeta, rt_cost);
+         if(!TSB::IsFinite(r_amt) || r_amt < 0.0)
+            risk_meta_missing = true;
+         else
+            open_risk_amount += r_amt;
+        }
       else
          risk_meta_missing = true;
      }

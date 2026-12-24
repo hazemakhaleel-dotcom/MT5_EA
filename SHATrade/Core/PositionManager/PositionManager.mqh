@@ -29,11 +29,74 @@ static int             g_pm_fb_sec[];
 static bool            g_pm_flatten_latched     = false;
 static ExitReason      g_pm_flatten_reason      = XR_SessionEnd;
 static string          g_pm_flatten_label       = "";
-static ulong           g_pm_naked_audit_ticket  = 0;
+static ulong           g_pm_naked_audit_keys[16];
 
 inline ulong PM_TracksRev()
   {
    return(g_pm_tracks_rev);
+  }
+
+inline void PM_GetFlattenLatch(bool &latched, ExitReason &reason, string &label)
+  {
+   latched = g_pm_flatten_latched;
+   reason  = g_pm_flatten_reason;
+   label   = g_pm_flatten_label;
+  }
+
+inline void PM_RestoreFlattenLatch(const bool latched, const ExitReason reason, const string label)
+  {
+   g_pm_flatten_latched = latched;
+   g_pm_flatten_reason  = reason;
+   g_pm_flatten_label   = label;
+   g_pm_tracks_rev++;
+  }
+
+inline bool PM_HasNakedAuditKey(const ulong pkey)
+  {
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_naked_audit_keys[i] == pkey)
+         return(true);
+     }
+   return(false);
+  }
+
+inline void PM_RecordNakedAuditKey(const ulong pkey)
+  {
+   if(pkey == 0 || PM_HasNakedAuditKey(pkey))
+      return;
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_naked_audit_keys[i] == 0)
+        {
+         g_pm_naked_audit_keys[i] = pkey;
+         return;
+        }
+     }
+   for(int i = 0; i < 15; ++i)
+      g_pm_naked_audit_keys[i] = g_pm_naked_audit_keys[i + 1];
+   g_pm_naked_audit_keys[15] = pkey;
+  }
+
+inline void PM_PruneNakedAuditKeys(const PositionInfo &positions[], const int np)
+  {
+   for(int i = 0; i < 16; ++i)
+     {
+      const ulong k = g_pm_naked_audit_keys[i];
+      if(k == 0)
+         continue;
+      bool alive = false;
+      for(int j = 0; j < np; ++j)
+        {
+         if(TSB::PositionKey(positions[j]) == k && positions[j].sl <= 0.0 && !positions[j].bracket_deferred)
+           {
+            alive = true;
+            break;
+           }
+        }
+      if(!alive)
+         g_pm_naked_audit_keys[i] = 0;
+     }
   }
 
 inline bool PM_IsLossSideSL(const PositionInfo &pos)
@@ -206,7 +269,8 @@ inline void PM_ClearState()
    g_pm_flatten_latched    = false;
    g_pm_flatten_reason     = XR_SessionEnd;
    g_pm_flatten_label      = "";
-   g_pm_naked_audit_ticket = 0;
+   for(int i = 0; i < 16; ++i)
+      g_pm_naked_audit_keys[i] = 0;
    PM_ResetForcedBackoff();
   }
 
@@ -276,16 +340,24 @@ inline bool PM_Step(const string symbol,
       return(true);
      }
    const bool has_exposure = Exec_HasOpenExposure(symbol);
-   if(!has_exposure)
+   if(!has_exposure && g_pm_flatten_latched)
+     {
       g_pm_flatten_latched = false;
+      g_pm_flatten_label   = "";
+      g_pm_tracks_rev++;
+     }
    if(cfg.flatten_on_session_end && mkt.flatten_window_active && has_exposure)
      {
+      if(!g_pm_flatten_latched || g_pm_flatten_reason != XR_SessionEnd)
+         g_pm_tracks_rev++;
       g_pm_flatten_latched = true;
       g_pm_flatten_reason  = XR_SessionEnd;
       g_pm_flatten_label   = "SESSION_CLOSED";
      }
    if(mkt.expiry_flatten_active && has_exposure)
      {
+      if(!g_pm_flatten_latched || g_pm_flatten_reason != XR_ContractExpiry)
+         g_pm_tracks_rev++;
       g_pm_flatten_latched = true;
       g_pm_flatten_reason  = XR_ContractExpiry;
       g_pm_flatten_label   = "CONTRACT_EXPIRING";
@@ -328,6 +400,7 @@ inline bool PM_Step(const string symbol,
    PositionInfo positions[];
    const int np = Exec_GetCachedPositions(symbol, positions);
    PM_PruneTracks();
+   PM_PruneNakedAuditKeys(positions, np);
 
    if(np <= 0)
       return(res.worked);
@@ -341,10 +414,11 @@ inline bool PM_Step(const string symbol,
       PositionInfo pos = positions[i];
       bool skip_trail = false;
 
-      // P0-3: Edge-triggered audit warning if an owned position is naked without deferred tracking.
-      if(!pos.bracket_deferred && pos.sl <= 0.0 && g_pm_naked_audit_ticket != TSB::PositionKey(pos))
+      // P0-3: Edge-triggered per-ticket audit warning if an owned position is naked without deferred tracking.
+      const ulong audit_key = TSB::PositionKey(pos);
+      if(!pos.bracket_deferred && pos.sl <= 0.0 && !PM_HasNakedAuditKey(audit_key))
         {
-         g_pm_naked_audit_ticket = TSB::PositionKey(pos);
+         PM_RecordNakedAuditKey(audit_key);
          Kernel_Log("NAKED_POSITION_AUDIT", StringFormat("sym=%s ticket=%llu magic=%llu",
                     pos.symbol, pos.ticket, pos.magic));
         }
@@ -433,7 +507,9 @@ inline bool PM_Step(const string symbol,
          else if(mod_ret.code != RC_SKIPPED && mod_ret.code != RC_KILL_ACTIVE)
            {
             // P1-18: Throttle repeated trail-modify failures on a protected position so they do not trip ErrorStorm.
-            g_pm_tracks[t_idx].last_modify_time = clock_now;
+            // Enforce a minimum 5s failure backoff even when modify_throttle_sec == 0.
+            g_pm_tracks[t_idx].last_modify_time = (cfg.trail.modify_throttle_sec > 0 ? clock_now : (clock_now + 5));
+            g_pm_tracks_rev++;
             if(pos.sl <= 0.0)
                State_RecordError(mod_ret);
             else

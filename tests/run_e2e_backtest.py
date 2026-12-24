@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.4 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 61 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 86 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 real historical FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import os
@@ -132,7 +132,7 @@ def static_checks(files):
         (r"\bENUM_SYMBOL_\w+\b|\bSYMBOL_TRADE_\w+\b|\bSYMBOL_FILLING_\w+\b", "MT5 symbol enum"),
         (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/position enum"),
         (r"\bTRADE_RETCODE_\w+\b|\bTRADE_TRANSACTION_\w+\b", "MT5 trade retcode/transaction enum"),
-        (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
+        (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\bINIT_PARAMETERS_INCORRECT\b|\bINIT_AGENT_NOT_SUITABLE\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
         (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b|\bAMPFutures\w*|\bAMP_", "Platform/MT5/AMP symbol"),
         (r"\bPlatform/MT5\b", "Platform/MT5 path"),
     ]
@@ -644,7 +644,7 @@ struct CDummyBreakoutStrategy : public IStrategy {
 };
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running 81 E2E Kernel stress, regression & portability scenarios...\n");
+    std::printf("[SCENARIO] Running 86 E2E Kernel stress, regression & portability scenarios...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -3675,10 +3675,12 @@ static void RunScenarios() {
         MarketSnapshot m73; Market_Snapshot("EURUSD", m73);
         bool em73 = false;
         RetInfo r73 = PM_RearmBrackets(g_oms_positions[0], m73, g_env().server_time + 5, 2, 0, em73);
-        ECheck(!em73 && r73.code == RC_SKIPPED &&
+        ECheck(!em73 && r73.code == RC_SKIPPED && r73.msg == "BRACKET_REARM_PENDING" &&
                MathAbs(g_env().positions[0].sl - 1.09900) < 1e-6 &&
+               MathAbs(g_env().positions[0].tp) < 1e-9 &&
+               MathAbs(g_oms_positions[0].sl - 1.09900) < 1e-6 &&
                g_oms_positions[0].bracket_rearm_failures == 0,
-               "E2E-73: P1-1 valid SL attaches immediately while TP waits inside StopLevel");
+               "E2E-73: P1-1 valid SL attaches & syncs cache immediately while TP waits inside StopLevel");
     }
 
     // 74. P1-3 Regression: ExecReport populates volume_requested, partial_fill, and raw_retcode on DONE_PARTIAL.
@@ -3835,8 +3837,15 @@ static void RunScenarios() {
         PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 5, pmc78, res78); // throttled within 30s
         int mods_t2 = g_env().modify_calls;
         PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 35, pmc78, res78); // 2nd failure after cooldown
-        ECheck(mods_t1 == 1 && mods_t2 == 1 && !State_HasHealth((uint)HF_ErrorStorm),
-               "E2E-78: P1-18 protected trail-modify failures throttle retries and do not trip HF_ErrorStorm");
+        int mods_t3 = g_env().modify_calls;
+        pmc78.trail.modify_throttle_sec = 0;
+        g_env().modify_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 100, pmc78, res78);
+        int mods_z1 = g_env().modify_calls;
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 102, pmc78, res78); // min 5s failure backoff blocks
+        int mods_z2 = g_env().modify_calls;
+        ECheck(mods_t1 == 1 && mods_t2 == 1 && mods_t3 == 2 && mods_z1 == 3 && mods_z2 == 3 && !State_HasHealth((uint)HF_ErrorStorm),
+               "E2E-78: P1-18 protected trail-modify failures throttle retries (incl. throttle=0 5s backoff) without ErrorStorm");
     }
 
     // 79. Section 11 Regression: Same-bar retry cap (max 3) & IsSessionOpen failure defaults broker_session_open=true.
@@ -3937,9 +3946,243 @@ static void RunScenarios() {
         INP_AMPServerToCTOffsetMin = 0; INP_AMPMarginSafetyMult = 0.5;
         bool bad_mult = (OnInit() == INIT_PARAMETERS_INCORRECT);
         INP_AMPEnable = sav_amp; INP_AMPServerToCTOffsetMin = sav_off; INP_AMPMarginSafetyMult = sav_mult;
+        double sav_r = INP_RiskPerTradePct, sav_rr = INP_MinRiskReward, sav_or = INP_PortfolioMaxOpenRiskPct;
+        INP_RiskPerTradePct = std::numeric_limits<double>::quiet_NaN();
+        bool bad_nan_risk = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_RiskPerTradePct = sav_r;
+        INP_MinRiskReward = -1.0;
+        bool bad_neg_rr = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_MinRiskReward = sav_rr;
+        INP_PortfolioMaxOpenRiskPct = -2.0;
+        bool bad_neg_or = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_PortfolioMaxOpenRiskPct = sav_or;
+        g_env().modify_retcode_queue = { TRADE_RETCODE_DONE };
+        RetInfo rm_missing = Platform_ModifyPosition(999999, 1.09800, 1.10500);
+        bool missing_mod_fails = (rm_missing.code != RC_OK);
 
-        ECheck(doy_one_based && forced_done_applies && bad_ema && bad_mrg && bad_off && bad_mult,
-               "E2E-81: shim 1-based day_of_year, forced DONE PositionModify applies SL/TP & ValidateInputs matrix");
+        ECheck(doy_one_based && forced_done_applies && missing_mod_fails &&
+               bad_ema && bad_mrg && bad_off && bad_mult && bad_nan_risk && bad_neg_rr && bad_neg_or,
+               "E2E-81: shim 1-based day_of_year, forced DONE PositionModify & full ValidateInputs NaN/range matrix");
+    }
+
+    // 82. Review Fix Regression: LAST_ENTRY_BAR dirty-save without rev bump, missing CRC rejected as SLS_CORRUPT,
+    //     and FLATTEN_LATCH persisted across restart while broker_closed.
+    {
+        struct CMemStore82 : public IStateStore {
+            std::map<string, string> kv;
+            bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
+            bool Load(const string key, string& payload) override {
+                auto it = kv.find(key); if (it == kv.end()) return false;
+                payload = it->second; return true;
+            }
+            bool Remove(const string key) override { return kv.erase(key) > 0; }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        CMemStore82 st82; StateStore_Set(&st82);
+        Kernel_ResetStateSaveCache();
+        StateConfig sc82; sc82.Reset();
+        State_Init(sc82, 10000.0, g_env().server_time);
+        PM_ClearState(); Exec_ClearCache();
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, 0, 0);
+        // Now change ONLY last_entry_bar (no State/PM/Defer rev bump) and call non-forced save
+        datetime bar82 = 1735689600;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, bar82, 0);
+        datetime out_le = 0, out_nr = 0;
+        StateLoadStatus ls_ok = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+        bool bar_persisted = (ls_ok == SLS_LOADED && out_le == bar82);
+
+        // Strip CRC= line -> must be rejected as SLS_CORRUPT
+        string skey82 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+        string raw82 = st82.kv[skey82];
+        size_t cpos = raw82.find("CRC=");
+        size_t epos = raw82.find("END=1");
+        if (cpos != string::npos && epos != string::npos && epos > cpos)
+            st82.kv[skey82] = raw82.substr(0, cpos) + raw82.substr(epos);
+        StateLoadStatus ls_nocrc = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+
+        // Persist FLATTEN_LATCH across restart
+        PM_RestoreFlattenLatch(true, XR_SessionEnd, "SESSION_CLOSED");
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, bar82, 0);
+        PM_ClearState();
+        StateLoadStatus ls_fl = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+        bool fl_latched = false; ExitReason fl_r = XR_None; string fl_l = "";
+        PM_GetFlattenLatch(fl_latched, fl_r, fl_l);
+        StateStore_Clear();
+        ECheck(bar_persisted && ls_nocrc == SLS_CORRUPT && ls_fl == SLS_LOADED && fl_latched && fl_r == XR_SessionEnd,
+               "E2E-82: LAST_ENTRY_BAR dirty-saves, missing CRC returns SLS_CORRUPT, FLATTEN_LATCH persists across restart");
+    }
+
+    // 83. Review Fix Regression: Multi-position NAKED_POSITION_AUDIT logs once per ticket (no ping-pong spam),
+    //     and Exec_PlaceEntry preserves unknown_outcome=true when attempt 1 timed out and attempt 2 aborted pre-send.
+    {
+        struct CAuditSink83 : public ILogSink {
+            int hits = 0;
+            bool Open(const string, const bool) override { return true; }
+            void Write(const string, const string, const string ev, const string) override {
+                if (ev == "NAKED_POSITION_AUDIT") hits++;
+            }
+            void Close() override {}
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        CAuditSink83 sink83; Logger_SetSink(&sink83); Logger_Init("T83", true);
+        MockPos p83a; p83a.ticket = 8301; p83a.position_id = 8301; p83a.symbol = "EURUSD";
+        p83a.type = POSITION_TYPE_BUY; p83a.volume = 0.10; p83a.open_price = 1.10000; p83a.sl = 0.0; p83a.magic = TSB_MAGIC_BASE + 1;
+        MockPos p83b = p83a; p83b.ticket = 8302; p83b.position_id = 8302;
+        g_env().positions.push_back(p83a); g_env().positions.push_back(p83b);
+        ReconcileReport rr83; Exec_Reconcile(rr83);
+        MarketSnapshot m83; Market_Snapshot("EURUSD", m83, g_env().server_time);
+        PMConfig pmc83; pmc83.Reset(); pmc83.trail.mode = PM_TRAIL_NONE;
+        PMStepResult res83;
+        for (int k = 0; k < 5; ++k) PM_Step("EURUSD", TF_H1, m83, g_env().server_time + k, pmc83, res83);
+        Logger_Deinit(); Logger_ClearSink();
+
+        // Attempt 1 TIMEOUT (10012), then wide spread before attempt 2 -> unknown_outcome must still be true!
+        struct CWideAfterSend83 : public CPlatformAdapterDecorator {
+            bool GetTick(const string s, TickInfo& o) override {
+                bool ok = m_inner->GetTick(s, o);
+                if (g_env().send_calls >= 1) o.ask = o.bid + 0.01000; // 1000 pts wide spread
+                return ok;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        IPlatformAdapter* orig83 = g_platform_adapter;
+        CWideAfterSend83 dec83; dec83.SetInner(orig83); Platform_SetAdapter(GetPointer(dec83));
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        ExecPolicy ep83; ep83.Reset(); ep83.max_retries = 2; ep83.max_spread_pts = 50.0; ep83.retry_backoff_ms = 0;
+        Exec_SetPolicy(ep83);
+        ExecRequest req83; req83.Reset(); req83.sig.symbol = "EURUSD"; req83.sig.side = ES_Long;
+        req83.sig.order_kind = OK_Market; req83.lots = 0.10; req83.sl = 1.09800; req83.tp = 1.10400; req83.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep83 = Exec_PlaceEntry(ep83, req83);
+        Platform_SetAdapter(orig83);
+        ECheck(sink83.hits == 2 && rep83.ret.code != RC_OK && rep83.unknown_outcome,
+               "E2E-83: multi-pos NAKED_POSITION_AUDIT logs once per ticket & pre-send abort after TIMEOUT preserves unknown_outcome");
+    }
+
+    // 84. Review Fix Regression: Risk NaN/Inf fail-closed matrix (tick_size=+Inf, margin_free=NaN/+Inf,
+    //     open_risk tick_value_loss=NaN, and recheck_margin RPC failure -> RC_RETRYABLE).
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        double pinf = std::numeric_limits<double>::infinity();
+        RiskContext rc84;
+        Risk_Bootstrap(rc84, 1.0, 1.5, 5.0, 25.0, DU_Points, 0.0, false, 4.0, 10000.0, 10000.0);
+        EntrySignal s84; s84.Reset(); s84.symbol = "EURUSD"; s84.side = ES_Long; s84.order_kind = OK_Market;
+        s84.entry_price = 1.10012; s84.sl_price = 1.09812; s84.tp_price = 1.10412;
+
+        SymbolMeta m_inf; Platform_GetSymbolMeta("EURUSD", m_inf);
+        m_inf.tick_size = pinf;
+        SizingDecision d_inf = Risk_BuildOrderWithMeta(rc84, s84, m_inf); // falls back to meta.point, sane lots <= 1.0
+        bool inf_ts_safe = (d_inf.ret.code == RC_OK && d_inf.lots <= 0.60);
+
+        rc84.margin_free = qnan;
+        SizingDecision d_m_nan = Risk_BuildOrder(rc84, s84);
+        rc84.margin_free = pinf;
+        SizingDecision d_m_inf = Risk_BuildOrder(rc84, s84);
+        bool margin_nan_inf_rej = (d_m_nan.ret.code == RC_SKIPPED && d_m_inf.ret.code == RC_SKIPPED);
+
+        SymbolMeta m_nan_tv = m_inf; m_nan_tv.tick_size = 0.00001; m_nan_tv.tick_value_loss = qnan; m_nan_tv.tick_value = qnan;
+        double bad_stop_risk = Risk_CalcStopRiskAmount(0.10, 1.10000, 1.09800, true, m_nan_tv, 0.0);
+        bool stop_risk_sentinel = (bad_stop_risk < 0.0);
+
+        struct CRecheckFail84 : public CPlatformAdapterDecorator {
+            int n = 0;
+            bool CheckMargin(const string, const EntrySide, const double, const double, double& out) override {
+                n++;
+                if (n == 1) { out = 5000.0; return true; } // triggers downscale
+                return false; // RPC failure on recheck -> must return RC_RETRYABLE
+            }
+        };
+        rc84.margin_free = 10000.0;
+        IPlatformAdapter* orig84 = g_platform_adapter;
+        CRecheckFail84 dec84; dec84.SetInner(orig84); Platform_SetAdapter(GetPointer(dec84));
+        SizingDecision d_rpc = Risk_BuildOrder(rc84, s84);
+        Platform_SetAdapter(orig84);
+        ECheck(inf_ts_safe && margin_nan_inf_rej && stop_risk_sentinel && d_rpc.ret.code == RC_RETRYABLE,
+               "E2E-84: Risk guards +Inf tick_size, NaN/+Inf margin_free, NaN open-risk sentinel & recheck RPC RC_RETRYABLE");
+    }
+
+    // 85. Review Fix Regression: Market_Snapshot NaN spread=0, TSB overflow/NaN math, and AMP ClosePosition post-close TP cancel retry.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        g_env().bid = qnan; g_env().ask = 1.10010;
+        MarketSnapshot m85; Market_Snapshot("EURUSD", m85);
+        bool snap_spread_zero = (!m85.data_valid && m85.spread_pts == 0.0 && m85.spread_units == 0.0);
+        bool math_overflow_ok = (TSB::FloorToStep(1e308, 1e-100) == 0.0 &&
+                                 TSB::RoundToStep(1e308, 1e-100) == 0.0 &&
+                                 TSB::Clamp(qnan, 1.0, 5.0) == 1.0);
+
+        // AMP ClosePosition: 1st TP cancel fails -> still closes position AND retries TP cancel after close
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        AMPFuturesConfig ac85; ac85.Reset(); ac85.enabled = true; ac85.use_resting_limit_tp = true;
+        AMP_Bind(ac85);
+        MockPos mp85; mp85.ticket = 8501; mp85.position_id = 8501; mp85.symbol = "MES";
+        mp85.type = POSITION_TYPE_BUY; mp85.volume = 1.0; mp85.open_price = 5000.00; mp85.sl = 4990.00; mp85.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp85);
+        MockOrd mo85; mo85.ticket = 8502; mo85.symbol = "MES"; mo85.type = ORDER_TYPE_SELL_LIMIT;
+        mo85.volume = 1.0; mo85.price_open = 5020.00; mo85.magic = TSB_MAGIC_BASE + 1; mo85.comment = "AMP_TP|8501";
+        g_env().orders.push_back(mo85);
+        g_env().cancel_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
+        RetInfo cl85 = Platform_ClosePosition(8501, 20);
+        bool amp_closed_and_retried = (cl85.code == RC_OK && g_env().positions.empty() && g_env().orders.empty());
+        AMP_Unbind();
+        ECheck(snap_spread_zero && math_overflow_ok && amp_closed_and_retried,
+               "E2E-85: NaN quote spread=0, TSB overflow/NaN Clamp safe, AMP ClosePosition retries stuck TP cancel post-close");
+    }
+
+    // 86. Review Fix Regression: Multi-strategy same-bar retry cap counts retry passes (not per-signal),
+    //     and Exec_ClosePosition returns PARTIAL_CLOSE_REMAINING when partial close leaves volume.
+    {
+        struct CMulti86 : public IEntrySignalBlock {
+            string t; CMulti86(string s) : t(s) {}
+            string Name() override { return t; }
+            int RequiredBars() override { return 0; }
+            void Reset() override {}
+            bool Evaluate(const string s, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
+                o.Reset(); o.symbol = s; o.side = ES_Long; o.order_kind = OK_Market;
+                o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
+                o.strength_0_100 = 80; o.strategy_tag = t; return true;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        SetCrossBars(g_env().server_time, true);
+        Signals_ClearAll();
+        CMulti86 s1("M86_A"), s2("M86_B"), s3("M86_C");
+        Signals_RegisterEntry(&s1); Signals_RegisterEntry(&s2); Signals_RegisterEntry(&s3);
+        KernelConfig kc86; kc86.Reset();
+        kc86.symbol = "EURUSD"; kc86.timeframe = TF_H1; kc86.persist_state = false; kc86.start_paused = false;
+        kc86.entry_on_new_bar_only = true; kc86.portfolio_max_concurrent = 4; kc86.portfolio_max_per_symbol = 4;
+        kc86.portfolio_allow_hedging = true; kc86.exec_pol.max_retries = 0; kc86.state_cfg.error_storm_count = 100;
+        Kernel_Init(kc86);
+        g_env().send_retcode_queue = {
+            TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE,
+            TRADE_RETCODE_DONE,    TRADE_RETCODE_DONE,    TRADE_RETCODE_DONE
+        };
+        Kernel_Tick(); // Tick 1: all 3 REQUOTE -> queued on retry pass 0
+        int pos_t1 = (int)g_env().positions.size();
+        g_env().server_time += 5;
+        Kernel_Tick(); // Tick 2: retry pass 1 fills all 3!
+        int pos_t2 = (int)g_env().positions.size();
+        Kernel_Deinit(0); Signals_ClearAll();
+
+        // Exec_ClosePosition partial close remaining
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep86; ep86.Reset(); ep86.max_retries = 0; ep86.fill_poll_ms = 0;
+        Exec_SetPolicy(ep86);
+        MockPos mp86; mp86.ticket = 8601; mp86.position_id = 8601; mp86.symbol = "EURUSD";
+        mp86.type = POSITION_TYPE_BUY; mp86.volume = 1.00; mp86.open_price = 1.10000; mp86.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp86);
+        g_env().partial_close_once = true;
+        RetInfo cr86 = Exec_ClosePosition(8601, "EURUSD");
+        bool partial_rem = (cr86.code == RC_FATAL && cr86.msg == "PARTIAL_CLOSE_INCOMPLETE" &&
+                            g_env().positions.size() == 1 && MathAbs(g_env().positions[0].volume - 0.50) < 1e-6);
+        ECheck(pos_t1 == 0 && pos_t2 == 3 && partial_rem,
+               "E2E-86: multi-strategy retry cap counts passes (3 strategies retry together) & partial close escalates PARTIAL_CLOSE_INCOMPLETE");
     }
 }
 
