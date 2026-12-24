@@ -33,6 +33,7 @@ struct ExecPolicy
    int              max_retries;
    int              retry_backoff_ms;
    int              fill_poll_ms;
+   bool             allow_deferred_sl;
 
    ExecPolicy()
      {
@@ -48,7 +49,8 @@ struct ExecPolicy
       auto_filling     = true;
       max_retries      = 3;
       retry_backoff_ms = 200;
-      fill_poll_ms     = 2000;
+      fill_poll_ms      = 2000;
+      allow_deferred_sl = true;
      }
   };
 

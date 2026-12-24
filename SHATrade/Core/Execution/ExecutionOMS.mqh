@@ -90,6 +90,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                                       const bool has_bracket,
                                       const double norm_sl,
                                       const double norm_tp,
+                                      const double norm_pending_px,
+                                      const double tick_size,
                                       const AccountMarginMode acct_mode,
                                       const ulong &pre_tickets[],
                                       const ulong &pre_keys[],
@@ -149,19 +151,66 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
    const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
    if(!Platform_LastReadOk())
       return(false);
+   const double px_tol = MathMax(1e-8, (tick_size > 0.0 ? tick_size * 0.5 : 1e-8));
+   int matched_idx   = -1;
+   int matched_count = 0;
    for(int k = 0; k < cur_cnt; ++k)
      {
       if(cur_ord[k].magic == req.magic &&
          cur_ord[k].side == req.sig.side &&
          cur_ord[k].kind == o_kind &&
-         !Exec_TicketInList(pre_order_tickets, cur_ord[k].ticket))
+         !Exec_TicketInList(pre_order_tickets, cur_ord[k].ticket) &&
+         MathAbs(cur_ord[k].volume - req.lots) <= 1e-6 &&
+         MathAbs(cur_ord[k].price_open - norm_pending_px) <= px_tol)
         {
-         last_res.order_ticket  = cur_ord[k].ticket;
-         last_res.price_filled  = cur_ord[k].price_open;
-         last_res.volume_filled = cur_ord[k].volume;
-         out_ret                = RetOk("ORDER_RECOVERED_AFTER_RETRY");
-         return(true);
+         matched_idx = k;
+         matched_count++;
         }
+     }
+   if(matched_count == 1 && matched_idx >= 0)
+     {
+      last_res.order_ticket  = cur_ord[matched_idx].ticket;
+      last_res.price_filled  = cur_ord[matched_idx].price_open;
+      last_res.volume_filled = cur_ord[matched_idx].volume;
+      out_ret                = RetOk("ORDER_RECOVERED_AFTER_RETRY");
+      return(true);
+     }
+   return(false);
+  }
+
+// Polls broker state after an ambiguous send (TIMEOUT/CONNECTION/0) without ever re-sending a 2nd order.
+inline bool Exec_PollAmbiguousRecovery(const ExecPolicy &pol,
+                                       const int max_polls,
+                                       const ExecRequest &req,
+                                       const bool is_long,
+                                       const bool is_pending,
+                                       const OrderKind o_kind,
+                                       const bool has_bracket,
+                                       const double norm_sl,
+                                       const double norm_tp,
+                                       const double norm_pending_px,
+                                       const double tick_size,
+                                       const AccountMarginMode acct_mode,
+                                       const ulong &pre_tickets[],
+                                       const ulong &pre_keys[],
+                                       const double &pre_volumes[],
+                                       const int pre_count,
+                                       const ulong &pre_order_tickets[],
+                                       SendResult &last_res,
+                                       RetInfo &out_ret,
+                                       bool &defer_bracket,
+                                       bool &recovered_net_add)
+  {
+   const int polls = MathMax(1, MathMin(6, max_polls));
+   for(int p = 1; p <= polls; ++p)
+     {
+      Exec_RetryDelay(p, pol.retry_backoff_ms);
+      if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
+                                   norm_sl, norm_tp, norm_pending_px, tick_size, acct_mode,
+                                   pre_tickets, pre_keys, pre_volumes, pre_count,
+                                   pre_order_tickets, last_res, out_ret,
+                                   defer_bracket, recovered_net_add))
+         return(true);
      }
    return(false);
   }
@@ -413,6 +462,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
             defer_sl = (norm_sl > 0.0);
             defer_tp = (norm_tp > 0.0);
            }
+         if(defer_sl && !pol.allow_deferred_sl)
+           {
+            report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_SL_DEFER_DISABLED");
+            Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=BRACKET_SL_DEFER_DISABLED sl=%.5f",
+                       req.sig.symbol, norm_sl));
+            return(report);
+           }
         }
      }
 
@@ -512,19 +568,31 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
          break;
 
+      // P0-01: Ambiguous send (TIMEOUT=10012, CONNECTION=10031, or 0) must NEVER re-submit a 2nd risk-adding order.
+      // Poll broker state for delayed visibility; if still unconfirmed, exit with unknown_outcome=true.
       if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
+        {
          had_ambiguous_send = true;
+         if(Exec_PollAmbiguousRecovery(pol, max_attempts - attempt + 1, req, is_long, is_pending,
+                                       o_kind, has_bracket, norm_sl, norm_tp, norm_pending_px,
+                                       mkt.meta.tick_size, mkt.account_mode,
+                                       pre_tickets, pre_keys, pre_volumes, pre_count,
+                                       pre_order_tickets, last_res, report.ret,
+                                       defer_bracket, recovered_net_add))
+            had_ambiguous_send = false;
+         break;
+        }
 
-      // P0-1: Always attempt post-retry recovery on EVERY RC_RETRYABLE send, including the final attempt.
+      // Definitive retryable rejection (e.g. REQUOTE/PRICE_CHANGED/BUSY): delay & check defensively before retry.
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
 
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
-                                   norm_sl, norm_tp, mkt.account_mode,
+                                   norm_sl, norm_tp, norm_pending_px, mkt.meta.tick_size,
+                                   mkt.account_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, report.ret,
                                    defer_bracket, recovered_net_add))
         {
-         had_ambiguous_send = false;
          break;
         }
 
@@ -565,6 +633,11 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
               {
                defer_sl = (norm_sl > 0.0);
                defer_tp = (norm_tp > 0.0);
+              }
+            if(defer_sl && !pol.allow_deferred_sl)
+              {
+               report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_SL_DEFER_DISABLED_RETRY");
+               break;
               }
            }
         }
@@ -622,13 +695,58 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    return(report);
   }
 
-// Position-modifying operation: rejected immediately when Kill is active.
+// Verifies whether modifying (norm_sl, norm_tp) on ticket is strictly risk-reducing during Kill:
+// requires a fresh live broker read, unchanged TP, protective SL side, and initial or tighter SL.
+inline bool Exec_IsStrictlyRiskReducingSL(const ulong ticket,
+                                          const string symbol,
+                                          const double norm_sl,
+                                          const double norm_tp)
+  {
+   if(ticket == 0 || !TSB::IsFinite(norm_sl) || norm_sl <= 0.0 || !TSB::IsFinite(norm_tp) || norm_tp < 0.0)
+      return(false);
+   PositionInfo live[];
+   const int nl = Platform_GetOpenPositions(symbol, 0, false, live);
+   if(!Platform_LastReadOk())
+      return(false);
+   bool   found   = false;
+   bool   is_long = false;
+   double cur_sl  = 0.0;
+   double cur_tp  = 0.0;
+   string live_sym = symbol;
+   for(int k = 0; k < nl; ++k)
+     {
+      if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == ticket)
+        {
+         found    = true;
+         is_long  = live[k].is_long;
+         cur_sl   = live[k].sl;
+         cur_tp   = live[k].tp;
+         live_sym = (live[k].symbol != "" ? live[k].symbol : symbol);
+         break;
+        }
+     }
+   if(!found)
+      return(false);
+   if(MathAbs(norm_tp - cur_tp) > 1e-9)
+      return(false); // Never alter TP during Kill.
+   if(cur_sl <= 0.0)
+     {
+      MarketSnapshot kmkt;
+      if(!Market_Snapshot(live_sym, kmkt) || !kmkt.data_valid)
+         return(false);
+      return(Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, kmkt) != BRK_CHK_INVALID);
+     }
+   return(is_long ? (norm_sl > cur_sl + 1e-9) : (norm_sl < cur_sl - 1e-9));
+  }
+
+// Position-modifying operation: rejected when Kill is active unless explicitly risk_reducing_only (initial/tighter SL).
 inline RetInfo Exec_AttachOrModify(const ulong ticket,
                                    const string symbol,
                                    const double sl,
-                                   const double tp)
+                                   const double tp,
+                                   const bool risk_reducing_only = false)
   {
-   if(State_IsKillActive())
+   if(State_IsKillActive() && !risk_reducing_only)
       return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
 
    if(ticket == 0)
@@ -649,11 +767,14 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
+   if(State_IsKillActive() && !Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp))
+      return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_NON_REDUCING"));
+
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
-      if(State_IsKillActive())
+      if(State_IsKillActive() && (!risk_reducing_only || !Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp)))
          return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
 
       last = Platform_ModifyPosition(ticket, norm_sl, norm_tp);

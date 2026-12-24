@@ -9,7 +9,7 @@
 - **Bucket 2 (`Platform/MT5/`)** is the sole place implementing `IPlatformAdapter`, `ILogSink`, `IStateStore`, `MT5_*` translators, `Inputs.mqh`, `Main.mq5`, and the optional `Brokers/AMPFuturesBlock.mqh`.
 - Only `Execution` mutates broker orders/positions (through `Platform_*`).
 - **Zero temporary struct constructor assignments** (`x = Type();`): every DTO exposes `void Reset()`.
-- **Kill-switch rule:** `Exec_PlaceEntry` and `Exec_AttachOrModify` reject with `RC_KILL_ACTIVE`; `Exec_ClosePosition` and `Exec_CancelOrder` remain enabled.
+- **Kill-switch rule:** `Exec_PlaceEntry` and `Exec_AttachOrModify` (default `risk_reducing_only=false`) reject with `RC_KILL_ACTIVE`; `Exec_ClosePosition`, `Exec_CancelOrder`, and `Exec_AttachOrModify(..., risk_reducing_only=true)` (strictly initial or tighter SL with unchanged TP and fresh live broker read) remain enabled.
 
 ## Core Ports, Reusable Decorator & Plug-and-Play Strategy Interfaces
 
@@ -185,9 +185,9 @@ enum ExitReason {
   - `SizingDecision`: adds `risk_amount`
   - Functions: `Risk_Bootstrap` (with optional `equity_override`/`margin_free_override`), `Risk_ResolveLotConstraints`, `Risk_CalcStopRiskAmount`, `Risk_BuildOrderWithMeta`, `Risk_BuildOrder` (uses `Market_GetCachedMeta`), `Risk_BuildIntents` (base & `retry_signals[]` overload; dead `bool &any_retryable` overload removed), `Risk_CalcPositionRiskAmount`, `Risk_CalcOrderRiskAmount`
 - **Execution / OMS** (`Execution.types.mqh`, `Execution.brackets.mqh`, `Execution.reconcile.mqh`, `ExecutionOMS.mqh`):
-  - `ExecPolicy`: adds `distance_unit`
+  - `ExecPolicy`: adds `distance_unit, allow_deferred_sl` (default `true`)
   - `ExecReport`: adds `expected_price, slippage_price, slippage_units`
-  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollPostFillAndBracket`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder`, `Exec_Reconcile` (flat fast-path)
+  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollAmbiguousRecovery`, `Exec_PollPostFillAndBracket`, `Exec_IsStrictlyRiskReducingSL`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder`, `Exec_Reconcile` (flat fast-path)
 
 ### Layer 4 — `Core/Portfolio/` & `Core/PositionManager/`
 - **Portfolio** (`Portfolio.mqh`, inlines `PortfolioState`):

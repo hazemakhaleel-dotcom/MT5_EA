@@ -302,12 +302,14 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 
       const double eff_sl = (sl > 0.0 ? sl : pos.sl);
       const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
-      RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, eff_tp);
+      const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
+      const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
+      RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, call_tp, is_sl_protect);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(pkey, true, eff_sl, eff_tp, now);
+         Exec_UpdateBracketRearmState(pkey, true, eff_sl, call_tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                    sym, ticket, eff_sl, eff_tp));
+                    sym, ticket, eff_sl, call_tp));
          return(mod);
         }
       if(mod.code == RC_SKIPPED)
@@ -352,7 +354,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
          Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
         {
-         RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp);
+         RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
            {
             applied_sl = sl;

@@ -86,7 +86,7 @@ python3 tests/run_e2e_backtest.py
 Runs:
 1. Strict DAG + **Hardened Bucket 1 Portability Static Gate** across all **41 MQL5 files** (blocks MT5 broker, series, indicator, symbol/history/book, UI, network, object, timer, enum, all `File*`/`Folder*` I/O, `input`, and `AMP_*` leaks inside `Core/` or `Strategies/`).
 2. All **6 `.mq5` validation scripts** against `tests/mql5_shim.hpp` (`150/150` assertions passing).
-3. **108 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios** (E2E-1..108; `326` total assertions across all 7 binaries with exact zero-slack minimum check-count gate and per-fixture golden regression bands across all 11 backtests):
+3. **110 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios** (E2E-1..110; `328` total assertions across all 7 binaries with exact zero-slack minimum check-count gate and per-fixture golden regression bands across all 11 backtests):
    - **E2E-23..25:** Non-MT5 mock adapter swap, custom `IStrategy` hot-swap, and multi-strategy coexistence.
    - **E2E-26..33:** Offline PM short-circuit, `pos.tp` StopLevel, `BRK_FAILED` binding, fixed batch margin budget, `equity <= 0` DD/Kill, `INVALID_FILL` fallback, same-bar retry queue, and `TIMEOUT` dedup.
    - **E2E-34..36:** Crash/restart persistence (`CMockStateStore` + atomic `CStateStoreMT5`), peak-equity Total DD + open-risk % cap (`BE = 0`), and realized entry slippage telemetry.

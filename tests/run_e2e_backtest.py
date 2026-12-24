@@ -4,7 +4,7 @@ SHATrade v4.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Back
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 108 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 110 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 deterministic offline FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import os
@@ -732,7 +732,7 @@ struct CAlwaysLongEntry : public IEntrySignalBlock {
 };
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..108)...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..110)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -943,17 +943,17 @@ static void RunScenarios() {
                "E2E-8: Risk_BuildIntents allocates margin to stronger signal first");
     }
 
-    // 9. Transient REQUOTE/TIMEOUT retries succeed on attempt 3.
+    // 9. Transient REQUOTE/PRICE_CHANGED retries succeed on attempt 3.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_PRICE_CHANGED, TRADE_RETCODE_DONE };
         ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
         ExecRequest req; req.Reset();
         req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
         ExecReport rep = Exec_PlaceEntry(pol, req);
         ECheck(rep.ret.code == RC_OK && rep.attempts == 3 && g_env().positions.size() == 1,
-               "E2E-9: transient REQUOTE/TIMEOUT retries succeed cleanly on attempt 3");
+               "E2E-9: transient REQUOTE/PRICE_CHANGED retries succeed cleanly on attempt 3");
     }
 
     // 10. Repeated INVALID_STOPS trips HF_ErrorStorm latch & Kernel_ResetErrorStorm clears it.
@@ -4047,7 +4047,7 @@ static void RunScenarios() {
     }
 
     // 83. Review Fix Regression: Multi-position NAKED_POSITION_AUDIT logs once per ticket (no ping-pong spam),
-    //     and Exec_PlaceEntry preserves unknown_outcome=true when attempt 1 timed out and attempt 2 aborted pre-send.
+    //     and Exec_PlaceEntry halts after attempt 1 TIMEOUT without re-sending while preserving unknown_outcome=true.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
@@ -4063,27 +4063,17 @@ static void RunScenarios() {
         for (int k = 0; k < 5; ++k) PM_Step("EURUSD", TF_H1, m83, g_env().server_time + k, pmc83, res83);
         Logger_Deinit(); Logger_ClearSink();
 
-        // Attempt 1 TIMEOUT (10012), then wide spread before attempt 2 -> unknown_outcome must still be true!
-        struct CWideAfterSend83 : public CPlatformAdapterDecorator {
-            bool GetTick(const string s, TickInfo& o) override {
-                bool ok = m_inner->GetTick(s, o);
-                if (g_env().send_calls >= 1) o.ask = o.bid + 0.01000; // 1000 pts wide spread
-                return ok;
-            }
-        };
+        // Attempt 1 TIMEOUT (10012): halts without a 2nd send and preserves unknown_outcome=true.
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
-        IPlatformAdapter* orig83 = g_platform_adapter;
-        CWideAfterSend83 dec83; dec83.SetInner(orig83); Platform_SetAdapter(GetPointer(dec83));
         g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
         ExecPolicy ep83; ep83.Reset(); ep83.max_retries = 2; ep83.max_spread_pts = 50.0; ep83.retry_backoff_ms = 0;
         Exec_SetPolicy(ep83);
         ExecRequest req83; req83.Reset(); req83.sig.symbol = "EURUSD"; req83.sig.side = ES_Long;
         req83.sig.order_kind = OK_Market; req83.lots = 0.10; req83.sl = 1.09800; req83.tp = 1.10400; req83.magic = TSB_MAGIC_BASE + 1;
         ExecReport rep83 = Exec_PlaceEntry(ep83, req83);
-        Platform_SetAdapter(orig83);
-        ECheck(sink83.hits == 2 && rep83.ret.code != RC_OK && rep83.unknown_outcome,
-               "E2E-83: multi-pos NAKED_POSITION_AUDIT logs once per ticket & pre-send abort after TIMEOUT preserves unknown_outcome");
+        ECheck(sink83.hits == 2 && rep83.ret.code != RC_OK && rep83.unknown_outcome && g_env().send_calls == 1,
+               "E2E-83: multi-pos NAKED_POSITION_AUDIT logs once per ticket & TIMEOUT halts with unknown_outcome=true");
     }
 
     // 84. Review Fix Regression: Risk NaN/Inf fail-closed matrix (tick_size=+Inf, margin_free=NaN/+Inf,
@@ -5381,7 +5371,144 @@ static void RunScenarios() {
         ECheck(pre_pos_guard && rearm_no_false_close && amp_mod_guard && amp_orphan_guard,
                "E2E-108: LastReadOk fail-closed guards in Exec_PlaceEntry, PM_RearmBrackets, & AMP Modify/Orphan-TP");
     }
+
+    // 109. P0-01 & P0-02: Ambiguous TIMEOUT/CONNECTION NEVER re-submits a 2nd risk-adding order, recovers delayed visibility across polls, and pending recovery matches exact price+volume.
+    {
+        // (a) Unconfirmed TIMEOUT must send ONCE only (send_calls==1), never retry a 2nd SendOrder, and mark unknown_outcome=true.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
+        ExecPolicy pol109; pol109.Reset(); pol109.max_retries = 3; pol109.retry_backoff_ms = 0; pol109.max_spread_pts = 50.0;
+        ExecRequest req109; req109.Reset();
+        req109.sig.symbol = "EURUSD"; req109.sig.side = ES_Long; req109.sig.order_kind = OK_Market;
+        req109.lots = 0.10; req109.sl = 1.09800; req109.tp = 1.10400; req109.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r109a = Exec_PlaceEntry(pol109, req109);
+        bool no_dup_send = (r109a.ret.code != RC_OK && r109a.unknown_outcome && g_env().send_calls == 1 && g_env().positions.size() == 0);
+
+        // (b) Delayed visibility after TIMEOUT: fill appears on 2nd GetOpenPositions poll -> recovers RC_OK with send_calls==1!
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        struct CDelayedFill109 : public CPlatformAdapterDecorator {
+            int pos_polls = 0;
+            bool injected = false;
+            int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
+                if (g_env().send_calls >= 1) {
+                    pos_polls++;
+                    if (pos_polls >= 2 && !injected) {
+                        injected = true;
+                        MockPos mp; mp.ticket = 10901; mp.position_id = 10901; mp.symbol = "EURUSD";
+                        mp.type = POSITION_TYPE_BUY; mp.volume = 0.10; mp.open_price = 1.10000;
+                        mp.sl = 1.09800; mp.tp = 1.10400; mp.magic = TSB_MAGIC_BASE + 1;
+                        g_env().positions.push_back(mp);
+                    }
+                }
+                return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
+            }
+        };
+        IPlatformAdapter *raw109 = g_platform_adapter;
+        CDelayedFill109 df109; df109.SetInner(raw109);
+        Platform_SetAdapter(GetPointer(df109));
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        ExecReport r109b = Exec_PlaceEntry(pol109, req109);
+        Platform_SetAdapter(raw109);
+        bool delayed_rec = (r109b.ret.code == RC_OK && !r109b.unknown_outcome && g_env().send_calls == 1 && r109b.position_ticket == 10901);
+
+        // (c) P0-02: Pending order recovery ignores wrong-price/wrong-volume order and matches exact price+volume order.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        struct CWrongPend109 : public CPlatformAdapterDecorator {
+            int sends = 0;
+            bool injected = false;
+            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+                sends++;
+                out.Reset();
+                out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT");
+                out.raw_retcode = 10012;
+                return out.ret;
+            }
+            int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+                if (sends >= 1 && !injected) {
+                    injected = true;
+                    MockOrd mo; mo.ticket = 10955; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
+                    mo.volume = 0.25; mo.price_open = 1.08000; mo.magic = TSB_MAGIC_BASE + 1; // wrong price & volume!
+                    g_env().orders.push_back(mo);
+                }
+                return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+            }
+        };
+        IPlatformAdapter *raw109c = g_platform_adapter;
+        CWrongPend109 wp109; wp109.SetInner(raw109c);
+        Platform_SetAdapter(GetPointer(wp109));
+        ExecRequest preq109; preq109.Reset();
+        preq109.sig.symbol = "EURUSD"; preq109.sig.side = ES_Long; preq109.sig.order_kind = OK_Limit;
+        preq109.price = 1.09500; preq109.lots = 0.10; preq109.sl = 1.09000; preq109.tp = 1.10500; preq109.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r109c = Exec_PlaceEntry(pol109, preq109);
+        Platform_SetAdapter(raw109c);
+        bool pend_mismatch_rej = (r109c.ret.code != RC_OK && r109c.unknown_outcome && r109c.order_ticket == 0 && wp109.sends == 1);
+
+        // Positive exact-match pending recovery (volume=0.10, price=1.09500) succeeds with send_calls==1.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        struct CExactPend109 : public CPlatformAdapterDecorator {
+            int sends = 0;
+            bool injected = false;
+            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+                sends++; out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT"); out.raw_retcode = 10012; return out.ret;
+            }
+            int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+                if (sends >= 1 && !injected) {
+                    injected = true;
+                    MockOrd mo; mo.ticket = 10956; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
+                    mo.volume = 0.10; mo.price_open = 1.09500; mo.magic = TSB_MAGIC_BASE + 1;
+                    g_env().orders.push_back(mo);
+                }
+                return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+            }
+        };
+        IPlatformAdapter *raw109d = g_platform_adapter;
+        CExactPend109 ep109; ep109.SetInner(raw109d);
+        Platform_SetAdapter(GetPointer(ep109));
+        ExecReport r109d = Exec_PlaceEntry(pol109, preq109);
+        Platform_SetAdapter(raw109d);
+        bool pend_exact_ok = (r109d.ret.code == RC_OK && !r109d.unknown_outcome && r109d.order_ticket == 10956 && ep109.sends == 1);
+
+        ECheck(no_dup_send && delayed_rec && pend_mismatch_rej && pend_exact_ok,
+               "E2E-109: P0-01 no duplicate send on TIMEOUT + delayed-fill recovery; P0-02 pending price+vol match");
+    }
+
+    // 110. P1-01 & P1-03: allow_deferred_sl=false rejects naked-SL entry; Kill allows strictly risk-reducing SL attach/tighten while blocking widening/non-reducing.
+    {
+        // (a) allow_deferred_sl=false rejects entry when SL is inside StopLevel.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 50; // 50 pts = 0.00050
+        ExecPolicy pol110; pol110.Reset(); pol110.allow_deferred_sl = false; pol110.max_spread_pts = 50.0;
+        ExecRequest req110; req110.Reset();
+        req110.sig.symbol = "EURUSD"; req110.sig.side = ES_Long; req110.sig.order_kind = OK_Market;
+        req110.lots = 0.10; req110.sl = g_env().bid - 0.00010; req110.tp = g_env().ask + 0.00500; req110.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r110a = Exec_PlaceEntry(pol110, req110);
+        bool sl_defer_blocked = (r110a.ret.code == RC_SKIPPED && r110a.ret.msg == "BRACKET_SL_DEFER_DISABLED" && g_env().send_calls == 0);
+
+        // (b) P1-03: During Kill, default Exec_AttachOrModify rejects; risk_reducing_only allows initial SL & SL tighten, blocks SL widen.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos mp110; mp110.ticket = 11001; mp110.position_id = 11001; mp110.symbol = "EURUSD";
+        mp110.type = POSITION_TYPE_BUY; mp110.volume = 0.10; mp110.open_price = 1.10000; mp110.sl = 0.0; mp110.tp = 1.10500; mp110.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp110);
+        State_SetKill(true, "TEST_KILL_110");
+        RetInfo k_def  = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10500);       // default -> blocked
+        RetInfo k_wsid = Exec_AttachOrModify(11001, "EURUSD", 1.10500, 1.10500, true); // wrong-side SL on naked -> blocked
+        RetInfo k_tpch = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10800, true); // altered TP during Kill -> blocked
+        RetInfo k_init = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10500, true); // naked -> SL attach allowed
+        RetInfo k_tigh = Exec_AttachOrModify(11001, "EURUSD", 1.09700, 1.10500, true); // tighter SL -> allowed
+        RetInfo k_wide = Exec_AttachOrModify(11001, "EURUSD", 1.09400, 1.10500, true); // wider SL -> blocked
+        State_SetKill(false, "CLEAR_110");
+        bool kill_sl_ok = (k_def.code == RC_KILL_ACTIVE && k_wsid.code == RC_KILL_ACTIVE &&
+                           k_tpch.code == RC_KILL_ACTIVE && k_init.code == RC_OK &&
+                           k_tigh.code == RC_OK && k_wide.code == RC_KILL_ACTIVE);
+
+        ECheck(sl_defer_blocked && kill_sl_ok,
+               "E2E-110: allow_deferred_sl=false blocks naked SL entry; Kill allows risk-reducing SL attach/tighten only");
+    }
 }
+
 
 struct BTResult {
     string label;
@@ -5832,7 +5959,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 326
+    MIN_EXPECTED_CHECKS = 328
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False
