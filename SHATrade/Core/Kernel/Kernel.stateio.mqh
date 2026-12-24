@@ -161,10 +161,11 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const ulong    cur_def_rev   = Exec_DeferredRev();
    const double   cur_peak      = State_PeakEquity();
    const datetime now           = Platform_GetServerTime();
+   const datetime fail_clock    = (now > 0 ? now : (datetime)(Platform_GetTickCountMs() / 1000));
 
-   if(!force && g_kernel_last_save_fail_time > 0 && now > 0 &&
-      ((long)now - (long)g_kernel_last_save_fail_time) >= 0 &&
-      ((long)now - (long)g_kernel_last_save_fail_time) < 10)
+   if(!force && g_kernel_last_save_fail_time > 0 && fail_clock > 0 &&
+      ((long)fail_clock - (long)g_kernel_last_save_fail_time) >= 0 &&
+      ((long)fail_clock - (long)g_kernel_last_save_fail_time) < 10)
       return;
 
    if(!force && g_kernel_saved_revs_valid &&
@@ -210,7 +211,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    else
      {
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
-      g_kernel_last_save_fail_time = now;
+      g_kernel_last_save_fail_time = fail_clock;
      }
   }
 

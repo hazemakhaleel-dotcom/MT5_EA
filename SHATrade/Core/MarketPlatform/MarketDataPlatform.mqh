@@ -195,8 +195,9 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    return(true);
   }
 
-inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
+inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now, bool &out_known)
   {
+   out_known = true;
    const long minute_key = (now > 0 ? ((long)now / 60) : -1);
    const int n = ArraySize(g_session_cache);
    int idx = -1;
@@ -215,8 +216,11 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
 
    bool broker_open = false;
    if(!Platform_IsSessionOpen(symbol, broker_open))
-      // §11: Unknown session metadata must not look like broker_closed and suppress Kill/ErrorStorm exits.
+     {
+      // Exits stay fail-open (unknown != broker_closed), while entries gate on broker_session_known.
+      out_known = false;
       return(true);
+     }
 
    if(idx < 0)
      {
@@ -228,6 +232,12 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
    g_session_cache[idx].minute_key  = minute_key;
    g_session_cache[idx].broker_open = broker_open;
    return(broker_open);
+  }
+
+inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
+  {
+   bool known = true;
+   return(Market_GetBrokerSessionOpen(symbol, now, known));
   }
 
 inline datetime Market_AdjustedTime(const datetime now)
@@ -367,7 +377,7 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
          g_cycle_mode_valid = true;
         }
      }
-   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now);
+   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now, out.broker_session_known);
    Market_EvalSchedule(server_now, out.broker_session_open,
                        out.session_open, out.entry_window_open, out.flatten_window_active);
    Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);

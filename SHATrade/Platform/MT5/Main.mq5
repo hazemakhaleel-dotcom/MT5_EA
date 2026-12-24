@@ -3,7 +3,7 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.40"
+#property version     "4.50"
 #property description "SHATrade v4.5 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
@@ -149,10 +149,18 @@ bool ValidateInputs()
       return(false);
    if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
       return(false);
-   if(INP_KernelUseTimer && INP_KernelTimerMs <= 0)
+   if(INP_KernelUseTimer && (INP_KernelTimerMs <= 0 || INP_KernelTimerMs > 60000))
       return(false);
-   if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0 ||
-      INP_ExecMaxDeviationPts < 0 || INP_ExecFillPollMs < 0)
+   if(INP_ExecMaxRetries < 0 || INP_ExecMaxRetries > 10 ||
+      INP_ExecRetryBackoffMs < 0 || INP_ExecRetryBackoffMs > 5000 ||
+      INP_ExecMaxDeviationPts < 0 || INP_ExecMaxDeviationPts > 5000 ||
+      INP_ExecFillPollMs < 0 || INP_ExecFillPollMs > 15000)
+      return(false);
+   if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
+      return(false);
+   if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
+      return(false);
+   if(INP_AMPEnable && INP_AMPUseRestingLimitTP && INP_KernelMagicBase == 0)
       return(false);
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
       return(false);
@@ -235,10 +243,16 @@ int OnInit()
       AMP_Unbind();
       return(INIT_FAILED);
      }
-   Signals_RegisterExit(GetPointer(g_exit_max_hold));
+   if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
+     {
+      Signals_ClearAll();
+      AMP_Unbind();
+      return(INIT_FAILED);
+     }
 
    if(!Kernel_Init(cfg))
      {
+      Signals_ClearAll();
       AMP_Unbind();
       return(INIT_FAILED);
      }

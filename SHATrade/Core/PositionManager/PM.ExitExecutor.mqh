@@ -21,6 +21,12 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    if(reason == XR_None)
       return(RetMake(RC_SKIPPED, 0, "NO_REASON"));
 
+   if((Exec_IsDirty() || !Exec_HasOpenExposure(symbol)) && Platform_IsConnected())
+     {
+      ReconcileReport pre_rep;
+      Exec_Reconcile(pre_rep);
+     }
+
    bool any_action = false;
    RetInfo first_err = RetOk("FORCED_EXIT");
 

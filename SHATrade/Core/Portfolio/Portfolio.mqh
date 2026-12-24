@@ -262,6 +262,12 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
         }
 
+      if(max_risk_usd > 0.0 && (!TSB::IsFinite(intents[idx].sizing.sl_price) || intents[idx].sizing.sl_price <= 0.0))
+        {
+         Kernel_Log("PORTFOLIO_SKIP", StringFormat("sym=%s reason=UNPROTECTED_INTENT_SL", intents[idx].sig.symbol));
+         pruned_count++;
+         continue;
+        }
       if(max_risk_usd > 0.0 && intents[idx].sizing.risk_amount > 0.0 &&
          (running_risk + intents[idx].sizing.risk_amount) > (max_risk_usd + 1e-6))
         {

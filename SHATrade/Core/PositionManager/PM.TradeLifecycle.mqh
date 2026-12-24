@@ -278,7 +278,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             bchk                 = sl_only_chk;
            }
         }
-      else if(sl <= 0.0 && tp > 0.0)
+      else if(sl <= 0.0 && tp > 0.0 && pos.sl > 0.0)
         {
          Exec_UpdateBracketRearmState(pkey, true, pos.sl, 0.0, now);
          return(RetOk("BRACKET_TP_SURPASSED"));
@@ -357,7 +357,9 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            {
             return(sl_mod);
            }
-         else if(sl_mod.code != RC_SKIPPED)
+         else if(sl_mod.code != RC_SKIPPED ||
+                 (sl_mod.last_error != 10025 && sl_mod.last_error != 10036 &&
+                  sl_mod.msg != "POSITION_ALREADY_CLOSED" && sl_mod.msg != "NO_CHANGE" && sl_mod.msg != "NO_CHANGES"))
            {
             Kernel_Log("PM_REARM_SL_ONLY_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
                        sym, ticket, TSB::RCToString(sl_mod.code), sl_mod.msg));

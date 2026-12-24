@@ -705,6 +705,16 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "INVALID_REQUEST");
          return(out.ret);
         }
+      if(req.kind == OK_StopLimit)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "UNSUPPORTED_ORDER_TYPE");
+         return(out.ret);
+        }
+      if(!TSB::IsFinite(req.sl) || req.sl < 0.0 || !TSB::IsFinite(req.tp) || req.tp < 0.0)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE");
+         return(out.ret);
+        }
       const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
       if(is_pending && (!TSB::IsFinite(req.price) || req.price <= 0.0))
         {

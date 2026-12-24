@@ -232,7 +232,10 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
         }
       if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
          open_pos[0].magic == req.magic &&
-         open_pos[0].is_long == is_long)
+         open_pos[0].is_long == is_long &&
+         (recovered_net_add ||
+          (!Exec_TicketInList(pre_tickets, open_pos[0].ticket) &&
+           !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[0])))))
          matched_idx = 0;
 
       if(matched_idx >= 0)
@@ -607,7 +610,7 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
 
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
-   if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0)
+   if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0 || (sl <= 0.0 && tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
    double norm_sl = sl;
@@ -620,6 +623,8 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
       if(tp > 0.0)
          norm_tp = TSB::NormalizePrice(tp, meta.tick_size, meta.digits);
      }
+   if(norm_sl <= 0.0 && norm_tp <= 0.0)
+      return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
@@ -685,17 +690,30 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
       if(last.code == RC_OK)
         {
          Exec_MarkDirty();
-         // P0/P1-6: Poll up to fill_poll_ms for async close settlement before declaring partial close.
-         bool still_open = false;
-         const int max_settle_polls = (g_exec_policy.fill_poll_ms > 0
-                                       ? MathMax(4, MathMin(201, (g_exec_policy.fill_poll_ms + 49) / 50 + 1))
+         // P0/P1-6: Poll up to fill_poll_ms stability window for async close settlement before declaring partial close.
+         bool   still_open     = false;
+         bool   settle_disconn = false;
+         double last_rem_vol   = -1.0;
+         const ulong base_window_ms = (g_exec_policy.fill_poll_ms > 0 ? (ulong)g_exec_policy.fill_poll_ms : 0);
+         const ulong hard_cap_ms    = (base_window_ms > 0
+                                       ? MathMin((ulong)20000, MathMax(base_window_ms * 2, (ulong)10000))
+                                       : 0);
+         const int max_settle_polls = (hard_cap_ms > 0
+                                       ? MathMax(4, MathMin(401, (int)((hard_cap_ms + 49) / 50) + 1))
                                        : 1);
-         const ulong settle_start_ms = Platform_GetTickCountMs();
+         const ulong settle_origin_ms = Platform_GetTickCountMs();
+         ulong       stable_start_ms  = settle_origin_ms;
          for(int sp = 0; sp < max_settle_polls; ++sp)
            {
+            if(!Platform_IsConnected())
+              {
+               settle_disconn = true;
+               break;
+              }
             PositionInfo rem[];
             const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
             still_open = false;
+            double rem_vol = 0.0;
             for(int k = 0; k < nr; ++k)
               {
                if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
@@ -703,21 +721,45 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                  {
                   still_open  = true;
                   live_ticket = rem[k].ticket;
+                  rem_vol     = rem[k].volume;
                   break;
                  }
               }
             if(!still_open)
+              {
+               if(!Platform_IsConnected())
+                 {
+                  settle_disconn = true;
+                  break;
+                 }
                return(last);
-            if(sp + 1 >= max_settle_polls || g_exec_policy.fill_poll_ms <= 0)
+              }
+            const ulong now_ms = Platform_GetTickCountMs();
+            if(last_rem_vol > 0.0 && rem_vol < (last_rem_vol - 1e-9))
+               stable_start_ms = now_ms; // Volume actively decreasing: extend stability window.
+            last_rem_vol = rem_vol;
+            if(sp + 1 >= max_settle_polls || base_window_ms == 0)
                break;
-            const ulong elapsed_ms = Platform_GetTickCountMs() - settle_start_ms;
-            if(elapsed_ms >= (ulong)g_exec_policy.fill_poll_ms)
+            const ulong total_elapsed  = now_ms - settle_origin_ms;
+            const ulong stable_elapsed = now_ms - stable_start_ms;
+            if(total_elapsed >= hard_cap_ms || stable_elapsed >= base_window_ms)
                break;
-            const ulong rem_ms   = (ulong)g_exec_policy.fill_poll_ms - elapsed_ms;
-            const ulong raw_step = 50;
-            const uint  step_ms  = (uint)MathMin(raw_step, rem_ms);
+            const ulong rem_total  = hard_cap_ms - total_elapsed;
+            const ulong rem_stable = base_window_ms - stable_elapsed;
+            const ulong rem_ms     = MathMin(rem_total, rem_stable);
+            const ulong raw_step   = 50;
+            const uint  step_ms    = (uint)MathMin(raw_step, rem_ms);
             if(step_ms > 0)
                Platform_SleepMs(step_ms);
+           }
+         if(settle_disconn)
+           {
+            had_retryable_close = true;
+            last = RetMake(RC_RETRYABLE, 0, "CLOSE_DISCONNECTED");
+            if(attempt >= max_attempts)
+               return(last);
+            Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
+            continue;
            }
 
          had_retryable_close = true;

@@ -459,20 +459,24 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       return;
 
    int def_idx = Exec_FindDeferredIndex(ticket);
-   if(def_idx < 0)
+   const bool is_new = (def_idx < 0);
+   if(is_new)
      {
       def_idx = ArraySize(g_oms_deferred);
       ArrayResize(g_oms_deferred, def_idx + 1);
       g_oms_deferred[def_idx].Reset();
       g_oms_deferred[def_idx].ticket = ticket;
      }
-   g_oms_deferred[def_idx].symbol          = symbol;
-   g_oms_deferred[def_idx].desired_sl      = desired_sl;
-   g_oms_deferred[def_idx].desired_tp      = desired_tp;
-   g_oms_deferred[def_idx].sl_at_defer     = sl_at_defer;
-   g_oms_deferred[def_idx].tp_at_defer     = tp_at_defer;
-   g_oms_deferred[def_idx].failures        = 0;
-   g_oms_deferred[def_idx].last_rearm_time = 0;
+   g_oms_deferred[def_idx].symbol      = symbol;
+   g_oms_deferred[def_idx].desired_sl  = desired_sl;
+   g_oms_deferred[def_idx].desired_tp  = desired_tp;
+   g_oms_deferred[def_idx].sl_at_defer = sl_at_defer;
+   g_oms_deferred[def_idx].tp_at_defer = tp_at_defer;
+   if(is_new)
+     {
+      g_oms_deferred[def_idx].failures        = 0;
+      g_oms_deferred[def_idx].last_rearm_time = 0;
+     }
    g_oms_deferred_rev++;
 
    const int idx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
@@ -481,8 +485,8 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       g_oms_positions[idx].bracket_deferred       = true;
       g_oms_positions[idx].desired_sl             = desired_sl;
       g_oms_positions[idx].desired_tp             = desired_tp;
-      g_oms_positions[idx].bracket_rearm_failures = 0;
-      g_oms_positions[idx].last_rearm_time        = 0;
+      g_oms_positions[idx].bracket_rearm_failures = g_oms_deferred[def_idx].failures;
+      g_oms_positions[idx].last_rearm_time        = g_oms_deferred[def_idx].last_rearm_time;
      }
   }
 
@@ -586,10 +590,9 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
   {
    ArrayResize(g_oms_deferred, 0);
    const int n = ArraySize(in);
+   int dropped = 0;
    for(int i = 0; i < n; ++i)
      {
-      if(ArraySize(g_oms_deferred) >= 64)
-         break;
       const DeferredBracket d = in[i];
       if(d.symbol == "" ||
          !TSB::IsFinite(d.desired_sl) || !TSB::IsFinite(d.desired_tp) ||
@@ -597,16 +600,31 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
          d.desired_sl < 0.0 || d.desired_tp < 0.0 ||
          d.sl_at_defer < 0.0 || d.tp_at_defer < 0.0 ||
          (d.desired_sl <= 0.0 && d.desired_tp <= 0.0) ||
-         d.failures < 0 || d.prune_ticks < 0 || d.last_rearm_time < 0)
+         d.failures < 0 || d.failures > 1000 || d.prune_ticks < 0 || d.last_rearm_time < 0)
+        {
+         dropped++;
          continue;
-      if(d.ticket > 0 && Exec_FindDeferredIndex(d.ticket) >= 0)
+        }
+      if(d.ticket > 0)
+        {
+         const int existing = Exec_FindDeferredIndex(d.ticket);
+         if(existing >= 0)
+           {
+            g_oms_deferred[existing] = d; // Keep-last: newer persisted state supersedes older row.
+            continue;
+           }
+        }
+      if(ArraySize(g_oms_deferred) >= 64)
+        {
+         dropped++;
          continue;
-      if(d.ticket == 0 && Exec_FindUnresolvedDeferredIndex(d.symbol, d.magic, d.is_long) >= 0)
-         continue;
+        }
       const int sz = ArraySize(g_oms_deferred);
       ArrayResize(g_oms_deferred, sz + 1);
       g_oms_deferred[sz] = d;
      }
+   if(dropped > 0)
+      Kernel_Log("DEFER_RESTORE_SKIP", StringFormat("dropped=%d restored=%d", dropped, ArraySize(g_oms_deferred)));
    g_oms_deferred_rev++;
   }
 

@@ -400,6 +400,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "TRADE_DISABLED";
    else if(!snap_ok || !mkt.data_valid || State_HasHealth((uint)HF_DataStale))
       block_reason = "DATA_STALE";
+   else if(!mkt.broker_session_known)
+      block_reason = "SESSION_UNKNOWN";
    else if(!mkt.session_open)
       block_reason = "SESSION_CLOSED";
    else if(!mkt.entry_window_open)
@@ -588,7 +590,19 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    for(int i = 0; i < approved_count; ++i)
      {
-      if(State_IsKillActive() || State_IsPaused() || State_HasHealth((uint)HF_ErrorStorm))
+      if(i > 0)
+        {
+         if(!Platform_IsConnected())
+            State_AddHealth(HF_Disconnected);
+         if(!Platform_IsTradeAllowed())
+            State_AddHealth(HF_TradeDisabled);
+         double loop_eq = 0.0, loop_bal = 0.0, loop_mf = 0.0;
+         if(Platform_GetAccountInfo(loop_eq, loop_bal, loop_mf) && TSB::IsFinite(loop_eq) && loop_eq > 0.0)
+            State_UpdateAccount(loop_eq, server_now);
+        }
+      if(State_IsKillActive() || State_IsPaused() ||
+         State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
+                         (uint)HF_Disconnected | (uint)HF_TradeDisabled))
          break;
 
       ExecRequest req;

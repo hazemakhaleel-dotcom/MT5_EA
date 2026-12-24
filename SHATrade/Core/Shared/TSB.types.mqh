@@ -193,6 +193,7 @@ struct MarketSnapshot
    double            spread_pts;
    double            spread_units;
    bool              broker_session_open;
+   bool              broker_session_known;
    bool              session_open;
    bool              entry_window_open;
    bool              flatten_window_active;
@@ -218,6 +219,7 @@ struct MarketSnapshot
       spread_pts            = 0.0;
       spread_units          = 0.0;
       broker_session_open   = false;
+      broker_session_known  = true;
       session_open          = false;
       entry_window_open     = false;
       flatten_window_active = false;

@@ -329,18 +329,19 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       return(fail);
      }
 
+   const bool bad_override = (!TSB::IsFinite(margin_budget_override) ||
+                              (margin_budget_override < 0.0 && MathAbs(margin_budget_override + 1.0) > 1e-9));
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 ||
+      rc.max_margin_usage_pct > 100.0 || bad_override)
+     {
+      SizingDecision bad_m;
+      bad_m.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(bad_m);
+     }
+
    SizingDecision decision = Risk_BuildOrderWithMeta(rc, sig, meta);
    if(decision.ret.code != RC_OK)
       return(decision);
-
-   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 ||
-      rc.max_margin_usage_pct > 100.0 || !TSB::IsFinite(margin_budget_override))
-     {
-      decision.lots        = 0.0;
-      decision.risk_amount = 0.0;
-      decision.ret         = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
-      return(decision);
-     }
    if(rc.max_margin_usage_pct > 0.0)
      {
       if(!TSB::IsFinite(rc.margin_free) || rc.margin_free <= 0.0)
@@ -372,7 +373,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
          return(decision);
         }
-      if(!TSB::IsFinite(margin_req) || margin_req < 0.0)
+      if(!TSB::IsFinite(margin_req) || margin_req <= 0.0)
         {
          decision.lots        = 0.0;
          decision.risk_amount = 0.0;
@@ -403,7 +404,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
             decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
             return(decision);
            }
-         if(!TSB::IsFinite(recheck_margin) || recheck_margin < 0.0)
+         if(!TSB::IsFinite(recheck_margin) || recheck_margin <= 0.0)
            {
             decision.lots        = 0.0;
             decision.risk_amount = 0.0;
