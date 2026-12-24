@@ -61,7 +61,7 @@ SHATrade/
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 91 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
+│     ├─ Inputs.mqh                    # 92 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
 │     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, parses HH:MM strings)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap

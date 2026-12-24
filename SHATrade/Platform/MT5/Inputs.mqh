@@ -89,6 +89,7 @@ input bool                    INP_ExecAutoFilling      = true;              // A
 input int                     INP_ExecMaxRetries       = 3;                 // Retry attempts on transient err
 input int                     INP_ExecRetryBackoffMs   = 200;               // Retry backoff base (ms)
 input int                     INP_ExecFillPollMs       = 2000;              // Post-fill bracket poll (ms)
+input bool                    INP_ExecAllowDeferredSL  = true;              // Allow deferred SL on StopLevel
 
 input group "Position Manager & Trailing"
 input ENUM_PM_TrailMode INP_PMTrailMode            = PM_TRAIL_ATR;  // Trailing stop mode

@@ -4702,6 +4702,7 @@ static void RunScenarios() {
         INP_ExecFillPollMs = -1;
         bool bad_fpoll = !ValidateInputs();
         INP_ExecFillPollMs = 2000;
+    INP_ExecAllowDeferredSL = true;
         INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true;
         INP_AMPEntryCutoff = "15:45"; INP_AMPFlatten = "15:30";
         bool bad_amp_cut = !ValidateInputs();
@@ -5444,7 +5445,12 @@ static void RunScenarios() {
         req110.sig.symbol = "EURUSD"; req110.sig.side = ES_Long; req110.sig.order_kind = OK_Market;
         req110.lots = 0.10; req110.sl = g_env().bid - 0.00010; req110.tp = g_env().ask + 0.00500; req110.magic = TSB_MAGIC_BASE + 1;
         ExecReport r110a = Exec_PlaceEntry(pol110, req110);
-        bool sl_defer_blocked = (r110a.ret.code == RC_SKIPPED && r110a.ret.msg == "BRACKET_SL_DEFER_DISABLED" && g_env().send_calls == 0);
+        KernelConfig kc110_def; BuildKernelConfig(kc110_def);
+        INP_ExecAllowDeferredSL = false;
+        KernelConfig kc110_off; BuildKernelConfig(kc110_off);
+        INP_ExecAllowDeferredSL = true;
+        bool inp_wired = (kc110_def.exec_pol.allow_deferred_sl && !kc110_off.exec_pol.allow_deferred_sl);
+        bool sl_defer_blocked = (inp_wired && r110a.ret.code == RC_SKIPPED && r110a.ret.msg == "BRACKET_SL_DEFER_DISABLED" && g_env().send_calls == 0);
 
         // (b) P1-03: During Kill, default Exec_AttachOrModify rejects; risk_reducing_only allows initial SL & SL tighten, blocks SL widen.
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
