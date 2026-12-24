@@ -333,7 +333,8 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
    if(decision.ret.code != RC_OK)
       return(decision);
 
-   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0)
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 ||
+      rc.max_margin_usage_pct > 100.0 || !TSB::IsFinite(margin_budget_override))
      {
       decision.lots        = 0.0;
       decision.risk_amount = 0.0;
@@ -472,7 +473,7 @@ inline int Risk_BuildIntents(const RiskContext &rc,
    int count     = 0;
    int retry_cnt = 0;
    RiskContext live_rc = rc;
-   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0)
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 || rc.max_margin_usage_pct > 100.0)
       return(0);
    double remaining_budget = (rc.max_margin_usage_pct > 0.0
                               ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))

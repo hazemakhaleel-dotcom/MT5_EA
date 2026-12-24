@@ -8,6 +8,7 @@
 #include "Execution.types.mqh"
 #include "../Platform/PlatformContract.mqh"
 #include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
 static PositionInfo    g_oms_positions[];
@@ -583,10 +584,29 @@ inline int Exec_GetDeferredBrackets(DeferredBracket &out[])
 
 inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
   {
+   ArrayResize(g_oms_deferred, 0);
    const int n = ArraySize(in);
-   ArrayResize(g_oms_deferred, n);
    for(int i = 0; i < n; ++i)
-      g_oms_deferred[i] = in[i];
+     {
+      if(ArraySize(g_oms_deferred) >= 64)
+         break;
+      const DeferredBracket d = in[i];
+      if(d.symbol == "" ||
+         !TSB::IsFinite(d.desired_sl) || !TSB::IsFinite(d.desired_tp) ||
+         !TSB::IsFinite(d.sl_at_defer) || !TSB::IsFinite(d.tp_at_defer) ||
+         d.desired_sl < 0.0 || d.desired_tp < 0.0 ||
+         d.sl_at_defer < 0.0 || d.tp_at_defer < 0.0 ||
+         (d.desired_sl <= 0.0 && d.desired_tp <= 0.0) ||
+         d.failures < 0 || d.prune_ticks < 0 || d.last_rearm_time < 0)
+         continue;
+      if(d.ticket > 0 && Exec_FindDeferredIndex(d.ticket) >= 0)
+         continue;
+      if(d.ticket == 0 && Exec_FindUnresolvedDeferredIndex(d.symbol, d.magic, d.is_long) >= 0)
+         continue;
+      const int sz = ArraySize(g_oms_deferred);
+      ArrayResize(g_oms_deferred, sz + 1);
+      g_oms_deferred[sz] = d;
+     }
    g_oms_deferred_rev++;
   }
 

@@ -8,6 +8,7 @@
 #include "State.types.mqh"
 #include "../Shared/TSB.ids.mqh"
 #include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
 static StateConfig g_state_cfg;
@@ -174,6 +175,9 @@ inline void State_IncTick()
 
 inline void State_UpdateAccount(const double equity, const datetime now)
   {
+   if(!TSB::IsFinite(equity))
+      return;
+
    if(now > 0)
       g_state_telemetry.last_update_time = now;
 

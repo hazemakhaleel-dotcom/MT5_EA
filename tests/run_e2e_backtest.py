@@ -133,7 +133,7 @@ def static_checks(files):
         (r"\bENUM_ORDER_TYPE\b|\bENUM_ORDER_TYPE_FILLING\b|\bORDER_TYPE_\w+\b|\bORDER_FILLING_\w+\b", "MT5 order enum"),
         (r"\bENUM_SYMBOL_\w+\b|\bSYMBOL_TRADE_\w+\b|\bSYMBOL_FILLING_\w+\b", "MT5 symbol enum"),
         (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bDEAL_TYPE_\w+\b|\bORDER_STATE_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/order/position enum"),
-        (r"\bACCOUNT_[A-Z0-9_]+\b|\bCopyTicks\w*\s*\(|^\s*#import\b", "MT5 account enum / CopyTicks / #import"),
+        (r"\bACCOUNT_[A-Z0-9_]+\b|\bCopyTicks\w*\s*\(|^\s*#import\b|^\s*#resource\b", "MT5 account enum / CopyTicks / #import / #resource"),
         (r"\bTRADE_RETCODE_\w+\b|\bTRADE_TRANSACTION_\w+\b", "MT5 trade retcode/transaction enum"),
         (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\bINIT_PARAMETERS_INCORRECT\b|\bINIT_AGENT_NOT_SUITABLE\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
         (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b|\bAMPFutures\w*|\bAMP_", "Platform/MT5/AMP symbol"),
@@ -149,6 +149,8 @@ def static_checks(files):
         code = strip_comments(text)
         code_no_str = strip_strings(code)
         bucket, src_blk, src_lyr = block_layer(f)
+        if bucket == "Core" and src_blk not in LAYERS:
+            sfail(f"{rel}: unknown Core block '{src_blk}' not registered in LAYERS")
         is_bucket1 = bucket in ("Core", "Strategies")
 
         if is_bucket1 and f.name.endswith(".inputs.mqh"):
@@ -4683,6 +4685,199 @@ static void RunScenarios() {
 
         ECheck(throttled_ok && forced_ok && recovered_ok,
                "E2E-97: Kernel_SaveStateImpl failure throttle skips <10s retries, allows forced saves & recovers");
+    }
+
+    // 98. Round 5 P1/P2: Async close settlement continues past partial decrease & honors 50ms step up to fill_poll_ms,
+    //     Exec_RestoreDeferredBrackets validates/dedups/caps@64, and AMPFuturesBlock preserves resting TP on transient tick fail.
+    {
+        // Part A: Async close partial decrease -> full close on poll 3 (must complete in 1 ClosePosition call, not break early).
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep98; ep98.Reset();
+        ep98.max_retries = 1; ep98.retry_backoff_ms = 10; ep98.fill_poll_ms = 5000;
+        Exec_SetPolicy(ep98);
+
+        MockPos mp98; mp98.ticket = 9801; mp98.position_id = 9801; mp98.symbol = "EURUSD";
+        mp98.type = POSITION_TYPE_BUY; mp98.volume = 1.00; mp98.open_price = 1.10000; mp98.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp98);
+
+        struct CAsyncCloseAdp98 : public CPlatformAdapterDecorator {
+            int close_calls = 0;
+            int poll_calls  = 0;
+            ulong fake_ms   = 1000;
+            RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                (void)ticket; (void)dev;
+                close_calls++;
+                // Async broker ack: position not yet removed; partial decrease appears on poll 1, gone on poll 3.
+                return RetOk("ASYNC_CLOSE_ACK");
+            }
+            int GetOpenPositions(const string sym, const ulong magic_base, const bool filter_magic,
+                                 MqlArray<PositionInfo> &out) override {
+                if (close_calls > 0) {
+                    poll_calls++;
+                    if (poll_calls == 1 && !g_env().positions.empty())
+                        g_env().positions[0].volume = 0.50; // partial fill leg 1
+                    else if (poll_calls >= 3)
+                        g_env().positions.clear();          // leg 2 settled to 0
+                }
+                return CPlatformAdapterDecorator::GetOpenPositions(sym, magic_base, filter_magic, out);
+            }
+            ulong GetTickCountMs() override { return fake_ms; }
+            void SleepMs(const uint ms) override { fake_ms += ms; }
+        };
+        IPlatformAdapter *orig98 = g_platform_adapter;
+        CAsyncCloseAdp98 ac98; ac98.SetInner(orig98);
+        Platform_SetAdapter(GetPointer(ac98));
+        RetInfo cr98 = Exec_ClosePosition(9801, "EURUSD");
+        Platform_SetAdapter(orig98);
+        bool async_close_ok = (cr98.code == RC_OK && ac98.close_calls == 1 && ac98.poll_calls == 3 &&
+                               ac98.fake_ms == 1100); // 2 sleeps x 50ms fixed step (not 10ms backoff)
+
+        // Part B: Exec_RestoreDeferredBrackets validates/dedups/caps at 64.
+        const double qnan98 = std::numeric_limits<double>::quiet_NaN();
+        MqlArray<DeferredBracket> in98;
+        auto push_def = [&](ulong tk, string sym, double dsl, double dtp, double sl0, double tp0) {
+            DeferredBracket d; d.Reset();
+            d.ticket = tk; d.symbol = sym; d.desired_sl = dsl; d.desired_tp = dtp;
+            d.sl_at_defer = sl0; d.tp_at_defer = tp0;
+            int sz = ArraySize(in98); ArrayResize(in98, sz + 1); in98[sz] = d;
+        };
+        push_def(1, "", 1.09, 1.11, 0.0, 0.0);         // invalid: empty symbol
+        push_def(2, "EURUSD", qnan98, 1.11, 0.0, 0.0); // invalid: NaN sl
+        push_def(3, "EURUSD", 1.09, -1.0, 0.0, 0.0);   // invalid: negative tp
+        push_def(4, "EURUSD", 0.0, 0.0, 0.0, 0.0);     // invalid: neither sl nor tp
+        push_def(0, "EURUSD", 1.09, 1.11, 0.0, 0.0);   // valid unresolved #1
+        push_def(0, "EURUSD", 1.08, 1.12, 0.0, 0.0);   // duplicate unresolved -> skipped
+        {
+            DeferredBracket bad_fail; bad_fail.Reset();
+            bad_fail.ticket = 99; bad_fail.symbol = "EURUSD"; bad_fail.desired_sl = 1.09; bad_fail.failures = -1;
+            int sz = ArraySize(in98); ArrayResize(in98, sz + 1); in98[sz] = bad_fail;
+        }
+        push_def(100, "EURUSD", 1.09, 1.11, 0.0, 0.0); // valid #2
+        push_def(100, "EURUSD", 1.08, 1.12, 0.0, 0.0); // duplicate ticket 100 -> skipped
+        for (int k = 101; k < 170; ++k)
+            push_def((ulong)k, "EURUSD", 1.09, 1.11, 0.0, 0.0); // total 71 valid, capped at 64
+        Exec_RestoreDeferredBrackets(in98);
+        MqlArray<DeferredBracket> out98;
+        int restored_n = Exec_GetDeferredBrackets(out98);
+        bool def_restore_ok = (restored_n == 64 && out98[0].ticket == 0 && out98[1].ticket == 100 &&
+                               MathAbs(out98[1].desired_sl - 1.09) < 1e-9 && out98[63].ticket == 162);
+
+        // Part C: AMPFuturesBlock with use_resting_limit_tp=true on transient GetTick fail:
+        //   - undersized TP (1.0 vs pos 2.0) is PRESERVED & projected onto out[0].tp
+        //   - oversized TP (3.0 vs pos 2.0) is CANCELLED to prevent netting reversal
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().point = 0.25; g_env().tick_size = 0.25; g_env().digits = 2;
+        g_env().positions.clear(); g_env().orders.clear();
+        MockPos mp_amp98; mp_amp98.ticket = 9810; mp_amp98.position_id = 9810; mp_amp98.symbol = "MES";
+        mp_amp98.type = POSITION_TYPE_BUY; mp_amp98.volume = 2.0; mp_amp98.open_price = 5000.00; mp_amp98.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp_amp98);
+        MockOrd mo_amp98; mo_amp98.ticket = 9811; mo_amp98.symbol = "MES"; mo_amp98.type = ORDER_TYPE_SELL_LIMIT;
+        mo_amp98.volume = 1.0; // undersized drifted volume (1.0 < 2.0)
+        mo_amp98.price_open = 5010.00; mo_amp98.magic = TSB_MAGIC_BASE + 1; mo_amp98.comment = "AMP_TP|9810";
+        g_env().orders.push_back(mo_amp98);
+
+        struct CBadTickAdp98 : public CPlatformAdapterDecorator {
+            int tick_calls = 0;
+            bool GetTick(const string sym, TickInfo &out) override {
+                (void)sym; tick_calls++; out.Reset(); out.valid = false; return false;
+            }
+        };
+        PlatformMT5_Bind();
+        IPlatformAdapter *raw98 = g_platform_adapter;
+        CBadTickAdp98 badtick98; badtick98.SetInner(raw98);
+        Platform_SetAdapter(GetPointer(badtick98));
+        AMPFuturesConfig acfg98; acfg98.Reset(); acfg98.enabled = true; acfg98.use_resting_limit_tp = true;
+        AMP_Bind(acfg98);
+        MqlArray<PositionInfo> amp_pos98;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, amp_pos98);
+        bool amp_under_preserved = (badtick98.tick_calls > 0 && g_env().orders.size() == 1 &&
+                                    g_env().orders[0].ticket == 9811 &&
+                                    ArraySize(amp_pos98) == 1 && MathAbs(amp_pos98[0].tp - 5010.00) < 1e-6);
+        // Now make TP oversized (3.0 > 2.0): must cancel even when GetTick fails.
+        g_env().orders[0].volume = 3.0;
+        MqlArray<PositionInfo> amp_pos98b;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, amp_pos98b);
+        bool amp_over_cancelled = g_env().orders.empty();
+        AMP_Unbind();
+        Platform_SetAdapter(raw98);
+        bool amp_preserve_ok = (amp_under_preserved && amp_over_cancelled);
+
+        ECheck(async_close_ok && def_restore_ok && amp_preserve_ok,
+               "E2E-98: async close partial-decrease poll, Exec_RestoreDeferredBrackets guard & AMP tick-fail TP preserve");
+    }
+
+    // 99. Round 5 P2: AdapterMT5 TF_INVALID/CheckMargin/SendOrder guards, State_UpdateAccount(NaN),
+    //     Risk max_margin_usage_pct>100 & NaN override, and EMACross crossed-quote rejection.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        const double qnan99 = std::numeric_limits<double>::quiet_NaN();
+
+        // AdapterMT5 TF_INVALID guards
+        MqlArray<Bar> b99;
+        bool tf_inv_ok = (Platform_CopyBars("EURUSD", TF_INVALID, 10, b99) == 0 &&
+                          Platform_GetBarTime("EURUSD", TF_INVALID, 0) == 0 &&
+                          Platform_GetBarsSince("EURUSD", TF_INVALID, 1735689600, 1735693200) == -1);
+
+        // AdapterMT5 CheckMargin & SendOrder guards
+        double mreq99a = 123.0, mreq99b = 123.0;
+        bool cm_nan_ok = (!Platform_CheckMargin("EURUSD", ES_Long, qnan99, 1.10, mreq99a) && mreq99a == 0.0 &&
+                          !Platform_CheckMargin("EURUSD", ES_Long, 0.1, qnan99, mreq99b) && mreq99b == 0.0);
+        SendRequest sr99; SendResult sres99;
+        sr99.Reset(); sres99.Reset(); sr99.symbol = ""; sr99.side = ES_Long; sr99.volume = 0.1;
+        bool so_sym_ok = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_REQUEST");
+        sr99.Reset(); sres99.Reset(); sr99.symbol = "EURUSD"; sr99.side = ES_Long; sr99.volume = qnan99;
+        bool so_vol_ok = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_REQUEST");
+        sr99.Reset(); sres99.Reset(); sr99.symbol = "EURUSD"; sr99.side = ES_Long; sr99.kind = OK_Limit; sr99.volume = 0.1; sr99.price = 0.0;
+        bool so_px_ok  = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_PRICE");
+
+        // State_UpdateAccount(NaN) must not corrupt equity/DD telemetry or last_update_time
+        StateConfig sc99; sc99.Reset(); State_Init(sc99);
+        State_UpdateAccount(10000.0, 1735689600);
+        State_UpdateAccount(qnan99, 1735689660);
+        Telemetry t99 = g_state_telemetry;
+        bool state_nan_ok = (MathAbs(t99.day_start_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.peak_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.current_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.daily_dd_pct) < 1e-6 && MathAbs(t99.total_dd_pct) < 1e-6 &&
+                             t99.health_mask == 0 && t99.last_update_time == 1735689600 && !t99.kill_active);
+
+        // Risk_BuildOrder & Risk_BuildIntents reject max_margin_usage_pct > 100 and NaN margin_budget_override
+        RiskContext rc99; rc99.Reset(); rc99.equity = 10000.0; rc99.margin_free = 10000.0;
+        rc99.risk_per_trade = 1.0; rc99.max_margin_usage_pct = 150.0;
+        EntrySignal sig99; sig99.Reset(); sig99.symbol = "EURUSD"; sig99.side = ES_Long;
+        sig99.entry_price = 1.10010; sig99.sl_price = 1.09910; sig99.tp_price = 1.10210; sig99.strength_0_100 = 80;
+        double mu99 = 99.0;
+        SizingDecision d99a = Risk_BuildOrder(rc99, sig99, mu99);
+        MqlArray<EntrySignal> sigs99(1); sigs99[0] = sig99;
+        MqlArray<OrderIntent> ints99;
+        int n_int99 = Risk_BuildIntents(rc99, sigs99, TSB_MAGIC_BASE, ints99);
+        rc99.max_margin_usage_pct = 50.0; mu99 = 99.0;
+        SizingDecision d99b = Risk_BuildOrder(rc99, sig99, mu99, qnan99);
+        bool risk_m_ok = (d99a.ret.code == RC_SKIPPED && d99a.ret.msg == "RISK_NON_FINITE" &&
+                          d99a.lots == 0.0 && d99a.risk_amount == 0.0 && n_int99 == 0 &&
+                          d99b.ret.code == RC_SKIPPED && d99b.ret.msg == "RISK_NON_FINITE" &&
+                          d99b.lots == 0.0 && d99b.risk_amount == 0.0 && mu99 == 0.0);
+
+        // EMACross crossed quote (ask < bid) rejected without consuming once_per_bar
+        datetime bt99 = 1735689600;
+        SetCrossBars(bt99, true);
+        MqlArray<Bar> bars99; Platform_CopyBars("EURUSD", TF_H1, 100, bars99);
+        SymbolMeta meta99; Market_GetCachedMeta("EURUSD", bt99, meta99);
+        CEntryEMACross ema99; EMACrossConfig ec99; ec99.Reset(); ec99.fast_ema = 5; ec99.slow_ema = 12; ec99.atr_period = 5; ec99.once_per_bar = true;
+        ema99.Configure(ec99);
+        MarketSnapshot m_cross99; m_cross99.Reset(); m_cross99.data_valid = true;
+        m_cross99.bid = 1.10020; m_cross99.ask = 1.10000; m_cross99.meta = meta99; // crossed: ask < bid
+        EntrySignal es99;
+        bool rej_cross99 = !ema99.Evaluate("EURUSD", TF_H1, m_cross99, bars99, es99);
+        MarketSnapshot m_good99 = m_cross99; m_good99.bid = 1.10000; m_good99.ask = 1.10010;
+        bool ok_after99  = ema99.Evaluate("EURUSD", TF_H1, m_good99, bars99, es99) && es99.side == ES_Long;
+
+        ECheck(tf_inv_ok && cm_nan_ok && so_sym_ok && so_vol_ok && so_px_ok &&
+               state_nan_ok && risk_m_ok && rej_cross99 && ok_after99,
+               "E2E-99: AdapterMT5 guards, State NaN equity, Risk margin>100/NaN & EMACross crossed quote");
     }
 }
 

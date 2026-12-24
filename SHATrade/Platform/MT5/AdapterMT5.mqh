@@ -457,7 +457,8 @@ public:
       const ulong ping_ms = MT5_PingMs();
       out.latency_ms      = (ping_ms > call_ms ? ping_ms : call_ms);
 
-      if(!ok || tick.bid <= 0.0 || tick.ask <= 0.0 || tick.ask < tick.bid)
+      if(!ok || !TSB::IsFinite(tick.bid) || !TSB::IsFinite(tick.ask) ||
+         tick.bid <= 0.0 || tick.ask <= 0.0 || tick.ask < tick.bid)
          return(false);
 
       out.time  = tick.time;
@@ -471,7 +472,7 @@ public:
    int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
      {
       ArrayResize(bars, 0);
-      if(symbol == "" || count <= 0)
+      if(symbol == "" || tf == TF_INVALID || count <= 0)
          return(0);
 
       MqlRates raw[];
@@ -486,14 +487,14 @@ public:
 
    datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
      {
-      if(symbol == "" || shift < 0)
+      if(symbol == "" || tf == TF_INVALID || shift < 0)
          return(0);
       return(iTime(symbol, MT5_FromTimeframe(tf), shift));
      }
 
    int GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time)
      {
-      if(symbol == "" || from_time <= 0 || to_time < from_time)
+      if(symbol == "" || tf == TF_INVALID || from_time <= 0 || to_time < from_time)
          return(-1);
       const ENUM_TIMEFRAMES mt5_tf = MT5_FromTimeframe(tf);
       const int from_shift = iBarShift(symbol, mt5_tf, from_time, false);
@@ -639,11 +640,22 @@ public:
    bool CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required)
      {
       margin_required = 0.0;
-      if(symbol == "" || volume <= 0.0 || price <= 0.0 || (side != ES_Long && side != ES_Short))
+      if(symbol == "" || !TSB::IsFinite(volume) || !TSB::IsFinite(price) ||
+         volume <= 0.0 || price <= 0.0 || (side != ES_Long && side != ES_Short))
          return(false);
       const ENUM_ORDER_TYPE calc_type = (side == ES_Long ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
       ResetLastError();
-      return(OrderCalcMargin(calc_type, symbol, volume, price, margin_required));
+      if(!OrderCalcMargin(calc_type, symbol, volume, price, margin_required))
+        {
+         margin_required = 0.0;
+         return(false);
+        }
+      if(!TSB::IsFinite(margin_required) || margin_required < 0.0)
+        {
+         margin_required = 0.0;
+         return(false);
+        }
+      return(true);
      }
 
    datetime GetServerTime()
@@ -688,13 +700,23 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "INVALID_SIDE");
          return(out.ret);
         }
+      if(req.symbol == "" || !TSB::IsFinite(req.volume) || req.volume <= 0.0)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_REQUEST");
+         return(out.ret);
+        }
+      const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
+      if(is_pending && (!TSB::IsFinite(req.price) || req.price <= 0.0))
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_PRICE");
+         return(out.ret);
+        }
 
       m_trade.SetExpertMagicNumber(req.magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
 
       const ENUM_ORDER_TYPE mt5_type = MT5_ToOrderType(req.side, req.kind);
       const ENUM_ORDER_TYPE_FILLING pref_fill = MT5_FromFillPolicy(req.filling);
-      const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
       const ENUM_SYMBOL_TRADE_EXECUTION exe_mode = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
 
       ENUM_ORDER_TYPE_FILLING fill_candidates[];

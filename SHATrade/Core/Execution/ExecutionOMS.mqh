@@ -654,7 +654,6 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    ulong  pos_key       = ticket;
    bool   orig_is_long  = false;
    bool   has_orig_side = false;
-   double orig_volume   = 0.0;
    PositionInfo pre_pos[];
    const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
    for(int k = 0; k < npre; ++k)
@@ -665,7 +664,6 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          pos_key       = TSB::PositionKey(pre_pos[k]);
          orig_is_long  = pre_pos[k].is_long;
          has_orig_side = true;
-         orig_volume   = pre_pos[k].volume;
          break;
         }
      }
@@ -689,9 +687,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          Exec_MarkDirty();
          // P0/P1-6: Poll up to fill_poll_ms for async close settlement before declaring partial close.
          bool still_open = false;
-         double rem_vol  = 0.0;
          const int max_settle_polls = (g_exec_policy.fill_poll_ms > 0
-                                       ? MathMax(4, MathMin(40, (g_exec_policy.fill_poll_ms + 49) / 50))
+                                       ? MathMax(4, MathMin(201, (g_exec_policy.fill_poll_ms + 49) / 50 + 1))
                                        : 1);
          const ulong settle_start_ms = Platform_GetTickCountMs();
          for(int sp = 0; sp < max_settle_polls; ++sp)
@@ -699,7 +696,6 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             PositionInfo rem[];
             const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
             still_open = false;
-            rem_vol    = 0.0;
             for(int k = 0; k < nr; ++k)
               {
                if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
@@ -707,26 +703,18 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                  {
                   still_open  = true;
                   live_ticket = rem[k].ticket;
-                  rem_vol     = rem[k].volume;
                   break;
                  }
               }
             if(!still_open)
                return(last);
-            if(orig_volume > 0.0 && rem_vol < (orig_volume - 1e-9))
-              {
-               orig_volume = rem_vol;
-               break;
-              }
             if(sp + 1 >= max_settle_polls || g_exec_policy.fill_poll_ms <= 0)
                break;
             const ulong elapsed_ms = Platform_GetTickCountMs() - settle_start_ms;
             if(elapsed_ms >= (ulong)g_exec_policy.fill_poll_ms)
                break;
             const ulong rem_ms   = (ulong)g_exec_policy.fill_poll_ms - elapsed_ms;
-            const ulong raw_step = (ulong)(g_exec_policy.retry_backoff_ms > 0
-                                           ? MathMin(50, g_exec_policy.retry_backoff_ms)
-                                           : 50);
+            const ulong raw_step = 50;
             const uint  step_ms  = (uint)MathMin(raw_step, rem_ms);
             if(step_ms > 0)
                Platform_SleepMs(step_ms);

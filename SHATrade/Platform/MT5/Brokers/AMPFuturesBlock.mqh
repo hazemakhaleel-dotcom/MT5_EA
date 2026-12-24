@@ -505,20 +505,39 @@ public:
               }
             else if(CanMutateSymbol(orders[i].symbol))
               {
-               const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
-               if(cr.code != RC_OK && cr.code != RC_SKIPPED)
-                 {
-                  Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
-                             orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
-                 }
-               else if(side_ok && !suppress_tp_replace)
+               if(side_ok && !suppress_tp_replace)
                  {
                   TickInfo tick;
                   const bool tick_ok = m_inner.GetTick(out[match_idx].symbol, tick) && tick.valid;
-                  const bool favorable_side = (tick_ok &&
-                                               (out[match_idx].is_long
-                                                ? (orders[i].price_open > tick.bid)
-                                                : (orders[i].price_open < tick.ask)));
+                  const bool oversized_tp = (orders[i].volume > out[match_idx].volume + 1e-9);
+                  if(!tick_ok && !oversized_tp)
+                    {
+                     // Undersized TP cannot reverse a netting position; keep it live until tick recovers.
+                     tp_matched[match_idx] = true;
+                     out[match_idx].tp = orders[i].price_open;
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=REPLACE_SKIP msg=TICK_UNAVAILABLE",
+                                out[match_idx].symbol, orders[i].ticket));
+                     continue;
+                    }
+                  const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
+                  if(cr.code == RC_OK || cr.code == RC_SKIPPED)
+                    {
+                     if(!tick_ok)
+                       {
+                        Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=REPLACE_SKIP msg=TICK_UNAVAILABLE_OVERSIZED_CANCELLED",
+                                   out[match_idx].symbol, orders[i].ticket));
+                        continue;
+                       }
+                    }
+                  if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+                    {
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
+                                orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
+                     continue;
+                    }
+                  const bool favorable_side = (out[match_idx].is_long
+                                               ? (orders[i].price_open > tick.bid)
+                                               : (orders[i].price_open < tick.ask));
                   if(!favorable_side)
                     {
                      Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=REPLACE_SKIP msg=NOT_PROFIT_SIDE",
@@ -540,6 +559,13 @@ public:
                      Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s key=%llu op=REPLACE rc=%s msg=%s",
                                 out[match_idx].symbol, live_key, TSB::RCToString(pr.code), pr.msg));
                     }
+                 }
+               else
+                 {
+                  const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
+                  if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+                     Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
+                                orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
                  }
               }
            }

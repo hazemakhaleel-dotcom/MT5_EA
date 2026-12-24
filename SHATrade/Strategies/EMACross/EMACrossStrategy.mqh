@@ -232,9 +232,9 @@ public:
          return(false);
         }
 
-      // Do not consume once_per_bar on an invalid/zero quote; allow the next valid tick on this bar to fire.
+      // Do not consume once_per_bar on an invalid/zero/crossed quote; allow the next valid tick on this bar to fire.
       if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
-         mkt.bid <= 0.0 || mkt.ask <= 0.0)
+         mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.ask < mkt.bid)
          return(false);
 
       out_sig.symbol         = symbol;
@@ -255,6 +255,18 @@ public:
          out_sig.entry_price = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
+        }
+
+      const bool geom_ok = (bull_cross
+                            ? (out_sig.sl_price < out_sig.entry_price && (take_dist <= 0.0 || out_sig.tp_price > out_sig.entry_price))
+                            : (out_sig.sl_price > out_sig.entry_price && (take_dist <= 0.0 || out_sig.tp_price < out_sig.entry_price)));
+      if(!TSB::IsFinite(out_sig.entry_price) || out_sig.entry_price <= 0.0 ||
+         !TSB::IsFinite(out_sig.sl_price) || out_sig.sl_price <= 0.0 ||
+         (take_dist > 0.0 && (!TSB::IsFinite(out_sig.tp_price) || out_sig.tp_price <= 0.0)) ||
+         !geom_ok)
+        {
+         out_sig.Reset();
+         return(false);
         }
 
       if(m_cfg.once_per_bar)
