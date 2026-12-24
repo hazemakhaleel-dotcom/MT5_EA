@@ -30,6 +30,8 @@ static ulong         g_kernel_seen_deals[16];
 static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
+static int           g_kernel_retry_count         = 0;
+static bool          g_kernel_state_corrupt       = false;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
@@ -54,13 +56,26 @@ inline ulong Kernel_MagicBase()
 
 inline void Kernel_SaveState(const bool force = false)
   {
-   Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(), force);
+   if(g_kernel_state_corrupt)
+      return;
+   Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
+                        force, g_kernel_last_entry_bar, g_kernel_no_reentry_bar);
   }
 
-inline bool Kernel_LoadState(const datetime now)
+inline StateLoadStatus Kernel_LoadState(const datetime now)
   {
-   return(Kernel_LoadStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
-                               g_kernel_cfg.start_paused, g_kernel_cfg.start_kill, now));
+   datetime loaded_entry = 0, loaded_no_reentry = 0;
+   const StateLoadStatus st = Kernel_LoadStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
+                                                   g_kernel_cfg.start_paused, g_kernel_cfg.start_kill, now,
+                                                   loaded_entry, loaded_no_reentry, g_kernel_cfg.filter_magic);
+   if(st == SLS_LOADED)
+     {
+      if(loaded_entry > 0)
+         g_kernel_last_entry_bar = loaded_entry;
+      if(loaded_no_reentry > 0)
+         g_kernel_no_reentry_bar = loaded_no_reentry;
+     }
+   return(st);
   }
 
 inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const EntrySignal &cand)
@@ -87,8 +102,12 @@ inline void Kernel_QueueRetrySignal(const EntrySignal &sig, const datetime bar_t
    if(g_kernel_retry_bar != bar_time)
      {
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar = bar_time;
+      g_kernel_retry_bar   = bar_time;
+      g_kernel_retry_count = 0;
      }
+   if(g_kernel_retry_count >= 3)
+      return;
+   g_kernel_retry_count++;
    int rq = ArraySize(g_kernel_retry_signals);
    Kernel_MergeSignal(g_kernel_retry_signals, rq, sig);
   }
@@ -114,6 +133,7 @@ inline void Kernel_TriggerKill(const string reason)
 
 inline void Kernel_ClearKill(const string reason = "MANUAL")
   {
+   g_kernel_state_corrupt = false;
    State_SetKill(false, "");
    PM_ResetForcedBackoff();
    Logger_SetTime(Platform_GetServerTime());
@@ -176,6 +196,8 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    Kernel_ResetStateSaveCache();
    ArrayResize(g_kernel_retry_signals, 0);
    g_kernel_retry_bar           = 0;
+   g_kernel_retry_count         = 0;
+   g_kernel_state_corrupt       = false;
 
    Market_Configure(g_kernel_cfg.market_cfg);
    Market_ClearCache();
@@ -186,16 +208,22 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    Signals_BindMagicBaseAll(Kernel_MagicBase());
    Signals_ResetAll();
 
-   const bool connected = Platform_IsConnected();
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
-   const bool transient_zero_eq = (equity <= 0.0 && balance > 0.0);
-   const bool valid_init_eq = (acc_ok && !transient_zero_eq && (connected || equity > 0.0));
+   const bool valid_init_eq = (acc_ok && TSB::IsFinite(equity) && equity > 0.0);
    State_Init(g_kernel_cfg.state_cfg, (valid_init_eq ? equity : 0.0), now);
 
    // Load persisted latches BEFORE applying start_paused/start_kill so input toggles cannot erase real latches.
    if(g_kernel_cfg.persist_state)
-      Kernel_LoadState(now);
+     {
+      const StateLoadStatus load_st = Kernel_LoadState(now);
+      if(load_st == SLS_CORRUPT)
+        {
+         g_kernel_state_corrupt = true;
+         State_SetKill(true, "STATE_CORRUPT_QUARANTINED");
+         Kernel_Log("KILL_ON", "reason=STATE_CORRUPT_QUARANTINED");
+        }
+     }
 
    if(g_kernel_cfg.start_paused && !State_IsPaused())
      {
@@ -285,7 +313,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
-   if(acc_ok && !(equity <= 0.0 && balance > 0.0) && (connected || equity > 0.0))
+   if(acc_ok && TSB::IsFinite(equity) && equity > 0.0)
       State_UpdateAccount(equity, server_now);
 
    // 3. Snapshot market data & log tick latency transitions (edge-triggered).
@@ -401,7 +429,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(cur_bar_time != g_kernel_retry_bar)
      {
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar = 0;
+      g_kernel_retry_bar   = 0;
+      g_kernel_retry_count = 0;
      }
 
    const bool bar_blocked =
@@ -443,7 +472,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          if(rs.order_kind == OK_Market && rs.entry_price > 0.0 && (rs.side == ES_Long || rs.side == ES_Short))
            {
             const bool   r_long  = (rs.side == ES_Long);
-            const double sl_dist = MathAbs(rs.entry_price - rs.sl_price);
+            const double sl_dist = (rs.sl_price > 0.0 ? MathAbs(rs.entry_price - rs.sl_price) : 0.0);
             const double tp_dist = (rs.tp_price > 0.0 ? MathAbs(rs.tp_price - rs.entry_price) : 0.0);
             const double live_px = TSB::NormalizePrice(r_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
             rs.entry_price = live_px;
@@ -455,7 +484,6 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          Kernel_MergeSignal(signals, sig_count, rs);
         }
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar = 0;
      }
 
    if(sig_count <= 0)
@@ -495,6 +523,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    Exec_GetCachedOrders("", pending);
 
    double open_risk_amount = 0.0;
+   bool   risk_meta_missing = false;
    const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
    const int n_ex = ArraySize(existing);
    for(int i = 0; i < n_ex; ++i)
@@ -502,6 +531,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       SymbolMeta emeta;
       if(Market_GetCachedMeta(existing[i].symbol, server_now, emeta))
          open_risk_amount += Risk_CalcPositionRiskAmount(existing[i], emeta, rt_cost);
+      else
+         risk_meta_missing = true;
      }
    const int n_pd = ArraySize(pending);
    for(int i = 0; i < n_pd; ++i)
@@ -509,6 +540,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       SymbolMeta pmeta;
       if(Market_GetCachedMeta(pending[i].symbol, server_now, pmeta))
          open_risk_amount += Risk_CalcOrderRiskAmount(pending[i], pmeta, rt_cost);
+      else
+         risk_meta_missing = true;
+     }
+   if(risk_meta_missing && g_kernel_cfg.portfolio_max_open_risk_pct > 0.0)
+     {
+      Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=PORTFOLIO_RISK_META_MISSING", sym));
+      return(true);
      }
 
    PortfolioState ps;
@@ -544,9 +582,10 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       State_RecordExec(report.ret);
       if(report.ret.code == RC_OK && report.bracket_status == BRK_FAILED)
          State_RecordError(RetMake(RC_RETRYABLE, report.ret.last_error, "BRACKET_UNVERIFIED"));
-      if(report.ret.code == RC_RETRYABLE ||
-         report.ret.msg == "SPREAD_TOO_WIDE" ||
-         report.ret.msg == "SPREAD_TOO_WIDE_RETRY")
+      if(!report.unknown_outcome &&
+         (report.ret.code == RC_RETRYABLE ||
+          report.ret.msg == "SPREAD_TOO_WIDE" ||
+          report.ret.msg == "SPREAD_TOO_WIDE_RETRY"))
          Kernel_QueueRetrySignal(approved[i].sig, cur_bar_time);
      }
 

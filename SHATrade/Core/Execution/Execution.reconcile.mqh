@@ -126,9 +126,15 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
         }
       else
         {
-         g_oms_deferred[i].failures++;
+         g_oms_deferred[i].prune_ticks++;
          mutated = true;
-         keep = (g_oms_deferred[i].failures < 5);
+         const datetime now_t = Platform_GetServerTime();
+         if(g_oms_deferred[i].created_time <= 0 && now_t > 0)
+            g_oms_deferred[i].created_time = now_t;
+         if(g_oms_deferred[i].created_time > 0 && now_t > 0)
+            keep = (((long)now_t - (long)g_oms_deferred[i].created_time) < 30);
+         else
+            keep = (g_oms_deferred[i].prune_ticks < 60);
         }
       if(keep)
         {
@@ -481,7 +487,8 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
                                          const bool succeeded,
                                          const double applied_sl,
                                          const double applied_tp,
-                                         const datetime attempt_time = 0)
+                                         const datetime attempt_time = 0,
+                                         const bool count_failure = true)
   {
    const int def_idx = Exec_FindDeferredIndex(ticket);
    const int idx     = Exec_FindCachedPosIndex(g_oms_positions, ticket);
@@ -507,14 +514,16 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
      {
       if(def_idx >= 0)
         {
-         g_oms_deferred[def_idx].failures++;
+         if(count_failure)
+            g_oms_deferred[def_idx].failures++;
          if(attempt_time > 0)
             g_oms_deferred[def_idx].last_rearm_time = attempt_time;
          g_oms_deferred_rev++;
         }
       if(idx >= 0)
         {
-         g_oms_positions[idx].bracket_rearm_failures++;
+         if(count_failure)
+            g_oms_positions[idx].bracket_rearm_failures++;
          if(attempt_time > 0)
             g_oms_positions[idx].last_rearm_time = attempt_time;
         }

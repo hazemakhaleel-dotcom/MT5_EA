@@ -9,9 +9,16 @@
 
 namespace TSB
   {
+   inline bool IsFinite(const double value)
+     {
+      return(value == value && (value - value) == 0.0);
+     }
+
    inline double RoundToStep(const double value, const double step)
      {
-      if(step <= 0.0)
+      if(!IsFinite(value))
+         return(0.0);
+      if(!IsFinite(step) || step <= 0.0)
          return(value);
       return(MathRound(value / step) * step);
      }
@@ -19,16 +26,18 @@ namespace TSB
    // Floors toward zero for non-negative values so lot sizing never exceeds risk cap.
    inline double FloorToStep(const double value, const double step)
      {
-      if(step <= 0.0)
-         return(value);
-      if(value <= 0.0)
+      if(!IsFinite(value) || value <= 0.0)
          return(0.0);
-      return(MathFloor((value / step) + 1e-9) * step);
+      if(!IsFinite(step) || step <= 0.0)
+         return(value);
+      const double ratio = value / step;
+      const double eps   = MathMin(1e-9, MathMax(1e-12, ratio * 1e-12));
+      return(MathFloor(ratio + eps) * step);
      }
 
    inline int StepDigits(const double step)
      {
-      if(step <= 0.0)
+      if(!IsFinite(step) || step <= 0.0)
          return(2);
       double scaled = step;
       int digits = 0;
@@ -42,10 +51,10 @@ namespace TSB
 
    inline double NormalizePrice(const double price, const double tick_size, const int digits)
      {
-      if(price <= 0.0)
+      if(!IsFinite(price) || price <= 0.0)
          return(0.0);
       double p = price;
-      if(tick_size > 0.0)
+      if(IsFinite(tick_size) && tick_size > 0.0)
          p = RoundToStep(p, tick_size);
       const int d = (digits >= 0 ? digits : 0);
       return(NormalizeDouble(p, d));

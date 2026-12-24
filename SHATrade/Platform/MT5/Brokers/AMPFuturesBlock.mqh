@@ -393,20 +393,10 @@ public:
          const RetInfo cr = CancelTPOrdersForKeys(pos_key, ticket, dummy);
          if(cr.code != RC_OK && cr.code != RC_SKIPPED)
            {
-            // If TP filled between GetOpenOrders and OrderDelete, proceed to close any remaining position.
-            OrderInfo rechk[];
-            const int nr = m_inner.GetOpenOrders("", 0, false, rechk);
-            bool still_working = false;
-            for(int i = 0; i < nr; ++i)
-              {
-               if(MatchesTPKey(AMP_ParseTPTicket(rechk[i].comment), pos_key, ticket))
-                 {
-                  still_working = true;
-                  break;
-                 }
-              }
-            if(still_working)
-               return(cr);
+            // Never block an emergency/SL/Kill position close on a stuck resting TP cancel;
+            // orphan TP pruning in GetOpenPositions will clean up once the position is closed.
+            Kernel_Log("AMP_TP_CANCEL_FAIL", StringFormat("ticket=%llu rc=%s msg=%s",
+                       ticket, TSB::RCToString(cr.code), cr.msg));
            }
         }
       return(m_inner.ClosePosition(ticket, deviation_pts));

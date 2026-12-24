@@ -87,9 +87,11 @@ inline ENUM_POINTER_TYPE CheckPointer(const T* ptr) {
 
 // MQL5 enums
 enum ENUM_TIMEFRAMES {
-    PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M5 = 5, PERIOD_M15 = 15,
-    PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H4 = 240, PERIOD_D1 = 1440,
-    PERIOD_W1 = 10080, PERIOD_MN1 = 43200
+    PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M2 = 2, PERIOD_M3 = 3, PERIOD_M4 = 4,
+    PERIOD_M5 = 5, PERIOD_M6 = 6, PERIOD_M10 = 10, PERIOD_M12 = 12, PERIOD_M15 = 15,
+    PERIOD_M20 = 20, PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H2 = 120, PERIOD_H3 = 180,
+    PERIOD_H4 = 240, PERIOD_H6 = 360, PERIOD_H8 = 480, PERIOD_H12 = 720,
+    PERIOD_D1 = 1440, PERIOD_W1 = 10080, PERIOD_MN1 = 43200
 };
 enum ENUM_ORDER_TYPE {
     ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1, ORDER_TYPE_BUY_LIMIT = 2,
@@ -173,6 +175,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define DEAL_TYPE_BALANCE 2
 #define INIT_SUCCEEDED 0
 #define INIT_FAILED 1
+#define INIT_PARAMETERS_INCORRECT (-2)
 #define TIME_DATE 1
 #define TIME_SECONDS 2
 #define FILE_WRITE 1
@@ -334,7 +337,7 @@ inline bool TimeToStruct(datetime t, MqlDateTime& dt) {
     if (!g) return false;
     dt.year = g->tm_year + 1900; dt.mon = g->tm_mon + 1; dt.day = g->tm_mday;
     dt.hour = g->tm_hour; dt.min = g->tm_min; dt.sec = g->tm_sec;
-    dt.day_of_week = g->tm_wday; dt.day_of_year = g->tm_yday;
+    dt.day_of_week = g->tm_wday; dt.day_of_year = g->tm_yday + 1;
     return true;
 }
 
@@ -1358,7 +1361,13 @@ public:
         uint forced = pop_rc(g_env().modify_retcode_queue, 0);
         if (forced != 0) {
             m_ret = forced;
-            return (forced == TRADE_RETCODE_DONE);
+            if (forced == TRADE_RETCODE_DONE) {
+                for (auto& p : g_env().positions) {
+                    if (p.ticket == ticket) { p.sl = sl; p.tp = tp; break; }
+                }
+                return true;
+            }
+            return false;
         }
         for (auto& p : g_env().positions) {
             if (p.ticket == ticket) {

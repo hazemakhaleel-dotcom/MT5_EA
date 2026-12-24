@@ -124,8 +124,11 @@ inline void Market_Configure(const MarketConfig &cfg)
          (g_sched_cutoff_m != g_sched_cutoff_end_m && Market_InMinuteRange(g_sched_brk_start_m, g_sched_cutoff_m, g_sched_cutoff_end_m)))
          g_sched_cutoff_end_m = g_sched_brk_start_m;
      }
-   g_sched_cutoff_valid = (!cfg.use_session_filter || g_sched_full_day ||
-                           Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m));
+   const bool cutoff_inside_break = (cfg.use_daily_break &&
+                                     Market_InMinuteRange(g_sched_cutoff_m, g_sched_brk_start_m, g_sched_brk_end_m));
+   g_sched_cutoff_valid = (!cutoff_inside_break &&
+                           (!cfg.use_session_filter || g_sched_full_day ||
+                            Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m)));
    g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
   }
 
@@ -204,7 +207,8 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
 
    bool broker_open = false;
    if(!Platform_IsSessionOpen(symbol, broker_open))
-      return(false);
+      // §11: Unknown session metadata must not look like broker_closed and suppress Kill/ErrorStorm exits.
+      return(true);
 
    if(idx < 0)
      {
@@ -386,7 +390,8 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
         }
      }
 
-   out.data_valid = (tick.valid && out.meta.point > 0.0 && !stale);
+   out.data_valid = (tick.valid && TSB::IsFinite(tick.bid) && TSB::IsFinite(tick.ask) &&
+                     tick.bid > 0.0 && tick.ask >= tick.bid && out.meta.point > 0.0 && !stale);
    return(true);
   }
 

@@ -381,6 +381,22 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
    PositionInfo pre_open[];
    const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
+
+   // P0-2: Block entries on netting accounts when foreign-magic exposure exists on the symbol
+   // so EA volume cannot merge into an aggregate position invisible to magic-filtered Kill/PM.
+   if(mkt.account_mode != AM_Hedging && g_exec_filter_magic)
+     {
+      for(int k = 0; k < pre_count; ++k)
+        {
+         if(!TSB::IsOwnedMagic(pre_open[k].magic, g_exec_magic_base))
+           {
+            report.ret = RetMake(RC_SKIPPED, 0, "FOREIGN_NETTING_EXPOSURE");
+            Kernel_Log("KERNEL_WARN", StringFormat("sym=%s msg=FOREIGN_NETTING_EXPOSURE foreign_magic=%llu",
+                       req.sig.symbol, pre_open[k].magic));
+            return(report);
+           }
+        }
+     }
    ulong  pre_tickets[];
    ulong  pre_keys[];
    double pre_volumes[];
@@ -438,11 +454,14 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       sent_expected_px  = send.price;
 
       last_res.Reset();
+      report.volume_requested = req.lots;
       report.ret = Platform_SendOrder(send, last_res);
+      report.raw_retcode = report.ret.last_error;
 
-      if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE || attempt >= max_attempts)
+      if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
          break;
 
+      // P0-1: Always attempt post-retry recovery on EVERY RC_RETRYABLE send, including the final attempt.
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
 
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
@@ -451,6 +470,15 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                                    pre_order_tickets, last_res, report.ret,
                                    defer_bracket, recovered_net_add))
          break;
+
+      if(attempt >= max_attempts)
+        {
+         // Only mark unknown_outcome on ambiguous transport errors (TIMEOUT=10012, CONNECTION=10031, or 0).
+         // Deterministic broker rejections (REQUOTE, PRICE_CHANGED, etc.) remain safe to re-queue.
+         if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
+            report.unknown_outcome = true;
+         break;
+        }
 
       if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
          break;
@@ -506,6 +534,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
               report.order_ticket, report.deal_ticket, report.position_ticket,
               (last_res.partial_fill ? 1 : 0)));
 
+   report.partial_fill = last_res.partial_fill;
    if(last_res.partial_fill)
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
@@ -580,10 +609,11 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
 
-   ulong live_ticket   = ticket;
-   ulong pos_key       = ticket;
-   bool  orig_is_long  = false;
-   bool  has_orig_side = false;
+   ulong  live_ticket   = ticket;
+   ulong  pos_key       = ticket;
+   bool   orig_is_long  = false;
+   bool   has_orig_side = false;
+   double orig_volume   = 0.0;
    PositionInfo pre_pos[];
    const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
    for(int k = 0; k < npre; ++k)
@@ -594,6 +624,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          pos_key       = TSB::PositionKey(pre_pos[k]);
          orig_is_long  = pre_pos[k].is_long;
          has_orig_side = true;
+         orig_volume   = pre_pos[k].volume;
          break;
         }
      }
@@ -608,27 +639,44 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
 
+   bool had_retryable_close = false;
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
       last = Platform_ClosePosition(live_ticket, dev);
       if(last.code == RC_OK)
         {
          Exec_MarkDirty();
-         PositionInfo rem[];
-         const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
+         // P0/P1-6: Poll briefly for async close settlement before declaring partial close.
          bool still_open = false;
-         for(int k = 0; k < nr; ++k)
+         double rem_vol  = 0.0;
+         const int settle_polls = (g_exec_policy.fill_poll_ms > 0 ? 4 : 1);
+         for(int sp = 0; sp < settle_polls; ++sp)
            {
-            if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
-               (!has_orig_side || rem[k].is_long == orig_is_long))
+            PositionInfo rem[];
+            const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
+            still_open = false;
+            rem_vol    = 0.0;
+            for(int k = 0; k < nr; ++k)
               {
-               still_open  = true;
-               live_ticket = rem[k].ticket;
+               if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
+                  (!has_orig_side || rem[k].is_long == orig_is_long))
+                 {
+                  still_open  = true;
+                  live_ticket = rem[k].ticket;
+                  rem_vol     = rem[k].volume;
+                  break;
+                 }
+              }
+            if(!still_open)
+               return(last);
+            if(orig_volume > 0.0 && rem_vol < (orig_volume - 1e-9))
+              {
+               orig_volume = rem_vol;
                break;
               }
+            if(sp + 1 < settle_polls && g_exec_policy.retry_backoff_ms > 0)
+               Platform_SleepMs(MathMin(50, g_exec_policy.retry_backoff_ms));
            }
-         if(!still_open)
-            return(last);
 
          last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
          if(attempt >= max_attempts)
@@ -637,7 +685,17 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          continue;
         }
       if(last.code == RC_SKIPPED)
+        {
+         // P1-19: If a prior close attempt timed out/retried and position is now gone, treat as recovered OK.
+         if(had_retryable_close && last.msg == "POSITION_ALREADY_CLOSED")
+           {
+            Exec_MarkDirty();
+            return(RetOk("CLOSE_RECOVERED"));
+           }
          return(last);
+        }
+      if(last.code == RC_RETRYABLE)
+         had_retryable_close = true;
       if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
       Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);

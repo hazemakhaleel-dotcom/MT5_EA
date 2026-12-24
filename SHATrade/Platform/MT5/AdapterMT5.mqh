@@ -44,16 +44,29 @@ inline Timeframe MT5_ToTimeframe(const ENUM_TIMEFRAMES tf)
   {
    switch(tf)
      {
-      case PERIOD_M1:  return(TF_M1);
-      case PERIOD_M5:  return(TF_M5);
-      case PERIOD_M15: return(TF_M15);
-      case PERIOD_M30: return(TF_M30);
-      case PERIOD_H1:  return(TF_H1);
-      case PERIOD_H4:  return(TF_H4);
-      case PERIOD_D1:  return(TF_D1);
-      case PERIOD_W1:  return(TF_W1);
-      case PERIOD_MN1: return(TF_MN1);
-      default:         return(TF_CURRENT);
+      case PERIOD_CURRENT: return(TF_CURRENT);
+      case PERIOD_M1:      return(TF_M1);
+      case PERIOD_M2:      return(TF_M2);
+      case PERIOD_M3:      return(TF_M3);
+      case PERIOD_M4:      return(TF_M4);
+      case PERIOD_M5:      return(TF_M5);
+      case PERIOD_M6:      return(TF_M6);
+      case PERIOD_M10:     return(TF_M10);
+      case PERIOD_M12:     return(TF_M12);
+      case PERIOD_M15:     return(TF_M15);
+      case PERIOD_M20:     return(TF_M20);
+      case PERIOD_M30:     return(TF_M30);
+      case PERIOD_H1:      return(TF_H1);
+      case PERIOD_H2:      return(TF_H2);
+      case PERIOD_H3:      return(TF_H3);
+      case PERIOD_H4:      return(TF_H4);
+      case PERIOD_H6:      return(TF_H6);
+      case PERIOD_H8:      return(TF_H8);
+      case PERIOD_H12:     return(TF_H12);
+      case PERIOD_D1:      return(TF_D1);
+      case PERIOD_W1:      return(TF_W1);
+      case PERIOD_MN1:     return(TF_MN1);
+      default:             return(TF_INVALID);
      }
   }
 
@@ -62,11 +75,23 @@ inline ENUM_TIMEFRAMES MT5_FromTimeframe(const Timeframe tf)
    switch(tf)
      {
       case TF_M1:  return(PERIOD_M1);
+      case TF_M2:  return(PERIOD_M2);
+      case TF_M3:  return(PERIOD_M3);
+      case TF_M4:  return(PERIOD_M4);
       case TF_M5:  return(PERIOD_M5);
+      case TF_M6:  return(PERIOD_M6);
+      case TF_M10: return(PERIOD_M10);
+      case TF_M12: return(PERIOD_M12);
       case TF_M15: return(PERIOD_M15);
+      case TF_M20: return(PERIOD_M20);
       case TF_M30: return(PERIOD_M30);
       case TF_H1:  return(PERIOD_H1);
+      case TF_H2:  return(PERIOD_H2);
+      case TF_H3:  return(PERIOD_H3);
       case TF_H4:  return(PERIOD_H4);
+      case TF_H6:  return(PERIOD_H6);
+      case TF_H8:  return(PERIOD_H8);
+      case TF_H12: return(PERIOD_H12);
       case TF_D1:  return(PERIOD_D1);
       case TF_W1:  return(PERIOD_W1);
       case TF_MN1: return(PERIOD_MN1);

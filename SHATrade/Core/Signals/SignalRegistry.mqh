@@ -111,9 +111,12 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
          continue;
         }
       const string other_name = g_strategies[i].Name();
-      if(other_name != sname && TSB::MagicFor(other_name, magic_base) == new_magic)
-         Kernel_Log("KERNEL_WARN", StringFormat("msg=MAGIC_COLLISION strat=%s other=%s magic=%llu",
+      if(TSB::MagicFor(other_name, magic_base) == new_magic)
+        {
+         Kernel_Log("KERNEL_ERROR", StringFormat("msg=MAGIC_COLLISION_REJECT strat=%s other=%s magic=%llu",
                     sname, other_name, new_magic));
+         return(false);
+        }
      }
 
    strategy.BindMagicBase(magic_base);

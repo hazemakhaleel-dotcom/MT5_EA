@@ -26,6 +26,10 @@ static double          g_pm_atr_val             = 0.0;
 static string          g_pm_fb_syms[];
 static datetime        g_pm_fb_next[];
 static int             g_pm_fb_sec[];
+static bool            g_pm_flatten_latched     = false;
+static ExitReason      g_pm_flatten_reason      = XR_SessionEnd;
+static string          g_pm_flatten_label       = "";
+static ulong           g_pm_naked_audit_ticket  = 0;
 
 inline ulong PM_TracksRev()
   {
@@ -197,8 +201,12 @@ inline void PM_ClearState()
    g_pm_atr_symbol   = "";
    g_pm_atr_tf       = TF_CURRENT;
    g_pm_atr_period   = 0;
-   g_pm_atr_bar_time = 0;
-   g_pm_atr_val      = 0.0;
+   g_pm_atr_bar_time       = 0;
+   g_pm_atr_val            = 0.0;
+   g_pm_flatten_latched    = false;
+   g_pm_flatten_reason     = XR_SessionEnd;
+   g_pm_flatten_label      = "";
+   g_pm_naked_audit_ticket = 0;
    PM_ResetForcedBackoff();
   }
 
@@ -267,18 +275,25 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(true);
      }
-   if(cfg.flatten_on_session_end && !broker_closed &&
-      mkt.flatten_window_active && Exec_HasOpenExposure(symbol))
+   const bool has_exposure = Exec_HasOpenExposure(symbol);
+   if(!has_exposure)
+      g_pm_flatten_latched = false;
+   if(cfg.flatten_on_session_end && mkt.flatten_window_active && has_exposure)
      {
-      PM_ExecuteForcedWithBackoff(symbol, XR_SessionEnd, "SESSION_CLOSED", clock_now);
-      res.worked = true;
-      PM_PruneTracks();
-      return(true);
+      g_pm_flatten_latched = true;
+      g_pm_flatten_reason  = XR_SessionEnd;
+      g_pm_flatten_label   = "SESSION_CLOSED";
      }
-   if(!broker_closed &&
-      mkt.expiry_flatten_active && Exec_HasOpenExposure(symbol))
+   if(mkt.expiry_flatten_active && has_exposure)
      {
-      PM_ExecuteForcedWithBackoff(symbol, XR_ContractExpiry, "CONTRACT_EXPIRING", clock_now);
+      g_pm_flatten_latched = true;
+      g_pm_flatten_reason  = XR_ContractExpiry;
+      g_pm_flatten_label   = "CONTRACT_EXPIRING";
+     }
+   if(g_pm_flatten_latched && has_exposure)
+     {
+      if(!broker_closed)
+         PM_ExecuteForcedWithBackoff(symbol, g_pm_flatten_reason, g_pm_flatten_label, clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -326,6 +341,14 @@ inline bool PM_Step(const string symbol,
       PositionInfo pos = positions[i];
       bool skip_trail = false;
 
+      // P0-3: Edge-triggered audit warning if an owned position is naked without deferred tracking.
+      if(!pos.bracket_deferred && pos.sl <= 0.0 && g_pm_naked_audit_ticket != TSB::PositionKey(pos))
+        {
+         g_pm_naked_audit_ticket = TSB::PositionKey(pos);
+         Kernel_Log("NAKED_POSITION_AUDIT", StringFormat("sym=%s ticket=%llu magic=%llu",
+                    pos.symbol, pos.ticket, pos.magic));
+        }
+
       // 3. Deferred bracket re-arming (still allow Strategy Exits below if re-arm is waiting).
       if(pos.bracket_deferred)
         {
@@ -358,6 +381,8 @@ inline bool PM_Step(const string symbol,
             ReconcileReport rep;
             Exec_Reconcile(rep);
             pos.bracket_deferred = false;
+            // P0-5: Never trail on the stale pre-rearm pos copy (pos.sl/tp are pre-rearm, often 0.0).
+            skip_trail = true;
            }
          else
            {
@@ -407,7 +432,13 @@ inline bool PM_Step(const string symbol,
            }
          else if(mod_ret.code != RC_SKIPPED && mod_ret.code != RC_KILL_ACTIVE)
            {
-            State_RecordError(mod_ret);
+            // P1-18: Throttle repeated trail-modify failures on a protected position so they do not trip ErrorStorm.
+            g_pm_tracks[t_idx].last_modify_time = clock_now;
+            if(pos.sl <= 0.0)
+               State_RecordError(mod_ret);
+            else
+               Kernel_Log("PM_TRAIL_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
+                          pos.symbol, pos.ticket, TSB::RCToString(mod_ret.code), mod_ret.msg));
            }
         }
       else if(dec.skip_reason == PM_SKIP_SPREAD ||

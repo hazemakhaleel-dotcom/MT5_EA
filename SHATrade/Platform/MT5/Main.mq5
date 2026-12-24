@@ -131,8 +131,33 @@ void ConfigureDefaultPlugins()
    g_exit_max_hold.Configure(hold_cfg);
   }
 
+bool ValidateInputs()
+  {
+   if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
+      return(false);
+   if(INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
+      return(false);
+   if(INP_MinRiskReward < 0.0 || INP_RiskMaxMarginPct < 0.0 || INP_RiskMaxMarginPct > 100.0)
+      return(false);
+   if(INP_RiskMaxVolumeCap < 0.0 || INP_RiskRoundTurnCost < 0.0)
+      return(false);
+   if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0)
+      return(false);
+   if(INP_EntryEnableEMA && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
+      return(false);
+   if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 || INP_AMPMarginSafetyMult < 1.0))
+      return(false);
+   return(true);
+  }
+
 int OnInit()
   {
+   if(!ValidateInputs())
+     {
+      Print("SHATrade OnInit rejected: invalid input parameters");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
    PlatformMT5_Bind();
 
    KernelConfig cfg;
@@ -147,7 +172,11 @@ int OnInit()
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
-   Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base));
+   if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
+     {
+      AMP_Unbind();
+      return(INIT_FAILED);
+     }
    Signals_RegisterExit(GetPointer(g_exit_max_hold));
 
    if(!Kernel_Init(cfg))

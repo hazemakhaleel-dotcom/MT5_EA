@@ -332,7 +332,25 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       return(mod);
      }
 
-   // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
+   // P1-1: If SL alone is valid while TP is inside StopLevel, attach SL immediately to protect the position.
+   if(bchk == BRK_CHK_DEFER && sl > 0.0 && tp > 0.0 && pos.sl <= 0.0)
+     {
+      if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
+         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+        {
+         RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp);
+         if(sl_mod.code == RC_OK)
+            Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+        }
+     }
+
+   // P1-1: Legal StopLevel waits (BRK_CHK_DEFER) are NOT broker failures and must not trip emergency market flatten.
+   if(bchk == BRK_CHK_DEFER)
+     {
+      Exec_UpdateBracketRearmState(pkey, false, pos.sl, pos.tp, now, false);
+      return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
+     }
+
    Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
    if(next_failures >= limit)
       return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));

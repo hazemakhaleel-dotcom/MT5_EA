@@ -36,8 +36,11 @@ void OnStart()
    const string key = "shatrade_selftest_v43";
    const string payload = "VER=1\nPEAK_EQ=12500.500000\nKILL_ACTIVE=0\n";
    string loaded = "";
-   Check(StateStore_Save(key, payload) && StateStore_Load(key, loaded) &&
-         StringFind(loaded, "PEAK_EQ=12500.500000") >= 0 && StateStore_Remove(key),
+   const bool saved_ok  = StateStore_Save(key, payload);
+   const bool loaded_ok = (saved_ok && StateStore_Load(key, loaded) &&
+                           StringFind(loaded, "PEAK_EQ=12500.500000") >= 0);
+   const bool removed_ok = StateStore_Remove(key);
+   Check(loaded_ok && removed_ok,
          "CStateStoreMT5 saves, reloads, and cleans up temp state file");
 
    // 2. Peak-equity Total DD latch survives day rollover & resets via Kernel_ResetTotalDD.

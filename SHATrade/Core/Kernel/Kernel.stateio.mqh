@@ -47,10 +47,33 @@ inline string Kernel_SafePersistText(const string raw)
    return(out);
   }
 
-inline string Kernel_BuildStateCorePayload(const Telemetry &st)
+enum StateLoadStatus
+  {
+   SLS_MISSING = 0,
+   SLS_LOADED  = 1,
+   SLS_CORRUPT = 2
+  };
+
+inline uint Kernel_StateFNV1a(const string text)
+  {
+   uint h = 2166136261U;
+   const int n = StringLen(text);
+   for(int i = 0; i < n; ++i)
+     {
+      h ^= (uint)StringGetCharacter(text, i);
+      h *= 16777619U;
+     }
+   return(h);
+  }
+
+inline string Kernel_BuildStateCorePayload(const Telemetry &st,
+                                           const datetime last_entry_bar = 0,
+                                           const datetime no_reentry_bar = 0)
   {
    g_kernel_state_serialize_count++;
    string payload = "VER=1\n";
+   payload += StringFormat("LAST_ENTRY_BAR=%lld\n", (long)last_entry_bar);
+   payload += StringFormat("NO_REENTRY_BAR=%lld\n", (long)no_reentry_bar);
    payload += StringFormat("DAY_KEY=%lld\n", st.current_day_key);
    payload += StringFormat("DAY_START_EQ=%.6f\n", st.day_start_equity);
    payload += StringFormat("DAILY_DD_LATCH=%d\n", (State_HasHealth((uint)HF_DailyDDReached) ? 1 : 0));
@@ -96,7 +119,9 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st)
 inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const string symbol,
                                  const ulong magic_base,
-                                 const bool force = false)
+                                 const bool force = false,
+                                 const datetime last_entry_bar = 0,
+                                 const datetime no_reentry_bar = 0)
   {
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return;
@@ -124,7 +149,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
 
    Telemetry st;
    State_Get(st);
-   const string core         = Kernel_BuildStateCorePayload(st);
+   const string core         = Kernel_BuildStateCorePayload(st, last_entry_bar, no_reentry_bar);
    const bool   core_changed = (core != g_kernel_last_saved_core);
    const double peak_diff    = MathAbs(st.peak_equity - g_kernel_last_saved_peak);
    const bool   peak_changed = (peak_diff > 1e-6);
@@ -151,7 +176,9 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
         }
      }
 
-   const string payload = core + StringFormat("PEAK_EQ=%.6f\nEND=1\n", st.peak_equity);
+   const string body_no_crc = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
+   const uint   crc         = Kernel_StateFNV1a(body_no_crc);
+   const string payload     = body_no_crc + StringFormat("CRC=%u\nEND=1\n", crc);
    const string key     = StateStore_MakeKey(symbol, magic_base);
    if(StateStore_Save(key, payload))
      {
@@ -165,37 +192,48 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
      }
   }
 
-inline bool Kernel_LoadStateImpl(const bool persist_state,
-                                 const string symbol,
-                                 const ulong magic_base,
-                                 const bool start_paused,
-                                 const bool start_kill,
-                                 const datetime now)
+inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
+                                            const string symbol,
+                                            const ulong magic_base,
+                                            const bool start_paused,
+                                            const bool start_kill,
+                                            const datetime now,
+                                            datetime &out_last_entry_bar,
+                                            datetime &out_no_reentry_bar,
+                                            const bool filter_magic = true)
   {
+   out_last_entry_bar = 0;
+   out_no_reentry_bar = 0;
    if(!persist_state || !StateStore_HasStore() || symbol == "")
-      return(false);
+      return(SLS_MISSING);
    const string key = StateStore_MakeKey(symbol, magic_base);
    string payload = "";
    if(!StateStore_Load(key, payload) || payload == "")
-      return(false);
+      return(SLS_MISSING);
 
    string lines[];
    const int nlines = StringSplit(payload, '\n', lines);
    if(nlines <= 0)
-      return(false);
+      return(SLS_CORRUPT);
 
-   long   day_key        = 0;
-   double day_start_eq   = 0.0;
-   double peak_eq        = 0.0;
-   bool   daily_dd_latch = false;
-   bool   total_dd_latch = false;
-   bool   err_storm      = false;
-   bool   kill_active    = false;
-   string kill_reason    = "";
-   bool   paused         = false;
-   string pause_reason   = "";
-   bool   has_ver        = false;
-   bool   has_end        = false;
+   long     day_key        = 0;
+   double   day_start_eq   = 0.0;
+   double   peak_eq        = 0.0;
+   bool     daily_dd_latch = false;
+   bool     total_dd_latch = false;
+   bool     err_storm      = false;
+   bool     kill_active    = false;
+   string   kill_reason    = "";
+   bool     paused         = false;
+   string   pause_reason   = "";
+   bool     has_ver        = false;
+   bool     has_end        = false;
+   bool     end_is_last    = false;
+   bool     has_crc        = false;
+   uint     expected_crc   = 0;
+   string   crc_body       = "";
+   datetime last_entry_bar = 0;
+   datetime no_reentry_bar = 0;
 
    PMPositionTrack tracks[];
    int track_cnt = 0;
@@ -208,14 +246,22 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
       StringReplace(line, "\r", "");
       if(line == "")
          continue;
+      if(has_end)
+         return(SLS_CORRUPT);
       const int eq = StringFind(line, "=");
       if(eq <= 0)
-         continue;
+         return(SLS_CORRUPT);
       const string k = StringSubstr(line, 0, eq);
       const string v = StringSubstr(line, eq + 1);
 
+      if(k != "CRC" && k != "END")
+         crc_body += line + "\n";
+
       if(k == "VER")                     has_ver        = (v == "1");
-      else if(k == "END")                has_end        = (v == "1");
+      else if(k == "CRC")              { has_crc = true; expected_crc = (uint)StringToInteger(v); }
+      else if(k == "END")              { has_end = (v == "1"); end_is_last = has_end; }
+      else if(k == "LAST_ENTRY_BAR")     last_entry_bar = (datetime)StringToInteger(v);
+      else if(k == "NO_REENTRY_BAR")     no_reentry_bar = (datetime)StringToInteger(v);
       else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
       else if(k == "DAY_START_EQ")       day_start_eq   = StringToDouble(v);
       else if(k == "PEAK_EQ")            peak_eq        = StringToDouble(v);
@@ -231,13 +277,14 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
          string f[];
          if(StringSplit(v, ';', f) >= 6)
            {
-            const long raw_t = StringToInteger(f[0]);
-            if(raw_t <= 0)
+            const long   raw_t = StringToInteger(f[0]);
+            const double rdist = StringToDouble(f[1]);
+            if(raw_t <= 0 || !TSB::IsFinite(rdist) || rdist < 0.0)
                continue;
             ArrayResize(tracks, track_cnt + 1);
             tracks[track_cnt].Reset();
             tracks[track_cnt].ticket              = (ulong)raw_t;
-            tracks[track_cnt].initial_risk_dist   = StringToDouble(f[1]);
+            tracks[track_cnt].initial_risk_dist   = rdist;
             tracks[track_cnt].last_modify_time    = (datetime)StringToInteger(f[2]);
             tracks[track_cnt].mod_window_start    = (datetime)StringToInteger(f[3]);
             tracks[track_cnt].mod_count_in_window = (int)StringToInteger(f[4]);
@@ -250,9 +297,15 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
          string f[];
          if(StringSplit(v, ';', f) >= 10)
            {
-            const long raw_t = StringToInteger(f[0]);
-            const long raw_m = StringToInteger(f[2]);
-            if(raw_t < 0 || raw_m < 0 || f[1] == "")
+            const long   raw_t = StringToInteger(f[0]);
+            const long   raw_m = StringToInteger(f[2]);
+            const double dsl   = StringToDouble(f[4]);
+            const double dtp   = StringToDouble(f[5]);
+            if(raw_t < 0 || raw_m < 0 || f[1] == "" || f[1] != symbol)
+               continue;
+            if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic((ulong)raw_m, magic_base))
+               continue;
+            if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0)
                continue;
             ArrayResize(defs, def_cnt + 1);
             defs[def_cnt].Reset();
@@ -260,19 +313,22 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
             defs[def_cnt].symbol          = f[1];
             defs[def_cnt].magic           = (ulong)raw_m;
             defs[def_cnt].is_long         = (StringToInteger(f[3]) != 0);
-            defs[def_cnt].desired_sl      = StringToDouble(f[4]);
-            defs[def_cnt].desired_tp      = StringToDouble(f[5]);
+            defs[def_cnt].desired_sl      = dsl;
+            defs[def_cnt].desired_tp      = dtp;
             defs[def_cnt].sl_at_defer     = StringToDouble(f[6]);
             defs[def_cnt].tp_at_defer     = StringToDouble(f[7]);
             defs[def_cnt].failures        = (int)StringToInteger(f[8]);
             defs[def_cnt].last_rearm_time = (datetime)StringToInteger(f[9]);
+            defs[def_cnt].created_time    = now;
             def_cnt++;
            }
         }
      }
 
-   if(!has_ver || !has_end)
-      return(false);
+   if(!has_ver || !has_end || !end_is_last)
+      return(SLS_CORRUPT);
+   if(has_crc && Kernel_StateFNV1a(crc_body) != expected_crc)
+      return(SLS_CORRUPT);
 
    // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.
    if(paused && pause_reason == "INPUT_START_PAUSED" && !start_paused)
@@ -293,19 +349,23 @@ inline bool Kernel_LoadStateImpl(const bool persist_state,
       PM_RestoreTracks(tracks);
    if(def_cnt > 0)
       Exec_RestoreDeferredBrackets(defs);
+   out_last_entry_bar = last_entry_bar;
+   out_no_reentry_bar = no_reentry_bar;
 
    Telemetry st_after;
    State_Get(st_after);
-   g_kernel_last_saved_core  = Kernel_BuildStateCorePayload(st_after);
+   g_kernel_last_saved_core  = Kernel_BuildStateCorePayload(st_after, last_entry_bar, no_reentry_bar);
    g_kernel_last_saved_peak  = st_after.peak_equity;
    g_kernel_last_save_time   = now;
    g_kernel_saved_state_rev  = State_PersistRev();
    g_kernel_saved_pm_rev     = PM_TracksRev();
    g_kernel_saved_def_rev    = Exec_DeferredRev();
    g_kernel_saved_revs_valid = true;
-   Kernel_Log("STATE_RESTORED", StringFormat("key=%s day_eq=%.2f peak_eq=%.2f tracks=%d defers=%d kill=%d",
-              key, day_start_eq, peak_eq, track_cnt, def_cnt, (kill_active ? 1 : 0)));
-   return(true);
+
+   Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d",
+              symbol, magic_base, st_after.day_start_equity, st_after.peak_equity,
+              (st_after.kill_active ? 1 : 0), (st_after.paused ? 1 : 0), track_cnt, def_cnt));
+   return(SLS_LOADED);
   }
 
 #endif // KERNEL_STATEIO_MQH

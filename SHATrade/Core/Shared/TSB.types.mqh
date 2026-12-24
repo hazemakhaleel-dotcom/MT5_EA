@@ -10,13 +10,26 @@
 // Platform-neutral timeframe enum (values match seconds; 0 = host chart default).
 enum Timeframe
   {
+   TF_INVALID = -1,
    TF_CURRENT = 0,
    TF_M1      = 60,
+   TF_M2      = 120,
+   TF_M3      = 180,
+   TF_M4      = 240,
    TF_M5      = 300,
+   TF_M6      = 360,
+   TF_M10     = 600,
+   TF_M12     = 720,
    TF_M15     = 900,
+   TF_M20     = 1200,
    TF_M30     = 1800,
    TF_H1      = 3600,
+   TF_H2      = 7200,
+   TF_H3      = 10800,
    TF_H4      = 14400,
+   TF_H6      = 21600,
+   TF_H8      = 28800,
+   TF_H12     = 43200,
    TF_D1      = 86400,
    TF_W1      = 604800,
    TF_MN1     = 2592000
