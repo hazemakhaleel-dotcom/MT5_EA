@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.50"
-#property description "SHATrade v4.5 Multi-Asset Portable Modular EA"
+#property version     "4.60"
+#property description "SHATrade v4.6 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -129,7 +129,7 @@ void ConfigureDefaultPlugins()
 
    MaxHoldConfig hold_cfg;
    hold_cfg.max_hold_bars = INP_ExitMaxHoldBars;
-   hold_cfg.owned_magic   = 0;
+   hold_cfg.owned_magic   = (INP_KernelFilterMagic ? TSB::MagicBase(INP_KernelMagicBase) : 0);
    g_exit_max_hold.Configure(hold_cfg);
   }
 
@@ -165,6 +165,20 @@ bool ValidateInputs()
    if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
       return(false);
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
+      return(false);
+   if(INP_PortfolioMaxConcurrent > 0 && INP_PortfolioMaxPerSymbol > INP_PortfolioMaxConcurrent)
+      return(false);
+   if(INP_MarketTzOffsetMin < -840 || INP_MarketTzOffsetMin > 840)
+      return(false);
+   if(INP_MarketUseSessionFilter &&
+      (Market_ParseHHMM(INP_MarketSessionStart, -1) < 0 || Market_ParseHHMM(INP_MarketSessionEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketUseEntryCutoff && Market_ParseHHMM(INP_MarketEntryCutoff, -1) < 0)
+      return(false);
+   if(INP_MarketUseDailyBreak &&
+      (Market_ParseHHMM(INP_MarketBreakStart, -1) < 0 || Market_ParseHHMM(INP_MarketBreakEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketFriFlatten != "" && Market_ParseHHMM(INP_MarketFriFlatten, -1) < 0)
       return(false);
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
@@ -242,20 +256,23 @@ int OnInit()
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
-      AMP_Unbind();
+      AMP_Unbind(0, false);
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
-      AMP_Unbind();
+      AMP_Unbind(0, false);
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
 
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
-      AMP_Unbind();
+      AMP_Unbind(0, false);
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
 
@@ -276,7 +293,10 @@ void OnDeinit(const int reason)
    EventKillTimer();
    Kernel_Deinit(reason);
    Signals_ClearAll();
-   AMP_Unbind();
+   const bool sweep_tps = (reason == REASON_REMOVE || reason == REASON_CHARTCLOSE ||
+                           reason == REASON_CLOSE || reason == REASON_ACCOUNT ||
+                           reason == REASON_PROGRAM);
+   AMP_Unbind(Kernel_MagicBase(), sweep_tps);
   }
 
 void OnTick()

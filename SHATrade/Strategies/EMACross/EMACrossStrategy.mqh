@@ -78,11 +78,24 @@ public:
       int idx = FindSlot(symbol, tf, dir);
       if(idx < 0)
         {
-         idx = ArraySize(m_syms);
-         ArrayResize(m_syms, idx + 1);
-         ArrayResize(m_tfs, idx + 1);
-         ArrayResize(m_dirs, idx + 1);
-         ArrayResize(m_bars, idx + 1);
+         const int n = ArraySize(m_syms);
+         if(n >= 128)
+           {
+            idx = 0;
+            for(int i = 1; i < n; ++i)
+              {
+               if(m_bars[i] < m_bars[idx])
+                  idx = i;
+              }
+           }
+         else
+           {
+            idx = n;
+            ArrayResize(m_syms, idx + 1);
+            ArrayResize(m_tfs, idx + 1);
+            ArrayResize(m_dirs, idx + 1);
+            ArrayResize(m_bars, idx + 1);
+           }
          m_syms[idx] = symbol;
          m_tfs[idx]  = tf;
          m_dirs[idx] = dir;

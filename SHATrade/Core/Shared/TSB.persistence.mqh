@@ -58,4 +58,12 @@ inline string StateStore_MakeKey(const string symbol, const ulong magic_base)
    return(StringFormat("shatrade_%s_%llu", TSB::SanitizeKey(symbol), magic_base));
   }
 
+inline string StateStore_MakeKey(const string symbol, const ulong magic_base, const string account_id)
+  {
+   const string clean_acct = TSB::SanitizeKey(account_id);
+   if(clean_acct == "")
+      return(StateStore_MakeKey(symbol, magic_base));
+   return(StringFormat("shatrade_%s_%s_%llu", clean_acct, TSB::SanitizeKey(symbol), magic_base));
+  }
+
 #endif // TSB_PERSISTENCE_MQH

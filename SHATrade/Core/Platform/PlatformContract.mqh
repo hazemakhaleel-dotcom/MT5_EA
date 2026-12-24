@@ -24,6 +24,8 @@ struct SendRequest
    FillPolicy filling;
    bool       auto_filling;
    datetime   expiration;
+   bool       day_expiration;
+   bool       reduce_only;
 
    SendRequest()
      {
@@ -44,7 +46,9 @@ struct SendRequest
       comment      = "";
       filling      = FP_FOK;
       auto_filling = true;
-      expiration   = 0;
+      expiration     = 0;
+      day_expiration = false;
+      reduce_only    = false;
      }
   };
 
@@ -59,6 +63,7 @@ struct SendResult
    uint    raw_retcode;
    bool    partial_fill;
    bool    bracket_deferred;
+   bool    accepted_async;
 
    SendResult()
      {
@@ -76,6 +81,7 @@ struct SendResult
       raw_retcode      = 0;
       partial_fill     = false;
       bracket_deferred = false;
+      accepted_async   = false;
      }
   };
 
@@ -146,6 +152,8 @@ interface IPlatformAdapter
    int               GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[]);
    bool              GetPositionOpenMagic(const ulong position_id, ulong &magic_out);
    bool              GetDealInfo(const ulong deal_ticket, DealInfo &out);
+   string            GetAccountIdentity();
+   void              MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations);
    int               GetLastErrorCode();
    bool              LastReadOk();
   };
@@ -331,6 +339,17 @@ public:
      {
       out.Reset();
       return(HasInner() ? m_inner.GetDealInfo(deal_ticket, out) : false);
+     }
+
+   string GetAccountIdentity()
+     {
+      return(HasInner() ? m_inner.GetAccountIdentity() : "");
+     }
+
+   void MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations)
+     {
+      if(HasInner())
+         m_inner.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_mutations);
      }
 
    int GetLastErrorCode()
@@ -538,16 +557,48 @@ inline int Platform_GetOpenPositions(const string symbol_filter, const ulong mag
   {
    ArrayResize(out, 0);
    if(!Platform_HasAdapter())
-      return(0);
+      return(-1);
    return(g_platform_adapter.GetOpenPositions(symbol_filter, magic_base, filter_magic, out));
+  }
+
+inline bool Platform_GetOpenPositionsChecked(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[], int &count_out)
+  {
+   count_out = 0;
+   ArrayResize(out, 0);
+   if(!Platform_HasAdapter())
+      return(false);
+   const int n = g_platform_adapter.GetOpenPositions(symbol_filter, magic_base, filter_magic, out);
+   if(n < 0 || !g_platform_adapter.LastReadOk())
+     {
+      ArrayResize(out, 0);
+      return(false);
+     }
+   count_out = n;
+   return(true);
   }
 
 inline int Platform_GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
   {
    ArrayResize(out, 0);
    if(!Platform_HasAdapter())
-      return(0);
+      return(-1);
    return(g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out));
+  }
+
+inline bool Platform_GetOpenOrdersChecked(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[], int &count_out)
+  {
+   count_out = 0;
+   ArrayResize(out, 0);
+   if(!Platform_HasAdapter())
+      return(false);
+   const int n = g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out);
+   if(n < 0 || !g_platform_adapter.LastReadOk())
+     {
+      ArrayResize(out, 0);
+      return(false);
+     }
+   count_out = n;
+   return(true);
   }
 
 inline bool Platform_GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
@@ -571,6 +622,20 @@ inline int Platform_GetLastErrorCode()
    if(!Platform_HasAdapter())
       return(0);
    return(g_platform_adapter.GetLastErrorCode());
+  }
+
+inline string Platform_GetAccountIdentity()
+  {
+   if(!Platform_HasAdapter())
+      return("");
+   return(g_platform_adapter.GetAccountIdentity());
+  }
+
+inline void Platform_MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations)
+  {
+   if(!Platform_HasAdapter())
+      return;
+   g_platform_adapter.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_mutations);
   }
 
 inline bool Platform_LastReadOk()

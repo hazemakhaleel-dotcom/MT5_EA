@@ -364,6 +364,26 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       return(bad_m);
      }
 
+   if(sig.order_kind == OK_Market && TSB::IsFinite(sig.entry_price) && sig.entry_price > 0.0 &&
+      TSB::IsFinite(sig.sl_price) && sig.sl_price > 0.0)
+     {
+      TickInfo live_tick;
+      if(Platform_GetTick(sig.symbol, live_tick) && live_tick.valid &&
+         TSB::IsFinite(live_tick.bid) && TSB::IsFinite(live_tick.ask) &&
+         live_tick.bid > 0.0 && live_tick.ask >= live_tick.bid)
+        {
+         const double live_ref  = (sig.side == ES_Long ? live_tick.ask : live_tick.bid);
+         const double stop_dist = MathAbs(sig.entry_price - sig.sl_price);
+         const double max_drift = MathMax(stop_dist * 0.5, (live_tick.ask - live_tick.bid) * 5.0 + meta.point * 20.0);
+         if(MathAbs(sig.entry_price - live_ref) > max_drift)
+           {
+            SizingDecision stale_px;
+            stale_px.ret = RetMake(RC_SKIPPED, 0, "ENTRY_PRICE_STALE");
+            return(stale_px);
+           }
+        }
+     }
+
    SizingDecision decision = Risk_BuildOrderWithMeta(rc, sig, meta);
    if(decision.ret.code != RC_OK)
       return(decision);
@@ -379,9 +399,10 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
 
       const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
       const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
+      const double pct_cap    = rc.margin_free * (rc.max_margin_usage_pct * 0.01);
       const double max_margin = (margin_budget_override >= 0.0
-                                 ? MathMin(margin_budget_override, rc.margin_free)
-                                 : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
+                                 ? MathMin(margin_budget_override, pct_cap)
+                                 : pct_cap);
       if(!TSB::IsFinite(max_margin) || max_margin <= 0.0)
         {
          decision.lots        = 0.0;

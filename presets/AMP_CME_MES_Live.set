@@ -1,0 +1,33 @@
+; SHATrade v4.6 — AMP Futures CME MES Live Profile
+; IMPORTANT: Set INP_AMPServerToCTOffsetMin to match your AMP MT5 server offset to Chicago Time
+; (e.g., -480 during EET/CST winter or -420 during EEST/CDT summer).
+INP_KernelAssetClass=2
+INP_KernelDistanceUnit=2
+INP_KernelStartPaused=true
+INP_KernelPersistState=true
+INP_KernelMagicBase=910000
+INP_KernelFilterMagic=true
+INP_StateMaxDailyDDPct=3.0
+INP_StateKillOnDailyDD=true
+INP_StateMaxTotalDDPct=8.0
+INP_StateKillOnTotalDD=true
+INP_RiskPerTradePct=0.5
+INP_MinRiskReward=1.5
+INP_RiskMaxMarginPct=50.0
+INP_RiskMaxVolumeCap=5.0
+INP_RiskRequireIntVol=true
+INP_RiskRoundTurnCost=1.24
+INP_PortfolioMaxConcurrent=1
+INP_PortfolioMaxPerSymbol=1
+INP_PortfolioMaxOpenRiskPct=2.0
+INP_PortfolioSingleStratNet=true
+INP_ExecAllowDeferredSL=false
+INP_ExecNonBlockingPoll=true
+INP_AMPEnable=true
+INP_AMPApplyMarginCutoff=true
+INP_AMPEntryCutoff=15:30
+INP_AMPFlatten=15:45
+INP_AMPServerToCTOffsetMin=-480
+INP_AMPMarginSafetyMult=2.0
+INP_AMPMinMarginPerCtr=50.0
+INP_AMPUseRestingLimitTP=true

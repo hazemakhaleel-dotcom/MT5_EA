@@ -199,9 +199,11 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const string body_no_crc = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
    const uint   crc         = Kernel_StateFNV1a(body_no_crc);
    const string payload     = body_no_crc + StringFormat("CRC=%u\nEND=1\n", crc);
-   const string key         = StateStore_MakeKey(symbol, magic_base);
+   const string acct_id     = Platform_GetAccountIdentity();
+   const string key         = StateStore_MakeKey(symbol, magic_base, acct_id);
    if(StateStore_Save(key, payload))
      {
+      State_ClearHealth(HF_StateSaveFailed);
       Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
       g_kernel_last_saved_core     = core;
       g_kernel_last_saved_peak     = st.peak_equity;
@@ -210,6 +212,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
      }
    else
      {
+      State_AddHealth(HF_StateSaveFailed);
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
       g_kernel_last_save_fail_time = fail_clock;
      }
@@ -229,7 +232,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    out_no_reentry_bar = 0;
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return(SLS_MISSING);
-   const string key = StateStore_MakeKey(symbol, magic_base);
+   const string acct_id = Platform_GetAccountIdentity();
+   const string key     = StateStore_MakeKey(symbol, magic_base, acct_id);
    string payload = "";
    if(!StateStore_Load(key, payload))
       return(SLS_MISSING);
@@ -267,6 +271,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    int track_cnt = 0;
    DeferredBracket defs[];
    int def_cnt = 0;
+   int skipped_rows = 0;
 
    for(int i = 0; i < nlines; ++i)
      {
@@ -318,7 +323,10 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             const long   raw_t = StringToInteger(f[0]);
             const double rdist = StringToDouble(f[1]);
             if(raw_t <= 0 || !TSB::IsFinite(rdist) || rdist < 0.0)
+              {
+               skipped_rows++;
                continue;
+              }
             ArrayResize(tracks, track_cnt + 1, 16);
             tracks[track_cnt].Reset();
             tracks[track_cnt].ticket              = (ulong)raw_t;
@@ -342,12 +350,21 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             const double sl_def = StringToDouble(f[6]);
             const double tp_def = StringToDouble(f[7]);
             if(raw_t < 0 || raw_m < 0 || f[1] == "" || f[1] != symbol)
+              {
+               skipped_rows++;
                continue;
+              }
             if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic((ulong)raw_m, magic_base))
+              {
+               skipped_rows++;
                continue;
+              }
             if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0 ||
                !TSB::IsFinite(sl_def) || !TSB::IsFinite(tp_def) || sl_def < 0.0 || tp_def < 0.0)
+              {
+               skipped_rows++;
                continue;
+              }
             ArrayResize(defs, def_cnt + 1, 16);
             defs[def_cnt].Reset();
             defs[def_cnt].ticket          = (ulong)raw_t;
@@ -402,9 +419,11 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    g_kernel_last_save_time   = now;
    Kernel_CommitSavedRevs(State_PersistRev(), PM_TracksRev(), Exec_DeferredRev(), last_entry_bar, no_reentry_bar);
 
-   Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d",
+   if(skipped_rows > 0)
+      Kernel_Log("STATE_RESTORE_PARTIAL", StringFormat("sym=%s skipped_rows=%d", symbol, skipped_rows));
+   Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d skipped=%d",
               symbol, magic_base, st_after.day_start_equity, st_after.peak_equity,
-              (st_after.kill_active ? 1 : 0), (st_after.paused ? 1 : 0), track_cnt, def_cnt));
+              (st_after.kill_active ? 1 : 0), (st_after.paused ? 1 : 0), track_cnt, def_cnt, skipped_rows));
    return(SLS_LOADED);
   }
 

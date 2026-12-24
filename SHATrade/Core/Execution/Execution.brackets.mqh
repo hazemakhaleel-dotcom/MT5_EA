@@ -17,7 +17,8 @@ inline BracketCheckResult Exec_CheckBracketGeometry(const bool is_long,
   {
    if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
       !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
-      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
+      !TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0)
       return(BRK_CHK_INVALID);
 
    const double min_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
@@ -83,7 +84,9 @@ inline bool Exec_ValidatePendingOrder(const EntrySide side,
                                       const double tp,
                                       const MarketSnapshot &mkt)
   {
-   if(price <= 0.0 || mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+   if(!TSB::IsFinite(price) || price <= 0.0 || !TSB::IsFinite(sl) || sl < 0.0 ||
+      !TSB::IsFinite(tp) || tp < 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 || !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
       return(false);
    if(side != ES_Long && side != ES_Short)
       return(false);
@@ -143,7 +146,9 @@ inline bool Exec_ValidateModifyFreeze(const bool is_long,
   {
    if(mkt.meta.freeze_level_pts <= 0)
       return(true);
-   if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+   if(!TSB::IsFinite(current_sl) || current_sl < 0.0 || !TSB::IsFinite(current_tp) || current_tp < 0.0 ||
+      !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 || !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
       return(false);
 
    const double freeze_dist = (double)mkt.meta.freeze_level_pts * mkt.meta.point;

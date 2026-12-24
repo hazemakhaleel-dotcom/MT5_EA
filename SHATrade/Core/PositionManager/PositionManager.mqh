@@ -99,11 +99,20 @@ inline void PM_PruneNakedAuditKeys(const PositionInfo &positions[], const int np
      }
   }
 
+inline double PM_InitialRiskDistFromPos(const PositionInfo &pos)
+  {
+   if(pos.open_price <= 0.0)
+      return(0.0);
+   const double ref_sl = (pos.sl > 0.0 ? pos.sl : (pos.bracket_deferred ? pos.desired_sl : 0.0));
+   if(ref_sl <= 0.0)
+      return(0.0);
+   const bool loss_side = (pos.is_long ? (ref_sl < pos.open_price) : (ref_sl > pos.open_price));
+   return(loss_side ? MathAbs(pos.open_price - ref_sl) : 0.0);
+  }
+
 inline bool PM_IsLossSideSL(const PositionInfo &pos)
   {
-   if(pos.sl <= 0.0 || pos.open_price <= 0.0)
-      return(false);
-   return(pos.is_long ? (pos.sl < pos.open_price) : (pos.sl > pos.open_price));
+   return(PM_InitialRiskDistFromPos(pos) > 0.0);
   }
 
 inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
@@ -119,9 +128,10 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
             g_pm_tracks[i].ticket = pkey;
             g_pm_tracks_rev++;
            }
-         if(g_pm_tracks[i].initial_risk_dist <= 0.0 && PM_IsLossSideSL(pos))
+         const double init_rd = PM_InitialRiskDistFromPos(pos);
+         if(g_pm_tracks[i].initial_risk_dist <= 0.0 && init_rd > 0.0)
            {
-            g_pm_tracks[i].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
+            g_pm_tracks[i].initial_risk_dist = init_rd;
             g_pm_tracks_rev++;
            }
          return(i);
@@ -131,8 +141,9 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
    ArrayResize(g_pm_tracks, n + 1);
    g_pm_tracks[n].Reset();
    g_pm_tracks[n].ticket = pkey;
-   if(PM_IsLossSideSL(pos))
-      g_pm_tracks[n].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
+   const double init_rd_new = PM_InitialRiskDistFromPos(pos);
+   if(init_rd_new > 0.0)
+      g_pm_tracks[n].initial_risk_dist = init_rd_new;
    g_pm_tracks_rev++;
    return(n);
   }
@@ -283,7 +294,7 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
    int idx = PM_FindForceBackoffIndex(symbol);
    if(idx >= 0 && clock_now > 0 && g_pm_fb_next[idx] > 0 && clock_now < g_pm_fb_next[idx])
       return;
-   PM_ExecuteForcedExit(symbol, reason, note);
+   const RetInfo fr = PM_ExecuteForcedExit(symbol, reason, note);
    if(Exec_HasOpenExposure(symbol))
      {
       if(idx < 0)
@@ -295,9 +306,17 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
          g_pm_fb_syms[idx] = symbol;
          g_pm_fb_sec[idx]  = 2;
         }
-      const int cur_sec = (g_pm_fb_sec[idx] > 0 ? g_pm_fb_sec[idx] : 2);
-      g_pm_fb_next[idx] = clock_now + cur_sec;
-      g_pm_fb_sec[idx]  = MathMin(30, cur_sec * 2);
+      if(fr.msg == "CLOSE_SETTLING_ASYNC")
+        {
+         g_pm_fb_next[idx] = clock_now + 1;
+         g_pm_fb_sec[idx]  = 2;
+        }
+      else
+        {
+         const int cur_sec = (g_pm_fb_sec[idx] > 0 ? g_pm_fb_sec[idx] : 2);
+         g_pm_fb_next[idx] = clock_now + cur_sec;
+         g_pm_fb_sec[idx]  = MathMin(30, cur_sec * 2);
+        }
      }
    else
      {
@@ -399,6 +418,8 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(res.worked);
      }
+
+   PM_FlushPendingReverse(symbol, mkt, cfg.allow_hedging, res);
 
    PositionInfo positions[];
    const int np = Exec_GetCachedPositions(symbol, positions);

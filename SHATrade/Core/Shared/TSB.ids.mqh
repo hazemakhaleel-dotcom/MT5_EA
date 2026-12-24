@@ -28,7 +28,8 @@ enum HealthFlag
    HF_Disconnected      = 64,
    HF_TradeDisabled     = 128,
    HF_TotalDDReached    = 256,
-   HF_ContractExpiring  = 512
+   HF_ContractExpiring  = 512,
+   HF_StateSaveFailed   = 1024
   };
 
 enum AssetClass
@@ -59,11 +60,25 @@ enum AccountMarginMode
    AM_Exchange = 2
   };
 
+// Platform-neutral semantic reason accompanying RC (avoids MT5 retcode leaks in Core).
+enum RetReason
+  {
+   RR_None                = 0,
+   RR_AcceptedAsync       = 1,
+   RR_AmbiguousSend       = 2,
+   RR_RequoteOrPrice      = 3,
+   RR_NoChanges           = 4,
+   RR_PositionClosed      = 5,
+   RR_InvalidStopsOrPrice = 6,
+   RR_MarketClosed        = 7
+  };
+
 struct RetInfo
   {
-   RC     code;
-   int    last_error;
-   string msg;
+   RC        code;
+   int       last_error;
+   RetReason reason;
+   string    msg;
 
    RetInfo()
      {
@@ -74,6 +89,7 @@ struct RetInfo
      {
       code       = RC_OK;
       last_error = 0;
+      reason     = RR_None;
       msg        = "";
      }
   };
@@ -83,6 +99,7 @@ inline RetInfo RetOk(const string msg = "OK")
    RetInfo r;
    r.code       = RC_OK;
    r.last_error = 0;
+   r.reason     = RR_None;
    r.msg        = msg;
    return(r);
   }
@@ -92,6 +109,17 @@ inline RetInfo RetMake(const RC code, const int err, const string msg)
    RetInfo r;
    r.code       = code;
    r.last_error = err;
+   r.reason     = RR_None;
+   r.msg        = msg;
+   return(r);
+  }
+
+inline RetInfo RetMakeReason(const RC code, const int err, const RetReason reason, const string msg)
+  {
+   RetInfo r;
+   r.code       = code;
+   r.last_error = err;
+   r.reason     = reason;
    r.msg        = msg;
    return(r);
   }

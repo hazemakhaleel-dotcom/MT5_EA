@@ -11,6 +11,9 @@
 *.bak
 *.tmp
 SHATrade/Files/logs/
+SHATrade/Files/state/
+state/*.dat
+state/*.tmp
 
 # OS metadata
 .DS_Store

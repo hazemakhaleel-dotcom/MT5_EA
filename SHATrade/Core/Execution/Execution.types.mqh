@@ -35,6 +35,7 @@ struct ExecPolicy
    int              fill_poll_ms;
    bool             allow_deferred_sl;
    bool             non_blocking_poll;
+   bool             allow_naked_entry;
 
    ExecPolicy()
      {
@@ -53,6 +54,7 @@ struct ExecPolicy
       fill_poll_ms      = 2000;
       allow_deferred_sl = true;
       non_blocking_poll = false;
+      allow_naked_entry = false;
      }
   };
 

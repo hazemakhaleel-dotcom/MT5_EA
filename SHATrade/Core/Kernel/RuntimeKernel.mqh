@@ -180,6 +180,14 @@ inline bool Kernel_Init(const KernelConfig &cfg)
   {
    if(!Platform_HasAdapter())
       return(false);
+   if(!TSB::IsFinite(cfg.risk_per_trade_pct) || cfg.risk_per_trade_pct < 0.0 || cfg.risk_per_trade_pct > 100.0 ||
+      !TSB::IsFinite(cfg.min_rr) || cfg.min_rr < 0.0 ||
+      !TSB::IsFinite(cfg.min_stop_pts) || cfg.min_stop_pts < 0.0 ||
+      !TSB::IsFinite(cfg.max_margin_pct) || cfg.max_margin_pct < 0.0 || cfg.max_margin_pct > 100.0 ||
+      !TSB::IsFinite(cfg.max_volume_cap) || cfg.max_volume_cap < 0.0 ||
+      !TSB::IsFinite(cfg.portfolio_max_open_risk_pct) || cfg.portfolio_max_open_risk_pct < 0.0 ||
+      cfg.portfolio_max_concurrent < 0 || cfg.portfolio_max_per_symbol < 0)
+      return(false);
 
    g_kernel_cfg = cfg;
    Kernel_ApplyAssetClassProfile(g_kernel_cfg);
@@ -303,6 +311,9 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    // 1. Reconcile broker vs OMS cache (single source of truth, scoped to this instance).
    const datetime server_now = Platform_GetServerTime();
    Logger_SetTime(server_now);
+
+   const bool suppress_broker_mut = (State_IsKillActive() || State_HasHealth((uint)HF_ErrorStorm));
+   Platform_MaintainBroker(sym, magic_base, g_kernel_cfg.filter_magic, suppress_broker_mut);
 
    ReconcileReport recon;
    Exec_Reconcile(recon);
@@ -450,6 +461,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
      }
 
    const bool bar_blocked =
+      (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time <= 0) ||
       (cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar) ||
       (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 && cur_bar_time == g_kernel_last_entry_bar);
 
@@ -602,17 +614,25 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    bool loop_placed_any = false;
    for(int i = 0; i < approved_count; ++i)
      {
+      const bool loop_conn = Platform_IsConnected();
+      if(!loop_conn)
+         State_AddHealth(HF_Disconnected);
+      if(!Platform_IsTradeAllowed())
+         State_AddHealth(HF_TradeDisabled);
+      if(State_IsKillActive() || State_IsPaused() ||
+         State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
+                         (uint)HF_Disconnected | (uint)HF_TradeDisabled))
+         break;
+
       if(i > 0)
         {
-         const bool loop_conn = Platform_IsConnected();
-         if(!loop_conn)
-            State_AddHealth(HF_Disconnected);
-         if(!Platform_IsTradeAllowed())
-            State_AddHealth(HF_TradeDisabled);
-         if(State_IsKillActive() || State_IsPaused() ||
-            State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
-                            (uint)HF_Disconnected | (uint)HF_TradeDisabled))
+         MarketSnapshot loop_mkt;
+         if(!Market_Snapshot(sym, loop_mkt) || !loop_mkt.data_valid || !loop_mkt.entry_window_open ||
+            (g_kernel_cfg.exec_pol.max_spread_pts > 0.0 && loop_mkt.spread_units > g_kernel_cfg.exec_pol.max_spread_pts))
+           {
+            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARKET_OR_SPREAD_BLOCK", sym));
             break;
+           }
          double loop_eq = 0.0, loop_bal = 0.0, loop_mf = 0.0;
          if(Platform_GetAccountInfo(loop_eq, loop_bal, loop_mf) && TSB::IsFinite(loop_eq))
            {
@@ -621,18 +641,23 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                                        (loop_eq == 0.0 && (recon.open_positions > 0 || loop_placed_any || Exec_HasOpenExposure(sym)))));
             if(loop_eq > 0.0 || loop_blowup)
                State_UpdateAccount(loop_eq, server_now);
+            if(loop_eq <= 0.0)
+              {
+               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NON_POSITIVE_EQUITY", sym));
+               break;
+              }
             if(g_kernel_cfg.max_margin_pct > 0.0 && (!TSB::IsFinite(loop_mf) || loop_mf <= 0.0))
               {
                Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_FREE_MARGIN", sym));
                break;
               }
-            if(g_kernel_cfg.max_margin_pct > 0.0 && loop_eq > 0.0 &&
+            if(g_kernel_cfg.max_margin_pct > 0.0 &&
                TSB::IsFinite(approved[i].sizing.lots) && approved[i].sizing.lots > 0.0)
               {
                double req_m = 0.0;
                const double est_px = (approved[i].sig.entry_price > 0.0
                                       ? approved[i].sig.entry_price
-                                      : (approved[i].sig.side == ES_Long ? mkt.ask : mkt.bid));
+                                      : (approved[i].sig.side == ES_Long ? loop_mkt.ask : loop_mkt.bid));
                if(est_px <= 0.0 ||
                   !Platform_CheckMargin(approved[i].sig.symbol, approved[i].sig.side, approved[i].sizing.lots, est_px, req_m) ||
                   !TSB::IsFinite(req_m) || req_m <= 0.0)
@@ -649,7 +674,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                  }
               }
            }
-         else if(g_kernel_cfg.max_margin_pct > 0.0)
+         else
            {
             Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_ACCOUNT_INFO", sym));
             break;

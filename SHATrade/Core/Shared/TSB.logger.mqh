@@ -29,7 +29,8 @@ inline void Logger_Deinit()
   {
    if(g_log_sink != NULL && CheckPointer(g_log_sink) != POINTER_INVALID)
       g_log_sink.Close();
-   g_log_now = 0;
+   g_log_run_id = "INIT";
+   g_log_now    = 0;
   }
 
 inline void Logger_ClearSink()
@@ -44,12 +45,13 @@ inline void Logger_SetTime(const datetime now)
       g_log_now = now;
   }
 
-inline void Logger_Init(const string run_id, const bool to_file)
+inline bool Logger_Init(const string run_id, const bool to_file)
   {
    Logger_Deinit();
    g_log_run_id = (run_id != "" ? run_id : "RUN");
    if(g_log_sink != NULL && CheckPointer(g_log_sink) != POINTER_INVALID)
-      g_log_sink.Open(g_log_run_id, to_file);
+      return(g_log_sink.Open(g_log_run_id, to_file));
+   return(true);
   }
 
 inline void Kernel_Log(const string event, const string details = "")

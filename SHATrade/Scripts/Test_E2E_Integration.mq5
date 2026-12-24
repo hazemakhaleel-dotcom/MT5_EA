@@ -70,6 +70,8 @@ void MakeSnap(const string sym,
 
 void OnStart()
   {
+   if(!RequireSafeTestEnv("Test_E2E_Integration"))
+      return;
    g_passed = 0;
    g_failed = 0;
    PlatformMT5_Bind();

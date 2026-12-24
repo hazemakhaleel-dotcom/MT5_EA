@@ -88,6 +88,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
+   if(!is_pending && norm_sl <= 0.0 && !pol.allow_naked_entry)
+     {
+      report.ret = RetMake(RC_SKIPPED, 0, "NAKED_ENTRY_REJECTED");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=NAKED_ENTRY_REJECTED", req.sig.symbol));
+      return(report);
+     }
+
    const bool has_bracket = (norm_sl > 0.0 || norm_tp > 0.0);
    bool defer_bracket = false;
    bool defer_sl      = false;
@@ -211,9 +218,11 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
          break;
 
-      // P0-01: Ambiguous send (TIMEOUT=10012, CONNECTION=10031, or 0) must NEVER re-submit a 2nd risk-adding order.
+      // P0-01: Ambiguous send (timeout/connection/unknown) must NEVER re-submit a 2nd risk-adding order.
       // Poll broker state for delayed visibility; if still unconfirmed, exit with unknown_outcome=true.
-      if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
+      const bool is_ambiguous_send = (report.ret.reason == RR_AmbiguousSend ||
+                                      (report.ret.reason == RR_None && report.raw_retcode == 0));
+      if(is_ambiguous_send)
         {
          had_ambiguous_send = true;
          if(Exec_PollAmbiguousRecovery(pol, max_attempts - attempt + 1, req, is_long, is_pending,
@@ -226,10 +235,10 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          break;
         }
 
-      // P2-02: In non-blocking mode allow 1 fresh-quote retry on REQUOTE(10004)/PRICE_CHANGED(10020);
+      // P2-02: In non-blocking mode allow 1 fresh-quote retry on requote/price-changed;
       // yield other retryable rejections (and repeated requotes) to Kernel_QueueRetrySignal without 0ms spin.
       if(pol.non_blocking_poll &&
-         ((report.raw_retcode != 10004 && report.raw_retcode != 10020) || attempt >= 2))
+         (report.ret.reason != RR_RequoteOrPrice || attempt >= 2))
          break;
 
       // Definitive retryable rejection (e.g. REQUOTE/PRICE_CHANGED/BUSY): delay & check defensively before retry.
@@ -292,7 +301,11 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    if(report.ret.code != RC_OK)
      {
       if(had_ambiguous_send)
+        {
          report.unknown_outcome = true;
+         if(!is_pending && has_bracket)
+            Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
+        }
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d unk=%d msg=%s",
                  req.sig.symbol, TSB::RCToString(report.ret.code), report.ret.last_error,
                  report.attempts, (report.unknown_outcome ? 1 : 0), report.ret.msg));
@@ -322,7 +335,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(!defer_bracket && !last_res.bracket_deferred)
+   const bool unverified_async = (last_res.accepted_async &&
+                                  (report.position_ticket == 0 || report.volume_filled <= 0.0));
+   if(!defer_bracket && !last_res.bracket_deferred && !unverified_async)
      {
       report.bracket_status = BRK_OK;
       return(report);

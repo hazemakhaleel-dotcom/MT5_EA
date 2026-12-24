@@ -62,9 +62,13 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
       const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
       if(!Platform_LastReadOk())
          return(false);
+      int    matched_idx   = -1;
+      int    matched_count = 0;
+      bool   matched_net   = false;
+      double matched_vol   = 0.0;
       for(int k = 0; k < cur_cnt; ++k)
         {
-         if(cur_pos[k].is_long != is_long)
+         if(cur_pos[k].is_long != is_long || cur_pos[k].magic != req.magic)
             continue;
          const ulong ckey = TSB::PositionKey(cur_pos[k]);
          int pre_idx = -1;
@@ -76,26 +80,35 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                break;
               }
            }
-         const bool is_new_pos = (pre_idx < 0 && cur_pos[k].magic == req.magic);
+         const bool is_new_pos = (pre_idx < 0);
          const bool is_net_add = (pre_idx >= 0 && acct_mode != AM_Hedging &&
-                                  cur_pos[k].magic == req.magic &&
                                   (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9));
-         if(is_new_pos || is_net_add)
+         if(!is_new_pos && !is_net_add)
+            continue;
+         const double delta_vol = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
+         if(req.lots > 0.0 && delta_vol > req.lots + 1e-6)
+            continue;
+         matched_idx   = k;
+         matched_net   = is_net_add;
+         matched_vol   = delta_vol;
+         matched_count++;
+        }
+      if(matched_count == 1 && matched_idx >= 0)
+        {
+         const ulong ckey         = TSB::PositionKey(cur_pos[matched_idx]);
+         last_res.position_ticket = ckey;
+         last_res.price_filled    = (matched_net ? 0.0 : cur_pos[matched_idx].open_price);
+         last_res.volume_filled   = matched_vol;
+         recovered_net_add        = matched_net;
+         out_ret                  = RetOk("RECOVERED_AFTER_RETRY");
+         if(has_bracket)
            {
-            last_res.position_ticket = ckey;
-            last_res.price_filled    = (is_net_add ? 0.0 : cur_pos[k].open_price);
-            last_res.volume_filled   = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
-            recovered_net_add        = is_net_add;
-            out_ret                  = RetOk("RECOVERED_AFTER_RETRY");
-            if(has_bracket)
-              {
-               const bool missing_sl = (norm_sl > 0.0 && cur_pos[k].sl <= 0.0);
-               const bool missing_tp = (norm_tp > 0.0 && cur_pos[k].tp <= 0.0);
-               if(missing_sl || missing_tp)
-                  defer_bracket = true;
-              }
-            return(true);
+            const bool missing_sl = (norm_sl > 0.0 && cur_pos[matched_idx].sl <= 0.0);
+            const bool missing_tp = (norm_tp > 0.0 && cur_pos[matched_idx].tp <= 0.0);
+            if(missing_sl || missing_tp)
+               defer_bracket = true;
            }
+         return(true);
         }
       return(false);
      }
@@ -233,17 +246,22 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
         }
       if(matched_idx < 0)
         {
+         int cand_idx   = -1;
+         int cand_count = 0;
          for(int k = 0; k < found; ++k)
            {
             if(open_pos[k].magic == req.magic &&
                open_pos[k].is_long == is_long &&
                !Exec_TicketInList(pre_tickets, open_pos[k].ticket) &&
-               !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[k])))
+               !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[k])) &&
+               (req.lots <= 0.0 || open_pos[k].volume <= req.lots + 1e-6))
               {
-               matched_idx = k;
-               break;
+               cand_idx = k;
+               cand_count++;
               }
            }
+         if(cand_count == 1)
+            matched_idx = cand_idx;
         }
       if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
          open_pos[0].magic == req.magic &&

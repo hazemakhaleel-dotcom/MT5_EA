@@ -25,6 +25,11 @@ inline bool Signals_RegisterEntry(IEntrySignalBlock *block)
          return(true);
      }
 
+   if(n >= 32)
+     {
+      Kernel_Log("KERNEL_ERROR", StringFormat("msg=ENTRY_REGISTRY_FULL cap=32 block=%s", block.Name()));
+      return(false);
+     }
    ArrayResize(g_entry_blocks, n + 1);
    g_entry_blocks[n] = block;
    return(true);
@@ -52,6 +57,11 @@ inline bool Signals_RegisterExit(IExitSignalBlock *block)
          return(true);
      }
 
+   if(n >= 32)
+     {
+      Kernel_Log("KERNEL_ERROR", StringFormat("msg=EXIT_REGISTRY_FULL cap=32 block=%s", block.Name()));
+      return(false);
+     }
    ArrayResize(g_exit_blocks, n + 1);
    g_exit_blocks[n] = block;
    return(true);
@@ -232,10 +242,16 @@ inline int Signals_FindEntries(const string symbol,
       if(!fired || sig.side == ES_None)
          continue;
 
-      if(sig.symbol == "")
-         sig.symbol = symbol;
-      if(sig.strategy_tag == "")
-         sig.strategy_tag = g_entry_blocks[i].Name();
+      if(sig.symbol != "" && sig.symbol != symbol)
+        {
+         Kernel_Log("SIGNAL_REJECT", StringFormat("reason=SYMBOL_MISMATCH expected=%s got=%s block=%s",
+                    symbol, sig.symbol, g_entry_blocks[i].Name()));
+         continue;
+        }
+      sig.symbol = symbol;
+      const string blk_name = g_entry_blocks[i].Name();
+      if(blk_name != "")
+         sig.strategy_tag = blk_name;
 
       out_signals[out_count] = sig;
       out_count++;

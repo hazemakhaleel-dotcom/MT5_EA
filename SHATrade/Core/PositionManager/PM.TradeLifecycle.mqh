@@ -100,9 +100,12 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
      }
 
    const double dist_unit = TSB::DistanceUnit(mkt.meta, cfg.distance_unit);
-   const double ref_px    = ((cfg.trigger_price_mode == TPM_LastOrBidAsk && mkt.last > 0.0)
-                             ? mkt.last
-                             : (pos.is_long ? mkt.bid : mkt.ask));
+   const double mid_px    = 0.5 * (mkt.bid + mkt.ask);
+   const double last_band = MathMax(MathAbs(mkt.ask - mkt.bid), mkt.meta.point * 100.0) * 10.0;
+   const bool   last_sane = (cfg.trigger_price_mode == TPM_LastOrBidAsk &&
+                             TSB::IsFinite(mkt.last) && mkt.last > 0.0 &&
+                             MathAbs(mkt.last - mid_px) <= last_band);
+   const double ref_px    = (last_sane ? mkt.last : (pos.is_long ? mkt.bid : mkt.ask));
 
    double best_sl      = 0.0;
    bool   has_cand     = false;
@@ -345,17 +348,32 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
 
-      const double eff_sl = (sl > 0.0 ? sl : pos.sl);
+      double eff_sl = (sl > 0.0 ? sl : pos.sl);
+      // P1-EX3: Never widen an existing protective SL during deferred re-arm (e.g. manual tighten).
+      if(pos.sl > 0.0 && eff_sl > 0.0)
+        {
+         const bool would_widen = (pos.is_long ? (eff_sl < pos.sl - 1e-9) : (eff_sl > pos.sl + 1e-9));
+         if(would_widen)
+            eff_sl = pos.sl;
+        }
       const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
       const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
       const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
       RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, call_tp, is_sl_protect);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(pkey, true, eff_sl, call_tp, now);
-         Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
+         double dummy_v = 0.0;
+         RetInfo verified_ret;
+         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, eff_sl, now, false, dummy_v, verified_ret))
+           {
+            Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
+                       sym, ticket, eff_sl, call_tp));
+            return(mod);
+           }
+         Exec_UpdateBracketRearmState(pkey, false, eff_sl, call_tp, now);
+         Kernel_Log("PM_REARM_UNCONFIRMED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
                     sym, ticket, eff_sl, call_tp));
-         return(mod);
+         return(RetMake(RC_RETRYABLE, 0, "BRACKET_UNCONFIRMED"));
         }
       if(mod.code == RC_SKIPPED)
         {
@@ -392,7 +410,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             return(sl_mod);
            }
          else if(sl_mod.code == RC_SKIPPED &&
-                 (sl_mod.last_error == 10025 || sl_mod.last_error == 10036 ||
+                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed ||
                   sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
            {
             RetInfo confirmed_sl;

@@ -13,6 +13,8 @@
 
 void OnStart()
   {
+   if(!RequireSafeTestEnv("Test_v42_Safety_MultiAsset_AMP"))
+      return;
    g_passed = 0;
    g_failed = 0;
    PlatformMT5_Bind();

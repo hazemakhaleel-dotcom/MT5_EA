@@ -124,6 +124,7 @@ namespace TSB
       if((mask & HF_DailyDDReached)    != 0) AppendHealthFlag(out, "DAILY_DD");
       if((mask & HF_TotalDDReached)    != 0) AppendHealthFlag(out, "TOTAL_DD");
       if((mask & HF_ContractExpiring)  != 0) AppendHealthFlag(out, "EXPIRING");
+      if((mask & HF_StateSaveFailed)   != 0) AppendHealthFlag(out, "STATE_SAVE_FAIL");
       if((mask & HF_DataStale)         != 0) AppendHealthFlag(out, "DATA_STALE");
       if((mask & HF_LatencyHigh)       != 0) AppendHealthFlag(out, "LATENCY");
       if((mask & HF_Disconnected)      != 0) AppendHealthFlag(out, "DISCONNECTED");

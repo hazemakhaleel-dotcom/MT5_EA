@@ -114,6 +114,24 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
+   if(g_exec_filter_magic || symbol != "")
+     {
+      PositionInfo own_chk[];
+      const int nchk = Platform_GetOpenPositions("", 0, false, own_chk);
+      if(nchk < 0 || !Platform_LastReadOk())
+         return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "OWNERSHIP_CHECK_READ_FAILED"));
+      for(int k = 0; k < nchk; ++k)
+        {
+         if(own_chk[k].ticket == ticket || TSB::PositionKey(own_chk[k]) == ticket)
+           {
+            if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(own_chk[k].magic, g_exec_magic_base)) ||
+               (symbol != "" && own_chk[k].symbol != symbol))
+               return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+            break;
+           }
+        }
+     }
+
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
@@ -160,6 +178,9 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
         {
          if(pre_pos[k].ticket == ticket || TSB::PositionKey(pre_pos[k]) == ticket)
            {
+            if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(pre_pos[k].magic, g_exec_magic_base)) ||
+               (symbol != "" && pre_pos[k].symbol != symbol))
+               return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
             live_ticket   = pre_pos[k].ticket;
             pos_key       = TSB::PositionKey(pre_pos[k]);
             orig_is_long  = pre_pos[k].is_long;

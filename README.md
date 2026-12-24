@@ -1,15 +1,15 @@
-# MT5_EA — SHATrade v4.5 (Two-Bucket Portable, Hardened, Multi-Asset & AMP-Optional)
+# MT5_EA — SHATrade v4.6 (Two-Bucket Platform-Isolated, Pre-Live Hardened, Multi-Asset & AMP-Optional)
 
 A modular, plug-and-play trading framework organized into **two strictly separated buckets** (currently implemented in MQL5 so it runs natively inside MT5 Strategy Tester & VPS), with configurable multi-asset support (Futures / Forex / Stocks) and an optional standalone broker block for **AMP Futures**:
 
-- **Bucket 1 — Portable (`SHATrade/Core/` + `SHATrade/Strategies/`):** Zero MT5 APIs, types, enums, file I/O, `input` declarations, or AMP broker logic. Translate syntax only when moving to another platform/language.
+- **Bucket 1 — Platform-Isolated (`SHATrade/Core/` + `SHATrade/Strategies/`):** Zero MT5 API calls, `<Trade/Trade.mqh>`, `ENUM_*`, file I/O, `input` declarations, or AMP broker logic. Domain types use MQL5 primitives (`datetime`, `ulong`, magic/comment identity, attached SL/TP), isolating all broker/API coupling behind `IPlatformAdapter`.
 - **Bucket 2 — Platform-Bound (`SHATrade/Platform/MT5/`):** Isolates all MT5 APIs, `<Trade/Trade.mqh>`, logging sinks, atomic file state storage (`CStateStoreMT5`), inputs (`93` non-group parameters), EA lifecycle callbacks, and the optional toggleable **AMP Futures** block (`Brokers/AMPFuturesBlock.mqh`). Rewrite **only this folder** for NinjaTrader 8, cTrader, Python, or IBKR.
 
 ## Architecture Overview
 
 ```mermaid
 flowchart TB
-    subgraph B1["Bucket 1 — Portable Framework (0 MT5/AMP leaks)"]
+    subgraph B1["Bucket 1 — Platform-Isolated Framework (0 MT5/AMP leaks)"]
         STRAT["Strategies/ (Plug-and-Play IStrategy)"]
         CORE["Core/ L0-L5 (Shared -> PlatformContract -> State/Market -> SignalRegistry/Risk/OMS -> Portfolio/PM -> Kernel + Kernel.stateio)"]
         STRAT --> CORE
@@ -26,7 +26,7 @@ See [SHATrade_Architecture.md](SHATrade_Architecture.md) (including the **Cross-
 
 ### Key Safety, Optimization, Multi-Asset & Modularity Invariants
 - **Strict DAG + Bucket 1 Portability Gate**: zero upward/cross-block includes, zero `Platform/` includes in `Core/` or `Strategies/`, zero MT5 APIs/structs/enums/I/O/`input`/AMP references inside Bucket 1 (enforced across all **43 MQL5 files**).
-- **Lean, consolidated contracts & v4.4 hot-path optimizations**: `IPlatformAdapter` (27 methods, incl. `LastReadOk()`) + reusable `CPlatformAdapterDecorator`; 3 single-consumer `.types.mqh` headers folded into their sole parents (`PlatformContract.mqh`, `Portfolio.mqh`, `EMACrossStrategy.mqh`); dirty-gated persistence in `Kernel.stateio.mqh` driven by revision counters (`State_PersistRev`, `PM_TracksRev`, `Exec_DeferredRev`); 1-min `AdapterMT5::IsSessionOpen` cache + lazy `AMP::CanMutateSymbol`; cross-tick `bar[0]` incremental `Market_GetBars` cache + per-cycle `bar0` timestamp cache; cached `SymbolMeta` in `Risk_BuildOrder` (strictly downward L3 → L2 edge); precomputed `*_min` schedule bounds + validated `Market_ParseHHMM`; zero-copy `State_*` getters; flat `Exec_Reconcile` fast-path; reusable `CTrade m_trade` member + single `SYMBOL_TRADE_EXEMODE` read; typed zero-allocation `CBarDedupCache`; deduplicated OMS slippage/recovery/poll helpers and AMP `FindPositionByKey`/`MakeTPDeferred` helpers.
+- **Lean, consolidated contracts & v4.4 hot-path optimizations**: `IPlatformAdapter` (29 methods, incl. `LastReadOk()`, `GetAccountIdentity()`, `MaintainBroker()`) + reusable `CPlatformAdapterDecorator`; 3 single-consumer `.types.mqh` headers folded into their sole parents (`PlatformContract.mqh`, `Portfolio.mqh`, `EMACrossStrategy.mqh`); dirty-gated persistence in `Kernel.stateio.mqh` driven by revision counters (`State_PersistRev`, `PM_TracksRev`, `Exec_DeferredRev`); 1-min `AdapterMT5::IsSessionOpen` cache + lazy `AMP::CanMutateSymbol`; cross-tick `bar[0]` incremental `Market_GetBars` cache + per-cycle `bar0` timestamp cache; cached `SymbolMeta` in `Risk_BuildOrder` (strictly downward L3 → L2 edge); precomputed `*_min` schedule bounds + validated `Market_ParseHHMM`; zero-copy `State_*` getters; flat `Exec_Reconcile` fast-path; reusable `CTrade m_trade` member + single `SYMBOL_TRADE_EXEMODE` read; typed zero-allocation `CBarDedupCache`; deduplicated OMS slippage/recovery/poll helpers and AMP `FindPositionByKey`/`MakeTPDeferred` helpers.
 - **Exit before Entry** on every runtime cycle (skipped cleanly on invalid snapshots; strategy exits remain active even while a deferred bracket waits on `StopLevel`).
 - **Crash-safe state persistence (`IStateStore` / `CStateStoreMT5`)**: atomically saves (`state/<key>.tmp` → `FileMove FILE_REWRITE` → `state/<key>.dat`) and restores `day_start_equity`, `peak_equity`, latched `HF_DailyDDReached`/`HF_TotalDDReached`/`HF_ErrorStorm`, `kill_active`/`paused` (loaded before `start_paused`/`start_kill` input overrides so real safety latches are never clobbered), `PMPositionTrack[]`, and `DeferredBracket[]` across restarts (automatically disabled under `MQL_TESTER`).
 - **Peak-equity Total DD & Portfolio Open Risk % cap**: `HF_TotalDDReached` latches across day rollovers until `Kernel_ResetTotalDD()` (with optional `kill_on_total_dd`); daily DD rollovers align to `session_tz_offset_min`. Both daily and total DD track account-wide raw equity (including external cashflows/manual trades on the same account). `portfolio_max_open_risk_pct` sums loss-side stop risk across open positions and pending orders (positions at break-even or better contribute `0.0`; any open position or pending order without a stop blocks new entries with `UNBOUNDED_OPEN_RISK`).
@@ -86,7 +86,7 @@ python3 tests/run_e2e_backtest.py
 Runs:
 1. Strict DAG + **Hardened Bucket 1 Portability Static Gate** across all **43 MQL5 files** (blocks MT5 broker, series, indicator, symbol/history/book, UI, network, object, timer, enum, all `File*`/`Folder*` I/O, `input`, and `AMP_*` leaks inside `Core/` or `Strategies/`).
 2. All **6 `.mq5` validation scripts** against `tests/mql5_shim.hpp` (`150/150` assertions passing).
-3. **111 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios** (E2E-1..111; `329` total assertions across all 7 binaries with exact zero-slack minimum check-count gate and per-fixture golden regression bands across all 11 backtests):
+3. **118 E2E Kernel stress, regression, persistence, optimization, futures, AMP & platform-isolation scenarios** (E2E-1..118; `336` total assertions across all 7 binaries with exact zero-slack minimum check-count gate and Net/PF-floored golden regression bands across all 11 backtests; live presets in `presets/`, release notes in `CHANGELOG.md`, MIT `LICENSE`):
    - **E2E-23..25:** Non-MT5 mock adapter swap, custom `IStrategy` hot-swap, and multi-strategy coexistence.
    - **E2E-26..33:** Offline PM short-circuit, `pos.tp` StopLevel, `BRK_FAILED` binding, fixed batch margin budget, `equity <= 0` DD/Kill, `INVALID_FILL` fallback, same-bar retry queue, and `TIMEOUT` dedup.
    - **E2E-34..36:** Crash/restart persistence (`CMockStateStore` + atomic `CStateStoreMT5`), peak-equity Total DD + open-risk % cap (`BE = 0`), and realized entry slippage telemetry.
