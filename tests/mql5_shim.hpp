@@ -909,32 +909,30 @@ inline bool PositionSelectByTicket(ulong t) {
     }
     return false;
 }
-inline long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER p) {
+inline const MockPos* sim_sel_pos() {
     int idx = g_env().sel_pos_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().positions.size())) return 0;
-    const auto& pos = g_env().positions[static_cast<size_t>(idx)];
-    if (p == POSITION_TICKET) return static_cast<long>(pos.ticket);
-    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos.position_id > 0 ? pos.position_id : pos.ticket);
-    if (p == POSITION_TYPE) return pos.type;
-    if (p == POSITION_TIME) return static_cast<long>(pos.time);
-    return static_cast<long>(pos.magic);
+    return (idx >= 0 && idx < static_cast<int>(g_env().positions.size())) ? &g_env().positions[static_cast<size_t>(idx)] : nullptr;
+}
+inline long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER p) {
+    const MockPos* pos = sim_sel_pos(); if (!pos) return 0;
+    if (p == POSITION_TICKET) return static_cast<long>(pos->ticket);
+    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos->position_id > 0 ? pos->position_id : pos->ticket);
+    if (p == POSITION_TYPE) return pos->type;
+    if (p == POSITION_TIME) return static_cast<long>(pos->time);
+    return static_cast<long>(pos->magic);
 }
 inline double PositionGetDouble(ENUM_POSITION_PROPERTY_DOUBLE p) {
-    int idx = g_env().sel_pos_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().positions.size())) return 0.0;
-    const auto& pos = g_env().positions[static_cast<size_t>(idx)];
-    if (p == POSITION_VOLUME) return pos.volume;
-    if (p == POSITION_PRICE_OPEN) return pos.open_price;
-    if (p == POSITION_SL) return pos.sl;
-    if (p == POSITION_TP) return pos.tp;
-    if (p == POSITION_PROFIT) return pos.profit;
-    return pos.swap;
+    const MockPos* pos = sim_sel_pos(); if (!pos) return 0.0;
+    if (p == POSITION_VOLUME) return pos->volume;
+    if (p == POSITION_PRICE_OPEN) return pos->open_price;
+    if (p == POSITION_SL) return pos->sl;
+    if (p == POSITION_TP) return pos->tp;
+    if (p == POSITION_PROFIT) return pos->profit;
+    return pos->swap;
 }
 inline string PositionGetString(ENUM_POSITION_PROPERTY_STRING p) {
-    int idx = g_env().sel_pos_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().positions.size())) return "";
-    const auto& pos = g_env().positions[static_cast<size_t>(idx)];
-    return p == POSITION_SYMBOL ? pos.symbol : pos.comment;
+    const MockPos* pos = sim_sel_pos(); if (!pos) return "";
+    return p == POSITION_SYMBOL ? pos->symbol : pos->comment;
 }
 
 inline int OrdersTotal() { return static_cast<int>(g_env().orders.size()); }
@@ -952,29 +950,27 @@ inline bool OrderSelect(ulong ticket) {
     }
     return false;
 }
-inline long OrderGetInteger(ENUM_ORDER_PROPERTY_INTEGER p) {
+inline const MockOrd* sim_sel_ord() {
     int idx = g_env().sel_ord_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().orders.size())) return 0;
-    const auto& o = g_env().orders[static_cast<size_t>(idx)];
-    if (p == ORDER_TYPE) return o.type;
-    if (p == ORDER_TIME_SETUP) return static_cast<long>(o.setup_time);
-    if (p == ORDER_TIME_EXPIRATION) return static_cast<long>(o.expiration);
-    return static_cast<long>(o.magic);
+    return (idx >= 0 && idx < static_cast<int>(g_env().orders.size())) ? &g_env().orders[static_cast<size_t>(idx)] : nullptr;
+}
+inline long OrderGetInteger(ENUM_ORDER_PROPERTY_INTEGER p) {
+    const MockOrd* o = sim_sel_ord(); if (!o) return 0;
+    if (p == ORDER_TYPE) return o->type;
+    if (p == ORDER_TIME_SETUP) return static_cast<long>(o->setup_time);
+    if (p == ORDER_TIME_EXPIRATION) return static_cast<long>(o->expiration);
+    return static_cast<long>(o->magic);
 }
 inline double OrderGetDouble(ENUM_ORDER_PROPERTY_DOUBLE p) {
-    int idx = g_env().sel_ord_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().orders.size())) return 0.0;
-    const auto& o = g_env().orders[static_cast<size_t>(idx)];
-    if (p == ORDER_VOLUME_CURRENT) return o.volume;
-    if (p == ORDER_PRICE_OPEN) return o.price_open;
-    if (p == ORDER_SL) return o.sl;
-    return o.tp;
+    const MockOrd* o = sim_sel_ord(); if (!o) return 0.0;
+    if (p == ORDER_VOLUME_CURRENT) return o->volume;
+    if (p == ORDER_PRICE_OPEN) return o->price_open;
+    if (p == ORDER_SL) return o->sl;
+    return o->tp;
 }
 inline string OrderGetString(ENUM_ORDER_PROPERTY_STRING p) {
-    int idx = g_env().sel_ord_idx;
-    if (idx < 0 || idx >= static_cast<int>(g_env().orders.size())) return "";
-    const auto& o = g_env().orders[static_cast<size_t>(idx)];
-    return p == ORDER_SYMBOL ? o.symbol : o.comment;
+    const MockOrd* o = sim_sel_ord(); if (!o) return "";
+    return p == ORDER_SYMBOL ? o->symbol : o->comment;
 }
 
 inline bool HistoryDealSelect(ulong ticket) {
@@ -999,31 +995,31 @@ inline ulong HistoryDealGetTicket(int i) {
     if (i < 0 || i >= HistoryDealsTotal()) return 0;
     return g_env().sel_history_deals[static_cast<size_t>(i)];
 }
-inline long HistoryDealGetInteger(ulong t, ENUM_DEAL_PROPERTY_INTEGER p) {
+inline const MockDeal* sim_find_deal(ulong t) {
     auto it = g_env().deals.find(t);
-    if (it == g_env().deals.end()) return 0;
-    const auto& d = it->second;
-    if (p == DEAL_ORDER) return static_cast<long>(d.order);
-    if (p == DEAL_POSITION_ID) return static_cast<long>(d.position_id);
-    if (p == DEAL_ENTRY) return d.entry;
-    if (p == DEAL_TYPE) return d.type;
-    if (p == DEAL_MAGIC) return static_cast<long>(d.magic);
-    return static_cast<long>(d.time);
+    return (it != g_env().deals.end()) ? &it->second : nullptr;
+}
+inline long HistoryDealGetInteger(ulong t, ENUM_DEAL_PROPERTY_INTEGER p) {
+    const MockDeal* d = sim_find_deal(t); if (!d) return 0;
+    if (p == DEAL_ORDER) return static_cast<long>(d->order);
+    if (p == DEAL_POSITION_ID) return static_cast<long>(d->position_id);
+    if (p == DEAL_ENTRY) return d->entry;
+    if (p == DEAL_TYPE) return d->type;
+    if (p == DEAL_MAGIC) return static_cast<long>(d->magic);
+    return static_cast<long>(d->time);
 }
 inline double HistoryDealGetDouble(ulong t, ENUM_DEAL_PROPERTY_DOUBLE p) {
-    auto it = g_env().deals.find(t);
-    if (it == g_env().deals.end()) return 0.0;
-    const auto& d = it->second;
-    if (p == DEAL_VOLUME) return d.volume;
-    if (p == DEAL_PRICE) return d.price;
-    if (p == DEAL_PROFIT) return d.profit;
-    if (p == DEAL_SWAP) return d.swap;
-    if (p == DEAL_COMMISSION) return d.commission;
-    return d.fee;
+    const MockDeal* d = sim_find_deal(t); if (!d) return 0.0;
+    if (p == DEAL_VOLUME) return d->volume;
+    if (p == DEAL_PRICE) return d->price;
+    if (p == DEAL_PROFIT) return d->profit;
+    if (p == DEAL_SWAP) return d->swap;
+    if (p == DEAL_COMMISSION) return d->commission;
+    return d->fee;
 }
 inline string HistoryDealGetString(ulong t, ENUM_DEAL_PROPERTY_STRING) {
-    auto it = g_env().deals.find(t);
-    return (it == g_env().deals.end() ? "" : it->second.symbol);
+    const MockDeal* d = sim_find_deal(t);
+    return d ? d->symbol : "";
 }
 
 inline double sim_calc_pnl(const MockPos& p, double close_px, double vol = -1.0) {

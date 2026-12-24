@@ -400,12 +400,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    g_kernel_last_saved_core  = Kernel_BuildStateCorePayload(st_after, last_entry_bar, no_reentry_bar);
    g_kernel_last_saved_peak  = st_after.peak_equity;
    g_kernel_last_save_time   = now;
-   g_kernel_saved_state_rev      = State_PersistRev();
-   g_kernel_saved_pm_rev         = PM_TracksRev();
-   g_kernel_saved_def_rev        = Exec_DeferredRev();
-   g_kernel_saved_entry_bar      = last_entry_bar;
-   g_kernel_saved_no_reentry_bar = no_reentry_bar;
-   g_kernel_saved_revs_valid     = true;
+   Kernel_CommitSavedRevs(State_PersistRev(), PM_TracksRev(), Exec_DeferredRev(), last_entry_bar, no_reentry_bar);
 
    Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d",
               symbol, magic_base, st_after.day_start_equity, st_after.peak_equity,

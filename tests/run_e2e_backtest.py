@@ -700,12 +700,96 @@ struct CDummyBreakoutStrategy : public IStrategy {
 
 struct CMemStateStore : public IStateStore {
     std::map<string, string> kv;
-    bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
+    bool allow_save = true;
+    bool force_load_empty_ok = false;
+    int  save_calls = 0;
+    bool Save(const string key, const string payload) override {
+        save_calls++;
+        if (!allow_save) return false;
+        kv[key] = payload; return true;
+    }
     bool Load(const string key, string& payload) override {
+        if (force_load_empty_ok) { payload = ""; return true; }
         auto it = kv.find(key); if (it == kv.end()) return false;
         payload = it->second; return true;
     }
     bool Remove(const string key) override { return kv.erase(key) > 0; }
+};
+
+struct CScopedAdapter {
+    IPlatformAdapter *orig;
+    CScopedAdapter(CPlatformAdapterDecorator &dec) : orig(g_platform_adapter) {
+        dec.SetInner(orig);
+        Platform_SetAdapter(GetPointer(dec));
+    }
+    ~CScopedAdapter() { Platform_SetAdapter(orig); }
+};
+
+struct CFaultAdapterDecorator : public CPlatformAdapterDecorator {
+    bool fail_session = false;
+    bool fail_tick = false;
+    bool fail_pos_read = false;
+    bool fail_ord_read = false;
+    bool force_connected = false;
+    bool force_close_ok = false;
+    bool force_skip_mod = false;
+    bool force_zero_margin = false;
+    int  tick_calls = 0;
+    bool IsConnected() override { return force_connected ? true : CPlatformAdapterDecorator::IsConnected(); }
+    bool IsSessionOpen(const string sym, bool &out_open) override {
+        if (fail_session) { out_open = false; return false; }
+        return CPlatformAdapterDecorator::IsSessionOpen(sym, out_open);
+    }
+    bool GetTick(const string sym, TickInfo &out) override {
+        tick_calls++;
+        if (fail_tick) { out.Reset(); out.valid = false; return false; }
+        return CPlatformAdapterDecorator::GetTick(sym, out);
+    }
+    int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
+        if (fail_pos_read) { out.resize(0); return 0; }
+        return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
+    }
+    int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+        if (fail_ord_read) { out.resize(0); return 0; }
+        return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+    }
+    bool LastReadOk() override {
+        if (fail_pos_read || fail_ord_read) return false;
+        return CPlatformAdapterDecorator::LastReadOk();
+    }
+    RetInfo ClosePosition(const ulong t, const int dev) override {
+        if (force_close_ok) return RetOk("SENT");
+        return CPlatformAdapterDecorator::ClosePosition(t, dev);
+    }
+    RetInfo ModifyPosition(const ulong t, const double sl, const double tp) override {
+        if (force_skip_mod) return RetMake(RC_SKIPPED, 0, "NO_CHANGE_SIM");
+        return CPlatformAdapterDecorator::ModifyPosition(t, sl, tp);
+    }
+    bool CheckMargin(const string sym, const EntrySide s, const double v, const double px, double &out_m) override {
+        if (force_zero_margin) { out_m = 0.0; return true; }
+        return CPlatformAdapterDecorator::CheckMargin(sym, s, v, px, out_m);
+    }
+};
+
+struct CPendTimeoutInjectDecorator : public CPlatformAdapterDecorator {
+    int sends = 0;
+    bool injected = false;
+    ulong inj_ticket = 0;
+    double inj_vol = 0.0, inj_px = 0.0;
+    ulong inj_magic = 0;
+    CPendTimeoutInjectDecorator(ulong t, double v, double px, ulong m) : inj_ticket(t), inj_vol(v), inj_px(px), inj_magic(m) {}
+    RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+        sends++; out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT"); out.raw_retcode = 10012; return out.ret;
+    }
+    int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+        if (sends >= 1 && !injected) {
+            injected = true;
+            MockOrd mo; mo.ticket = inj_ticket; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
+            mo.volume = inj_vol; mo.price_open = inj_px; mo.magic = inj_magic;
+            g_env().orders.push_back(mo);
+        }
+        return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+    }
 };
 
 struct CAuditLogSink : public ILogSink {
@@ -730,6 +814,15 @@ struct CAlwaysLongEntry : public IEntrySignalBlock {
         return true;
     }
 };
+
+template<typename T>
+static bool CheckInvalidInput(T &inp, const T bad) {
+    const T saved = inp;
+    inp = bad;
+    const bool rejected = !ValidateInputs();
+    inp = saved;
+    return rejected;
+}
 
 static void RunScenarios() {
     std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..110)...\n");
@@ -3896,14 +3989,9 @@ static void RunScenarios() {
 
     // 79. Section 11 Regression: Same-bar retry cap (max 3) & IsSessionOpen failure defaults broker_session_open=true.
     {
-        struct CSessionFail79 : public CPlatformAdapterDecorator {
-            bool IsSessionOpen(const string, bool&) override { return false; }
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        IPlatformAdapter *orig79 = g_platform_adapter;
-        CSessionFail79 dec79; dec79.SetInner(orig79); Platform_SetAdapter(GetPointer(dec79));
-        MarketSnapshot m79; Market_Snapshot("EURUSD", m79);
-        Platform_SetAdapter(orig79);
+        MarketSnapshot m79;
+        { CFaultAdapterDecorator dec79; dec79.fail_session = true; CScopedAdapter sc79(dec79); Market_Snapshot("EURUSD", m79); }
         bool unknown_not_closed = m79.broker_session_open;
 
         // Verify same-bar retry cap stops at 3 retries on persistent REQUOTE
@@ -4320,27 +4408,18 @@ static void RunScenarios() {
     //     and PM_Step shared exit bar prefetch across multiple open positions.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        // Save defaults
-        double orig_ddd = INP_StateMaxDailyDDPct, orig_tdd = INP_StateMaxTotalDDPct;
-        int orig_stale = INP_MarketMaxStaleSec, orig_atr = INP_PMTrailATRPeriod;
-        auto orig_tm = INP_PMTrailMode;
-        INP_StateMaxDailyDDPct = -1.0; bool bad_ddd = !ValidateInputs(); INP_StateMaxDailyDDPct = orig_ddd;
-        INP_StateMaxTotalDDPct = 150.0; bool bad_tdd = !ValidateInputs(); INP_StateMaxTotalDDPct = orig_tdd;
-        INP_MarketMaxStaleSec = -5; bool bad_stale = !ValidateInputs(); INP_MarketMaxStaleSec = orig_stale;
-        INP_PMTrailMode = PM_TRAIL_ATR; INP_PMTrailATRPeriod = 0; bool bad_atr = !ValidateInputs();
-        INP_PMTrailMode = orig_tm; INP_PMTrailATRPeriod = orig_atr;
-        double orig_espr = INP_ExecMaxSpreadPts, orig_pspr = INP_PMMaxSpreadForTrail;
-        INP_ExecMaxSpreadPts = std::numeric_limits<double>::quiet_NaN(); bool bad_espr = !ValidateInputs();
-        INP_ExecMaxSpreadPts = orig_espr;
-        INP_PMMaxSpreadForTrail = -1.0; bool bad_pspr = !ValidateInputs();
-        INP_PMMaxSpreadForTrail = orig_pspr;
-        double orig_satr = INP_EntryStopATRMult, orig_tatr = INP_PMTrailATRMult, orig_be = INP_PMBETriggerR;
-        INP_EntryStopATRMult = std::numeric_limits<double>::quiet_NaN(); bool bad_satr = !ValidateInputs();
-        INP_EntryStopATRMult = orig_satr;
-        INP_PMTrailMode = PM_TRAIL_ATR; INP_PMTrailATRMult = 0.0; bool bad_tatr = !ValidateInputs();
-        INP_PMTrailMode = orig_tm; INP_PMTrailATRMult = orig_tatr;
-        INP_PMBETriggerR = -0.5; bool bad_be = !ValidateInputs();
-        INP_PMBETriggerR = orig_be;
+        const double qnan = std::numeric_limits<double>::quiet_NaN();
+        bool bad_ddd   = CheckInvalidInput(INP_StateMaxDailyDDPct, -1.0);
+        bool bad_tdd   = CheckInvalidInput(INP_StateMaxTotalDDPct, 150.0);
+        bool bad_stale = CheckInvalidInput(INP_MarketMaxStaleSec, -5);
+        auto orig_tm   = INP_PMTrailMode; INP_PMTrailMode = PM_TRAIL_ATR;
+        bool bad_atr   = CheckInvalidInput(INP_PMTrailATRPeriod, 0);
+        bool bad_tatr  = CheckInvalidInput(INP_PMTrailATRMult, 0.0);
+        INP_PMTrailMode = orig_tm;
+        bool bad_espr  = CheckInvalidInput(INP_ExecMaxSpreadPts, qnan);
+        bool bad_pspr  = CheckInvalidInput(INP_PMMaxSpreadForTrail, -1.0);
+        bool bad_satr  = CheckInvalidInput(INP_EntryStopATRMult, qnan);
+        bool bad_be    = CheckInvalidInput(INP_PMBETriggerR, -0.5);
         bool valid_restored = (ValidateInputs() && bad_satr && bad_tatr && bad_be);
 
         // Also verify PM_Step prefetches exit bars ONCE for 2 open positions on the same symbol
@@ -4497,12 +4576,7 @@ static void RunScenarios() {
                                 State_HasHealth((uint)HF_ErrorStorm));
 
         // StateStore_Load returning true with empty payload must yield SLS_CORRUPT (fail-closed).
-        struct CEmptyExistsStore93 : public IStateStore {
-            bool Save(const string, const string) override { return false; }
-            bool Load(const string, string &payload) override { payload = ""; return true; }
-            bool Remove(const string) override { return true; }
-        };
-        CEmptyExistsStore93 estore93;
+        CMemStateStore estore93; estore93.allow_save = false; estore93.force_load_empty_ok = true;
         IStateStore *orig_st93 = g_state_store;
         StateStore_Set(GetPointer(estore93));
         datetime leb93 = 0, nrb93 = 0;
@@ -4699,14 +4773,7 @@ static void RunScenarios() {
         State_Init(StateConfig());
         Kernel_ResetStateSaveCache();
 
-        struct CFailSaveStore97 : public IStateStore {
-            int save_calls = 0;
-            bool allow_save = false;
-            bool Save(const string, const string) override { save_calls++; return allow_save; }
-            bool Load(const string, string &payload) override { payload = ""; return false; }
-            bool Remove(const string) override { return true; }
-        };
-        CFailSaveStore97 fstore97;
+        CMemStateStore fstore97; fstore97.allow_save = false;
         IStateStore *orig_st97 = g_state_store;
         StateStore_Set(GetPointer(fstore97));
 
@@ -4819,15 +4886,9 @@ static void RunScenarios() {
         mo_amp98.price_open = 5010.00; mo_amp98.magic = TSB_MAGIC_BASE + 1; mo_amp98.comment = "AMP_TP|9810";
         g_env().orders.push_back(mo_amp98);
 
-        struct CBadTickAdp98 : public CPlatformAdapterDecorator {
-            int tick_calls = 0;
-            bool GetTick(const string sym, TickInfo &out) override {
-                (void)sym; tick_calls++; out.Reset(); out.valid = false; return false;
-            }
-        };
         PlatformMT5_Bind();
         IPlatformAdapter *raw98 = g_platform_adapter;
-        CBadTickAdp98 badtick98; badtick98.SetInner(raw98);
+        CFaultAdapterDecorator badtick98; badtick98.fail_tick = true; badtick98.SetInner(raw98);
         Platform_SetAdapter(GetPointer(badtick98));
         AMPFuturesConfig acfg98; acfg98.Reset(); acfg98.enabled = true; acfg98.use_resting_limit_tp = true;
         AMP_Bind(acfg98);
@@ -5015,15 +5076,10 @@ static void RunScenarios() {
         // 101a
         ResetEnv("EURUSD");
         PlatformMT5_Bind();
-        struct CBadSesAdp101 : public CPlatformAdapterDecorator {
-            bool IsSessionOpen(const string, bool &out_open) override { out_open = false; return false; }
-        };
-        IPlatformAdapter *raw101 = g_platform_adapter;
-        CBadSesAdp101 badses101; badses101.SetInner(raw101);
-        Platform_SetAdapter(GetPointer(badses101));
         g_env().server_time += 120;
-        MarketSnapshot ms101; Market_Snapshot("EURUSD", ms101, g_env().server_time + 60);
-        Platform_SetAdapter(raw101);
+        MarketSnapshot ms101;
+        { CFaultAdapterDecorator badses101; badses101.fail_session = true; CScopedAdapter sc101a(badses101);
+          Market_Snapshot("EURUSD", ms101, g_env().server_time + 60); }
         ECheck(ms101.data_valid && ms101.broker_session_open && !ms101.broker_session_known,
                "E2E-101a: IsSessionOpen failure keeps exits open (broker_session_open) while marking broker_session_known=false");
 
@@ -5036,16 +5092,9 @@ static void RunScenarios() {
         sig101.entry_price = 1.10010; sig101.sl_price = 1.09910; sig101.tp_price = 1.10210; sig101.strength_0_100 = 80;
         double mu101 = 0.0;
         SizingDecision d_neg = Risk_BuildOrder(rc101, sig101, mu101, -5.0);
-        struct CZeroMarginAdp101 : public CPlatformAdapterDecorator {
-            bool CheckMargin(const string, const EntrySide, const double, const double, double &out_margin_req) override {
-                out_margin_req = 0.0; return true;
-            }
-        };
-        IPlatformAdapter *raw101b = g_platform_adapter;
-        CZeroMarginAdp101 zm101; zm101.SetInner(raw101b);
-        Platform_SetAdapter(GetPointer(zm101));
-        SizingDecision d_zm = Risk_BuildOrder(rc101, sig101, mu101, -1.0);
-        Platform_SetAdapter(raw101b);
+        SizingDecision d_zm;
+        { CFaultAdapterDecorator zm101; zm101.force_zero_margin = true; CScopedAdapter sc101b(zm101);
+          d_zm = Risk_BuildOrder(rc101, sig101, mu101, -1.0); }
 
         PortfolioState ps101; ps101.Reset(); ps101.account_equity = 10000.0; ps101.max_total_open_risk_pct = 2.0; ps101.max_concurrent = 5;
         MqlArray<PositionInfo> ex101; MqlArray<OrderInfo> pd101; MqlArray<OrderIntent> ints101(1); MqlArray<OrderIntent> app101;
@@ -5058,13 +5107,7 @@ static void RunScenarios() {
 
         // 101c
         ResetEnv("EURUSD");
-        struct CFailStore101 : public IStateStore {
-            int saves = 0;
-            bool Save(const string, const string) override { saves++; return false; }
-            bool Load(const string, string &p) override { p = ""; return false; }
-            bool Remove(const string) override { return true; }
-        };
-        CFailStore101 fs101;
+        CMemStateStore fs101; fs101.allow_save = false;
         IStateStore *orig_st101 = g_state_store;
         StateStore_Set(GetPointer(fs101));
         Kernel_ResetStateSaveCache();
@@ -5075,7 +5118,7 @@ static void RunScenarios() {
         g_env().tick_ms = 61000; // +11s -> allowed
         Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0);
         StateStore_Set(orig_st101);
-        ECheck(fs101.saves == 2, "E2E-101c: Kernel_SaveStateImpl throttles retries even when server_time==0");
+        ECheck(fs101.save_calls == 2, "E2E-101c: Kernel_SaveStateImpl throttles retries even when server_time==0");
     }
 
     // 102. Round 6 MT5 / AMPFuturesBlock hardening:
@@ -5117,16 +5160,9 @@ static void RunScenarios() {
         g_env().positions.clear(); g_env().orders.clear();
         mp.magic = TSB_MAGIC_BASE + 1; mp.volume = 2.0; g_env().positions.push_back(mp);
         mo1.magic = TSB_MAGIC_BASE + 1; mo1.volume = 3.0; mo1.price_open = 5010.00; g_env().orders.push_back(mo1);
-        struct CToggleTickAdp102 : public CPlatformAdapterDecorator {
-            bool fail_tick = true;
-            bool GetTick(const string sym, TickInfo &out) override {
-                if (fail_tick) { out.Reset(); out.valid = false; return false; }
-                return CPlatformAdapterDecorator::GetTick(sym, out);
-            }
-        };
         PlatformMT5_Bind();
         IPlatformAdapter *raw102 = g_platform_adapter;
-        CToggleTickAdp102 tog102; tog102.SetInner(raw102);
+        CFaultAdapterDecorator tog102; tog102.fail_tick = true; tog102.SetInner(raw102);
         Platform_SetAdapter(GetPointer(tog102));
         AMP_Bind(acfg);
         MqlArray<PositionInfo> p_rec1, p_rec2;
@@ -5146,22 +5182,17 @@ static void RunScenarios() {
     // 103. Round 6 Main.mq5 ValidateInputs upper bounds, magic overflow & AMP resting-TP magic_base==0 guard.
     {
         ResetEnv("EURUSD");
-        bool ok_base = ValidateInputs();
-        int saved_timer = INP_KernelTimerMs; INP_KernelTimerMs = 120000;
-        bool rej_timer = !ValidateInputs(); INP_KernelTimerMs = saved_timer;
-        int saved_ret = INP_ExecMaxRetries; INP_ExecMaxRetries = 50;
-        bool rej_ret = !ValidateInputs(); INP_ExecMaxRetries = saved_ret;
-        int saved_str = INP_EntryStrengthThreshold; INP_EntryStrengthThreshold = 150;
-        bool rej_str = !ValidateInputs(); INP_EntryStrengthThreshold = saved_str;
-        ulong saved_mb = INP_KernelMagicBase; INP_KernelMagicBase = ULONG_MAX;
-        bool rej_mb = !ValidateInputs();
-        bool saved_amp = INP_AMPEnable; bool saved_rtp = INP_AMPUseRestingLimitTP;
-        INP_KernelMagicBase = 0; INP_AMPEnable = true; INP_AMPUseRestingLimitTP = true;
-        bool rej_amp_m0 = !ValidateInputs();
-        INP_KernelMagicBase = saved_mb; INP_AMPEnable = saved_amp; INP_AMPUseRestingLimitTP = saved_rtp;
-        INP_KernelMagicBase = 0; INP_KernelFilterMagic = true; INP_AMPEnable = false; INP_AMPUseRestingLimitTP = false;
-        bool rej_filt_m0 = !ValidateInputs();
-        INP_KernelMagicBase = saved_mb; INP_AMPEnable = saved_amp; INP_AMPUseRestingLimitTP = saved_rtp;
+        bool ok_base   = ValidateInputs();
+        bool rej_timer = CheckInvalidInput(INP_KernelTimerMs, 120000);
+        bool rej_ret   = CheckInvalidInput(INP_ExecMaxRetries, 50);
+        bool rej_str   = CheckInvalidInput(INP_EntryStrengthThreshold, 150);
+        bool rej_mb    = CheckInvalidInput(INP_KernelMagicBase, (ulong)ULONG_MAX);
+        bool saved_amp = INP_AMPEnable, saved_rtp = INP_AMPUseRestingLimitTP, saved_filt = INP_KernelFilterMagic;
+        INP_AMPEnable = true; INP_AMPUseRestingLimitTP = true;
+        bool rej_amp_m0 = CheckInvalidInput(INP_KernelMagicBase, (ulong)0);
+        INP_AMPEnable = false; INP_AMPUseRestingLimitTP = false; INP_KernelFilterMagic = true;
+        bool rej_filt_m0 = CheckInvalidInput(INP_KernelMagicBase, (ulong)0);
+        INP_AMPEnable = saved_amp; INP_AMPUseRestingLimitTP = saved_rtp; INP_KernelFilterMagic = saved_filt;
         ECheck(ok_base && rej_timer && rej_ret && rej_str && rej_mb && rej_amp_m0 && rej_filt_m0,
                "E2E-103: ValidateInputs enforces upper bounds, magic overflow & filter/AMP magic_base>0");
     }
@@ -5177,24 +5208,12 @@ static void RunScenarios() {
         ReconcileReport r104_ok;
         bool init_ok104 = Exec_Reconcile(r104_ok);
 
-        struct CBadReadAdp104 : public CPlatformAdapterDecorator {
-            bool fail_read = true;
-            bool IsConnected() override { return true; }
-            int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
-                if (fail_read) { out.resize(0); return 0; }
-                return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
-            }
-            bool LastReadOk() override { return !fail_read && CPlatformAdapterDecorator::LastReadOk(); }
-            RetInfo ClosePosition(const ulong, const int) override { return RetOk("SENT"); }
-        };
-        IPlatformAdapter *raw104 = g_platform_adapter;
-        CBadReadAdp104 bad104; bad104.SetInner(raw104);
-        Platform_SetAdapter(GetPointer(bad104));
-        ReconcileReport r104_fail;
-        bool rec_fail104 = !Exec_Reconcile(r104_fail);
-        bool cache_kept104 = (Exec_PositionCount("EURUSD") == 1 && r104_fail.notes == "BROKER_READ_FAILED_CACHE_PRESERVED");
-        RetInfo cl104 = Exec_ClosePosition(10401, "EURUSD", 10);
-        Platform_SetAdapter(raw104);
+        ReconcileReport r104_fail; bool rec_fail104 = false, cache_kept104 = false; RetInfo cl104;
+        { CFaultAdapterDecorator bad104; bad104.fail_pos_read = true; bad104.force_connected = true; bad104.force_close_ok = true;
+          CScopedAdapter sc104(bad104);
+          rec_fail104 = !Exec_Reconcile(r104_fail);
+          cache_kept104 = (Exec_PositionCount("EURUSD") == 1 && r104_fail.notes == "BROKER_READ_FAILED_CACHE_PRESERVED");
+          cl104 = Exec_ClosePosition(10401, "EURUSD", 10); }
         ECheck(init_ok104 && rec_fail104 && cache_kept104 && cl104.code == RC_RETRYABLE,
                "E2E-104: connected LastReadOk()==false preserves OMS cache and blocks false-flat close");
     }
@@ -5305,28 +5324,8 @@ static void RunScenarios() {
         Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
         ExecPolicy pol108; pol108.Reset();
 
-        struct CBadReadAdp108 : public CPlatformAdapterDecorator {
-            bool fail_pos = true;
-            bool fail_ord = false;
-            bool force_skip_mod = false;
-            bool IsConnected() override { return true; }
-            int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
-                if (fail_pos) { out.resize(0); return 0; }
-                return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
-            }
-            int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
-                if (fail_ord) { out.resize(0); return 0; }
-                return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
-            }
-            bool LastReadOk() override { return !fail_pos && !fail_ord && CPlatformAdapterDecorator::LastReadOk(); }
-            RetInfo ModifyPosition(const ulong t, const double sl, const double tp) override {
-                if (force_skip_mod) return RetMake(RC_SKIPPED, 0, "NO_CHANGE_SIM");
-                return CPlatformAdapterDecorator::ModifyPosition(t, sl, tp);
-            }
-        };
-
         IPlatformAdapter *raw108 = g_platform_adapter;
-        CBadReadAdp108 bad108; bad108.SetInner(raw108);
+        CFaultAdapterDecorator bad108; bad108.fail_pos_read = true; bad108.force_connected = true; bad108.SetInner(raw108);
         Platform_SetAdapter(GetPointer(bad108));
 
         // (a) Exec_PlaceEntry must return RC_RETRYABLE (PRE_POS_READ_FAILED) when pre-send GetOpenPositions fails.
@@ -5337,7 +5336,7 @@ static void RunScenarios() {
         bool pre_pos_guard = (rep108.ret.code == RC_RETRYABLE && rep108.ret.msg == "PRE_POS_READ_FAILED");
 
         // (b) PM_RearmBrackets must NOT falsely report POSITION_ALREADY_CLOSED if Exec_Reconcile fails after RC_SKIPPED.
-        bad108.fail_pos = false;
+        bad108.fail_pos_read = false;
         MockPos mp108; mp108.ticket = 10801; mp108.position_id = 10801; mp108.symbol = "EURUSD";
         mp108.type = POSITION_TYPE_BUY; mp108.volume = 0.1; mp108.open_price = 1.10000; mp108.sl = 0.0; mp108.tp = 0.0; mp108.magic = TSB_MAGIC_BASE + 1;
         g_env().positions.push_back(mp108);
@@ -5346,7 +5345,7 @@ static void RunScenarios() {
         Exec_Reconcile(rr108);
         MqlArray<PositionInfo> cp108; Exec_GetCachedPositions("EURUSD", cp108);
         bad108.force_skip_mod = true;
-        bad108.fail_pos = true;
+        bad108.fail_pos_read = true;
         MarketSnapshot mkt108; Market_Snapshot("EURUSD", mkt108);
         bool em108 = false;
         RetInfo rearm108 = PM_RearmBrackets(cp108[0], mkt108, Platform_GetServerTime(), 0, 3, em108);
@@ -5415,60 +5414,20 @@ static void RunScenarios() {
         // (c) P0-02: Pending order recovery ignores wrong-price/wrong-volume order and matches exact price+volume order.
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         PlatformMT5_Bind();
-        struct CWrongPend109 : public CPlatformAdapterDecorator {
-            int sends = 0;
-            bool injected = false;
-            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
-                sends++;
-                out.Reset();
-                out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT");
-                out.raw_retcode = 10012;
-                return out.ret;
-            }
-            int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
-                if (sends >= 1 && !injected) {
-                    injected = true;
-                    MockOrd mo; mo.ticket = 10955; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
-                    mo.volume = 0.25; mo.price_open = 1.08000; mo.magic = TSB_MAGIC_BASE + 1; // wrong price & volume!
-                    g_env().orders.push_back(mo);
-                }
-                return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
-            }
-        };
-        IPlatformAdapter *raw109c = g_platform_adapter;
-        CWrongPend109 wp109; wp109.SetInner(raw109c);
-        Platform_SetAdapter(GetPointer(wp109));
         ExecRequest preq109; preq109.Reset();
         preq109.sig.symbol = "EURUSD"; preq109.sig.side = ES_Long; preq109.sig.order_kind = OK_Limit;
         preq109.price = 1.09500; preq109.lots = 0.10; preq109.sl = 1.09000; preq109.tp = 1.10500; preq109.magic = TSB_MAGIC_BASE + 1;
-        ExecReport r109c = Exec_PlaceEntry(pol109, preq109);
-        Platform_SetAdapter(raw109c);
+        CPendTimeoutInjectDecorator wp109(10955, 0.25, 1.08000, TSB_MAGIC_BASE + 1); // wrong price & volume
+        ExecReport r109c;
+        { CScopedAdapter sc109c(wp109); r109c = Exec_PlaceEntry(pol109, preq109); }
         bool pend_mismatch_rej = (r109c.ret.code != RC_OK && r109c.unknown_outcome && r109c.order_ticket == 0 && wp109.sends == 1);
 
         // Positive exact-match pending recovery (volume=0.10, price=1.09500) succeeds with send_calls==1.
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         PlatformMT5_Bind();
-        struct CExactPend109 : public CPlatformAdapterDecorator {
-            int sends = 0;
-            bool injected = false;
-            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
-                sends++; out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT"); out.raw_retcode = 10012; return out.ret;
-            }
-            int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
-                if (sends >= 1 && !injected) {
-                    injected = true;
-                    MockOrd mo; mo.ticket = 10956; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
-                    mo.volume = 0.10; mo.price_open = 1.09500; mo.magic = TSB_MAGIC_BASE + 1;
-                    g_env().orders.push_back(mo);
-                }
-                return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
-            }
-        };
-        IPlatformAdapter *raw109d = g_platform_adapter;
-        CExactPend109 ep109; ep109.SetInner(raw109d);
-        Platform_SetAdapter(GetPointer(ep109));
-        ExecReport r109d = Exec_PlaceEntry(pol109, preq109);
-        Platform_SetAdapter(raw109d);
+        CPendTimeoutInjectDecorator ep109(10956, 0.10, 1.09500, TSB_MAGIC_BASE + 1);
+        ExecReport r109d;
+        { CScopedAdapter sc109d(ep109); r109d = Exec_PlaceEntry(pol109, preq109); }
         bool pend_exact_ok = (r109d.ret.code == RC_OK && !r109d.unknown_outcome && r109d.order_ticket == 10956 && ep109.sends == 1);
 
         ECheck(no_dup_send && delayed_rec && pend_mismatch_rej && pend_exact_ok,

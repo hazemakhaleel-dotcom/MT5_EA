@@ -370,6 +370,24 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
   }
 
 // Risk-adding operation: ALWAYS rejected immediately when Kill is active.
+inline bool Exec_ResolveDeferredLegs(const bool is_long,
+                                     const double norm_sl,
+                                     const double norm_tp,
+                                     const MarketSnapshot &mkt,
+                                     const bool allow_deferred_sl,
+                                     bool &defer_sl,
+                                     bool &defer_tp)
+  {
+   defer_sl = (norm_sl > 0.0 && Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, mkt) != BRK_CHK_OK);
+   defer_tp = (norm_tp > 0.0 && Exec_CheckBracketGeometry(is_long, 0.0, norm_tp, mkt) != BRK_CHK_OK);
+   if(!defer_sl && !defer_tp)
+     {
+      defer_sl = (norm_sl > 0.0);
+      defer_tp = (norm_tp > 0.0);
+     }
+   return(!(defer_sl && !allow_deferred_sl));
+  }
+
 inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
   {
    ExecReport report;
@@ -455,14 +473,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(bchk == BRK_CHK_DEFER)
         {
          defer_bracket = true;
-         defer_sl = (norm_sl > 0.0 && Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, mkt) != BRK_CHK_OK);
-         defer_tp = (norm_tp > 0.0 && Exec_CheckBracketGeometry(is_long, 0.0, norm_tp, mkt) != BRK_CHK_OK);
-         if(!defer_sl && !defer_tp)
-           {
-            defer_sl = (norm_sl > 0.0);
-            defer_tp = (norm_tp > 0.0);
-           }
-         if(defer_sl && !pol.allow_deferred_sl)
+         if(!Exec_ResolveDeferredLegs(is_long, norm_sl, norm_tp, mkt, pol.allow_deferred_sl, defer_sl, defer_tp))
            {
             report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_SL_DEFER_DISABLED");
             Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=BRACKET_SL_DEFER_DISABLED sl=%.5f",
@@ -527,6 +538,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
      }
 
    const int max_attempts = MathMax(1, pol.max_retries + 1);
+   report.volume_requested = req.lots;
    SendResult last_res;
    double sent_expected_px   = 0.0;
    bool   recovered_net_add  = false;
@@ -561,7 +573,6 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       sent_expected_px  = send.price;
 
       last_res.Reset();
-      report.volume_requested = req.lots;
       report.ret = Platform_SendOrder(send, last_res);
       report.raw_retcode = report.ret.last_error;
 
@@ -625,20 +636,10 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          defer_bracket = (rchk == BRK_CHK_DEFER);
          defer_sl      = false;
          defer_tp      = false;
-         if(defer_bracket)
+         if(defer_bracket && !Exec_ResolveDeferredLegs(is_long, norm_sl, norm_tp, mkt, pol.allow_deferred_sl, defer_sl, defer_tp))
            {
-            defer_sl = (norm_sl > 0.0 && Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, mkt) != BRK_CHK_OK);
-            defer_tp = (norm_tp > 0.0 && Exec_CheckBracketGeometry(is_long, 0.0, norm_tp, mkt) != BRK_CHK_OK);
-            if(!defer_sl && !defer_tp)
-              {
-               defer_sl = (norm_sl > 0.0);
-               defer_tp = (norm_tp > 0.0);
-              }
-            if(defer_sl && !pol.allow_deferred_sl)
-              {
-               report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_SL_DEFER_DISABLED_RETRY");
-               break;
-              }
+            report.ret = RetMake(RC_SKIPPED, 0, "BRACKET_SL_DEFER_DISABLED_RETRY");
+            break;
            }
         }
      }
@@ -767,15 +768,17 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
-   if(State_IsKillActive() && !Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp))
-      return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_NON_REDUCING"));
-
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
-      if(State_IsKillActive() && (!risk_reducing_only || !Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp)))
-         return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
+      if(State_IsKillActive())
+        {
+         if(!risk_reducing_only)
+            return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
+         if(!Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp))
+            return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_NON_REDUCING"));
+        }
 
       last = Platform_ModifyPosition(ticket, norm_sl, norm_tp);
       if(last.code == RC_OK || last.code == RC_SKIPPED)
@@ -861,6 +864,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                                        : 1);
          const ulong settle_origin_ms = Platform_GetTickCountMs();
          ulong       stable_start_ms  = settle_origin_ms;
+         PositionInfo rem[];
          for(int sp = 0; sp < max_settle_polls; ++sp)
            {
             if(!Platform_IsConnected())
@@ -868,7 +872,6 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                settle_disconn = true;
                break;
               }
-            PositionInfo rem[];
             const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
             if(!Platform_LastReadOk())
               {
@@ -910,7 +913,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             const ulong rem_total  = hard_cap_ms - total_elapsed;
             const ulong rem_stable = base_window_ms - stable_elapsed;
             const ulong rem_ms     = MathMin(rem_total, rem_stable);
-            const ulong raw_step   = 50;
+            const ulong raw_step   = (total_elapsed < 500 ? (ulong)50 : (ulong)100);
             const uint  step_ms    = (uint)MathMin(raw_step, rem_ms);
             if(step_ms > 0)
                Platform_SleepMs(step_ms);

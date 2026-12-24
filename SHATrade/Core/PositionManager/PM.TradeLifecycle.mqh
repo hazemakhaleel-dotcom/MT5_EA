@@ -229,6 +229,51 @@ inline RetInfo PM_RearmEmergencyClose(const ulong ticket,
   }
 
 // Throttled deferred-bracket re-arming; StopLevel waits return RC_SKIPPED (never trip ErrorStorm).
+inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
+                                          const ulong pkey,
+                                          const string sym,
+                                          const bool tp_dropped_in_profit,
+                                          const double sl,
+                                          const datetime now,
+                                          const bool sl_only_mode,
+                                          double &applied_sl,
+                                          RetInfo &out_ret)
+  {
+   ReconcileReport rep;
+   if(!Exec_Reconcile(rep))
+      return(false);
+   PositionInfo live[];
+   const int nl = Exec_GetCachedPositions(sym, live);
+   bool still_open = false;
+   bool matched    = false;
+   for(int k = 0; k < nl; ++k)
+     {
+      if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
+        {
+         still_open = true;
+         if(sl_only_mode)
+           {
+            if(live[k].sl > 0.0)
+               applied_sl = live[k].sl;
+            matched = !live[k].bracket_deferred;
+           }
+         else
+           {
+            matched = (!live[k].bracket_deferred ||
+                       (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
+           }
+         break;
+        }
+     }
+   if(!still_open || matched)
+     {
+      Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
+      out_ret = RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED");
+      return(true);
+     }
+   return(false);
+  }
+
 inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                                 const MarketSnapshot &mkt,
                                 const datetime now,
@@ -314,29 +359,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
       if(mod.code == RC_SKIPPED)
         {
-         ReconcileReport rep;
-         if(Exec_Reconcile(rep))
-           {
-            PositionInfo live[];
-            const int nl = Exec_GetCachedPositions(sym, live);
-            bool still_open = false;
-            bool matched    = false;
-            for(int k = 0; k < nl; ++k)
-              {
-               if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
-                 {
-                  still_open = true;
-                  matched = (!live[k].bracket_deferred ||
-                             (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
-                  break;
-                 }
-              }
-            if(!still_open || matched)
-              {
-               Exec_UpdateBracketRearmState(pkey, true, 0.0, 0.0, now);
-               return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
-              }
-           }
+         double dummy_sl = 0.0;
+         RetInfo confirmed;
+         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, sl, now, false, dummy_sl, confirmed))
+            return(confirmed);
         }
       if(mod.code == RC_KILL_ACTIVE)
          return(mod);
@@ -369,30 +395,9 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                  (sl_mod.last_error == 10025 || sl_mod.last_error == 10036 ||
                   sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
            {
-            ReconcileReport sl_rep;
-            if(Exec_Reconcile(sl_rep))
-              {
-               PositionInfo live_sl[];
-               const int nl_sl = Exec_GetCachedPositions(sym, live_sl);
-               bool still_open_sl = false;
-               bool cleared_sl    = false;
-               for(int k = 0; k < nl_sl; ++k)
-                 {
-                  if(live_sl[k].ticket == ticket || TSB::PositionKey(live_sl[k]) == pkey)
-                    {
-                     still_open_sl = true;
-                     if(live_sl[k].sl > 0.0)
-                        applied_sl = live_sl[k].sl;
-                     cleared_sl = !live_sl[k].bracket_deferred;
-                     break;
-                    }
-                 }
-               if(!still_open_sl || cleared_sl)
-                 {
-                  Exec_UpdateBracketRearmState(pkey, true, applied_sl, 0.0, now);
-                  return(RetOk(still_open_sl ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
-                 }
-              }
+            RetInfo confirmed_sl;
+            if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, confirmed_sl))
+               return(confirmed_sl);
            }
          else
            {

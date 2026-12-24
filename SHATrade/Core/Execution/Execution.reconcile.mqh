@@ -205,13 +205,22 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    PositionInfo next[];
    ArrayResize(next, b_count);
 
+   int cached_idx[];
+   ArrayResize(cached_idx, b_count);
+   for(int b = 0; b < b_count; ++b)
+     {
+      const ulong pkey0 = TSB::PositionKey(broker[b]);
+      int ci = Exec_FindCachedPosIndex(cache, pkey0);
+      if(ci < 0 && broker[b].ticket != pkey0)
+         ci = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      cached_idx[b] = ci;
+     }
+
    for(int b = 0; b < b_count; ++b)
      {
       next[b] = broker[b];
       const ulong pkey = TSB::PositionKey(broker[b]);
-      int idx          = Exec_FindCachedPosIndex(cache, pkey);
-      if(idx < 0 && broker[b].ticket != pkey)
-         idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      const int idx    = cached_idx[b];
 
       int def_idx = Exec_FindDeferredIndex(pkey);
       if(def_idx < 0 && broker[b].ticket != pkey)
@@ -249,11 +258,11 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
            {
             // Only bind to an already-cached naked position if no newly adopted broker row matches the same key.
             can_bind_unresolved = true;
-            for(int nb = b + 1; nb < b_count; ++nb)
+            for(int nb = 0; nb < b_count; ++nb)
               {
-               const ulong nb_key = TSB::PositionKey(broker[nb]);
-               if(broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
-                  broker[nb].is_long == broker[b].is_long && Exec_FindCachedPosIndex(cache, nb_key) < 0)
+               if(nb != b && cached_idx[nb] < 0 &&
+                  broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
+                  broker[nb].is_long == broker[b].is_long)
                  {
                   can_bind_unresolved = false;
                   break;
@@ -630,7 +639,7 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
       if(d.ticket == 0)
          unresolved_kept++;
       const int sz = ArraySize(g_oms_deferred);
-      ArrayResize(g_oms_deferred, sz + 1);
+      ArrayResize(g_oms_deferred, sz + 1, 16);
       g_oms_deferred[sz] = d;
      }
    if(dropped > 0 || deduped > 0)

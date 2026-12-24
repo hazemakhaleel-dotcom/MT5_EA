@@ -315,6 +315,31 @@ inline double Risk_CalcOrderRiskAmount(const OrderInfo &ord,
    return(Risk_CalcStopRiskAmount(ord.volume, ord.price_open, ord.sl, (ord.side == ES_Long), meta, rt_cost_per_lot));
   }
 
+inline bool Risk_CheckMarginVerified(const string symbol,
+                                     const EntrySide side,
+                                     const double lots,
+                                     const double norm_entry,
+                                     double &margin_out,
+                                     SizingDecision &decision)
+  {
+   margin_out = 0.0;
+   if(!Platform_CheckMargin(symbol, side, lots, norm_entry, margin_out))
+     {
+      decision.lots        = 0.0;
+      decision.risk_amount = 0.0;
+      decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+      return(false);
+     }
+   if(!TSB::IsFinite(margin_out) || margin_out <= 0.0)
+     {
+      decision.lots        = 0.0;
+      decision.risk_amount = 0.0;
+      decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_INVALID");
+      return(false);
+     }
+   return(true);
+  }
+
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
                                       const EntrySignal &sig,
                                       double &margin_used_out,
@@ -354,7 +379,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
 
       const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
       const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
-      const double max_margin = (TSB::IsFinite(margin_budget_override) && margin_budget_override >= 0.0
+      const double max_margin = (margin_budget_override >= 0.0
                                  ? MathMin(margin_budget_override, rc.margin_free)
                                  : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
       if(!TSB::IsFinite(max_margin) || max_margin <= 0.0)
@@ -366,21 +391,9 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         }
       // Margin reflects projected filled exposure by side (EntrySide), independent of pending kind.
       double margin_req = 0.0;
-      if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, margin_req))
-        {
-         decision.lots        = 0.0;
-         decision.risk_amount = 0.0;
-         decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+      if(!Risk_CheckMarginVerified(sig.symbol, sig.side, decision.lots, norm_entry, margin_req, decision))
          return(decision);
-        }
-      if(!TSB::IsFinite(margin_req) || margin_req <= 0.0)
-        {
-         decision.lots        = 0.0;
-         decision.risk_amount = 0.0;
-         decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_INVALID");
-         return(decision);
-        }
-      if(margin_req > max_margin && margin_req > 0.0)
+      if(margin_req > max_margin)
         {
          const double orig_lots = decision.lots;
          double step = 0.0, min_lot = 0.0;
@@ -397,20 +410,8 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          decision.lots = NormalizeDouble(floored, TSB::StepDigits(step));
          // P1-11: Re-verify actual broker margin at final scaled volume.
          double recheck_margin = 0.0;
-         if(!Platform_CheckMargin(sig.symbol, sig.side, decision.lots, norm_entry, recheck_margin))
-           {
-            decision.lots        = 0.0;
-            decision.risk_amount = 0.0;
-            decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_CHECK_FAIL");
+         if(!Risk_CheckMarginVerified(sig.symbol, sig.side, decision.lots, norm_entry, recheck_margin, decision))
             return(decision);
-           }
-         if(!TSB::IsFinite(recheck_margin) || recheck_margin <= 0.0)
-           {
-            decision.lots        = 0.0;
-            decision.risk_amount = 0.0;
-            decision.ret         = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "MARGIN_INVALID");
-            return(decision);
-           }
          if(recheck_margin > (max_margin + 1e-6))
            {
             decision.lots        = 0.0;
@@ -470,12 +471,12 @@ inline int Risk_BuildIntents(const RiskContext &rc,
         }
      }
 
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 || rc.max_margin_usage_pct > 100.0)
+      return(0);
    ArrayResize(out_intents, n);
    int count     = 0;
    int retry_cnt = 0;
    RiskContext live_rc = rc;
-   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0 || rc.max_margin_usage_pct > 100.0)
-      return(0);
    double remaining_budget = (rc.max_margin_usage_pct > 0.0
                               ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))
                               : -1.0);
