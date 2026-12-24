@@ -34,7 +34,9 @@ SHATrade/
 │  │  ├─ Execution.types.mqh           # ExecPolicy (DU), ExecReport (slippage), DeferredBracket
 │  │  ├─ Execution.brackets.mqh        # StopLevel/FreezeLevel geometry (EntrySide/OrderKind)
 │  │  ├─ Execution.reconcile.mqh       # Pure diffs, OMS cache, DeferredRev(), deferred export/restore
-│  │  └─ ExecutionOMS.mqh              # Flat fast-path Reconcile, extracted slippage/recover/poll helpers
+│  │  ├─ Execution.modify.mqh          # Policy, retry backoff, Kill-safe SL modify, close, cancel, Reconcile
+│  │  ├─ Execution.recovery.mqh        # Slippage, ambiguous-send recovery, post-fill bracket & deferred legs
+│  │  └─ ExecutionOMS.mqh              # Entry placement facade (includes Execution.recovery + .modify)
 │  │
 │  ├─ Portfolio/                       # Layer 4: concurrency/open-risk caps, netting & tie-break
 │  │  └─ Portfolio.mqh                 # Inlined PortfolioState; open-risk, pending-SL, single-strat netting
@@ -61,7 +63,7 @@ SHATrade/
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 92 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
+│     ├─ Inputs.mqh                    # 93 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
 │     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, parses HH:MM strings)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
@@ -81,7 +83,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (41 total; 29 Bucket 1) + DAG + 6 scripts + 110 E2E + 11 BTs
+├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 6 scripts + 111 E2E + 11 BTs
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

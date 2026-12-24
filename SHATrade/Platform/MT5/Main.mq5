@@ -91,6 +91,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.exec_pol.retry_backoff_ms = INP_ExecRetryBackoffMs;
    cfg.exec_pol.fill_poll_ms     = INP_ExecFillPollMs;
    cfg.exec_pol.allow_deferred_sl = INP_ExecAllowDeferredSL;
+   cfg.exec_pol.non_blocking_poll = INP_ExecNonBlockingPoll;
 
    cfg.pm_cfg.trail.mode                = INP_PMTrailMode;
    cfg.pm_cfg.trail.trigger_price_mode  = INP_PMTriggerPriceMode;

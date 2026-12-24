@@ -272,6 +272,7 @@ inline void PM_ClearState()
    for(int i = 0; i < 16; ++i)
       g_pm_naked_audit_keys[i] = 0;
    PM_ResetForcedBackoff();
+   PM_ClearCloseSettling();
   }
 
 inline void PM_ExecuteForcedWithBackoff(const string symbol,
@@ -450,7 +451,7 @@ inline bool PM_Step(const string symbol,
            {
             if(rearm_ret.code == RC_OK)
                res.exits_executed++;
-            else if(rearm_ret.code != RC_SKIPPED)
+            else if(rearm_ret.code != RC_SKIPPED && rearm_ret.msg != "CLOSE_SETTLING_ASYNC")
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);

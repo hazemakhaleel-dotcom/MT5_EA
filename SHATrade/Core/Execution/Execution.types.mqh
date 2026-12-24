@@ -34,6 +34,7 @@ struct ExecPolicy
    int              retry_backoff_ms;
    int              fill_poll_ms;
    bool             allow_deferred_sl;
+   bool             non_blocking_poll;
 
    ExecPolicy()
      {
@@ -51,6 +52,7 @@ struct ExecPolicy
       retry_backoff_ms = 200;
       fill_poll_ms      = 2000;
       allow_deferred_sl = true;
+      non_blocking_poll = false;
      }
   };
 

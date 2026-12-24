@@ -14,6 +14,75 @@
 #include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
+static ulong g_pm_settle_keys[16];
+static ulong g_pm_settle_start_ms[16];
+static ulong g_pm_settle_win_ms[16];
+
+inline void PM_ClearCloseSettling()
+  {
+   for(int i = 0; i < 16; ++i)
+     {
+      g_pm_settle_keys[i]     = 0;
+      g_pm_settle_start_ms[i] = 0;
+      g_pm_settle_win_ms[i]   = 0;
+     }
+  }
+
+inline bool PM_IsCloseSettling(const ulong pos_key, const ulong now_ms)
+  {
+   if(pos_key == 0 || now_ms == 0)
+      return(false);
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_settle_keys[i] == pos_key)
+        {
+         if(now_ms >= g_pm_settle_start_ms[i] &&
+            (now_ms - g_pm_settle_start_ms[i]) < g_pm_settle_win_ms[i])
+            return(true);
+         g_pm_settle_keys[i] = 0;
+         return(false);
+        }
+     }
+   return(false);
+  }
+
+inline void PM_MarkCloseSettling(const ulong pos_key, const ulong now_ms, const ulong win_ms)
+  {
+   if(pos_key == 0 || now_ms == 0 || win_ms == 0)
+      return;
+   int slot = -1;
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_settle_keys[i] == pos_key)
+        {
+         slot = i;
+         break;
+        }
+      if(slot < 0 && g_pm_settle_keys[i] == 0)
+         slot = i;
+     }
+   if(slot < 0)
+      slot = 0;
+   g_pm_settle_keys[slot]     = pos_key;
+   g_pm_settle_start_ms[slot] = now_ms;
+   g_pm_settle_win_ms[slot]   = win_ms;
+  }
+
+inline void PM_ClearCloseSettlingKey(const ulong pos_key)
+  {
+   if(pos_key == 0)
+      return;
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_settle_keys[i] == pos_key)
+        {
+         g_pm_settle_keys[i]     = 0;
+         g_pm_settle_start_ms[i] = 0;
+         g_pm_settle_win_ms[i]   = 0;
+        }
+     }
+  }
+
 inline RetInfo PM_ExecuteForcedExit(const string symbol,
                                     const ExitReason reason,
                                     const string note)
@@ -63,7 +132,8 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
         }
       else if(clr.code != RC_SKIPPED)
         {
-         State_RecordError(clr);
+         if(clr.msg != "CLOSE_SETTLING_ASYNC")
+            State_RecordError(clr);
          if(first_err.code == RC_OK)
             first_err = clr;
         }
@@ -85,13 +155,24 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
                                       const bool allow_hedging,
                                       PMStepResult &res)
   {
+   const ulong pos_key = TSB::PositionKey(pos);
+   const ulong now_ms  = Platform_GetTickCountMs();
+   if(PM_IsCloseSettling(pos_key, now_ms))
+      return(RetMake(RC_SKIPPED, 0, "CLOSE_SETTLING_WAIT"));
+
    RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
    if(close_ret.code != RC_OK)
      {
-      if(close_ret.code != RC_SKIPPED)
+      if(close_ret.msg == "CLOSE_SETTLING_ASYNC")
+        {
+         const ulong settle_win = (ulong)MathMax(1000, g_exec_policy.fill_poll_ms);
+         PM_MarkCloseSettling(pos_key, now_ms, settle_win);
+        }
+      else if(close_ret.code != RC_SKIPPED)
          State_RecordError(close_ret);
       return(close_ret);
      }
+   PM_ClearCloseSettlingKey(pos_key);
 
    res.worked = true;
    res.exits_executed++;

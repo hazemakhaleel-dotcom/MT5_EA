@@ -825,7 +825,7 @@ static bool CheckInvalidInput(T &inp, const T bad) {
 }
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..110)...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..111)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -5472,6 +5472,117 @@ static void RunScenarios() {
         ECheck(sl_defer_blocked && kill_sl_ok,
                "E2E-110: allow_deferred_sl=false blocks naked SL entry; Kill allows risk-reducing SL attach/tighten only");
     }
+
+    // 111. P2-01/P2-02: non_blocking_poll=true avoids SleepMs on async fill/close/TIMEOUT and wires INP_ExecNonBlockingPoll.
+    {
+        // (a) Input wiring default=true and toggleable to false.
+        KernelConfig kc111_def; BuildKernelConfig(kc111_def);
+        INP_ExecNonBlockingPoll = false;
+        KernelConfig kc111_off; BuildKernelConfig(kc111_off);
+        INP_ExecNonBlockingPoll = true;
+        bool nb_inp_ok = (kc111_def.exec_pol.non_blocking_poll && !kc111_off.exec_pol.non_blocking_poll);
+
+        struct CNonBlockAdp111 : public CPlatformAdapterDecorator {
+            int  sleep_calls   = 0;
+            int  close_calls   = 0;
+            bool async_entry   = false;
+            bool async_close   = false;
+            void SleepMs(const uint) override { sleep_calls++; }
+            RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                if (async_entry) {
+                    out.Reset();
+                    out.order_ticket     = 11101;
+                    out.position_ticket  = 0;
+                    out.bracket_deferred = true;
+                    return RetOk("ORDER_PLACED_ASYNC");
+                }
+                return CPlatformAdapterDecorator::SendOrder(req, out);
+            }
+            RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                close_calls++;
+                if (async_close)
+                    return RetOk("ASYNC_CLOSE_ACK");
+                return CPlatformAdapterDecorator::ClosePosition(ticket, dev);
+            }
+        };
+
+        // (b) Async entry fill: 0 sleeps, BRK_FAILED -> Exec_Reconcile binds unverified bracket to delayed position.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy pol111; pol111.Reset();
+        pol111.non_blocking_poll = true; pol111.fill_poll_ms = 5000; pol111.retry_backoff_ms = 200; pol111.max_retries = 3;
+        Exec_SetPolicy(pol111);
+        ExecRequest req111; req111.Reset();
+        req111.sig.symbol = "EURUSD"; req111.sig.side = ES_Long; req111.sig.order_kind = OK_Market;
+        req111.lots = 0.10; req111.sl = 1.09500; req111.tp = 1.11000; req111.magic = TSB_MAGIC_BASE + 1;
+
+        CNonBlockAdp111 nb111; nb111.async_entry = true;
+        ExecReport r111b;
+        { CScopedAdapter sc111b(nb111); r111b = Exec_PlaceEntry(pol111, req111); }
+        MockPos mp111; mp111.ticket = 11101; mp111.position_id = 11101; mp111.symbol = "EURUSD";
+        mp111.type = POSITION_TYPE_BUY; mp111.volume = 0.10; mp111.open_price = 1.10010; mp111.sl = 0.0; mp111.tp = 0.0; mp111.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp111);
+        ReconcileReport rr111;
+        Exec_Reconcile(rr111);
+        bool async_entry_ok = (r111b.ret.code == RC_OK && r111b.bracket_status == BRK_FAILED &&
+                               nb111.sleep_calls == 0 && Exec_FindDeferredIndex(11101) >= 0);
+
+        // (c) Async close: 0 sleeps, 1 ClosePosition call, CLOSE_SETTLING_ASYNC does not increment ErrorStorm
+        //     and PM_ProcessStrategyExit suppresses duplicate close during settling window.
+        nb111.async_entry = false; nb111.async_close = true; nb111.sleep_calls = 0; nb111.close_calls = 0;
+        State_Init(StateConfig());
+        PM_ClearState();
+        PositionInfo pos111; pos111.Reset();
+        pos111.ticket = 11101; pos111.position_id = 11101; pos111.symbol = "EURUSD";
+        pos111.is_long = true; pos111.volume = 0.10; pos111.open_price = 1.10010; pos111.magic = TSB_MAGIC_BASE + 1;
+        ExitAdvice adv111; adv111.Reset(); adv111.reason = XR_Signal;
+        MarketSnapshot mkt111; Market_Snapshot("EURUSD", mkt111);
+        PMStepResult pmr111; pmr111.Reset();
+        RetInfo cr111_1, cr111_2;
+        {
+            CScopedAdapter sc111c(nb111);
+            cr111_1 = PM_ProcessStrategyExit(pos111, adv111, mkt111, false, pmr111);
+            cr111_2 = PM_ProcessStrategyExit(pos111, adv111, mkt111, false, pmr111);
+        }
+        bool async_close_ok = (cr111_1.code == RC_RETRYABLE && cr111_1.msg == "CLOSE_SETTLING_ASYNC" &&
+                               cr111_2.code == RC_SKIPPED && cr111_2.msg == "CLOSE_SETTLING_WAIT" &&
+                               nb111.close_calls == 1 && nb111.sleep_calls == 0 &&
+                               g_state_telemetry.consecutive_errors == 0);
+
+        // (d) Non-blocking mode: TIMEOUT/PRICE_OFF yield after 1 send, REQUOTE caps at 2 sends (0 sleeps, no spin).
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol111);
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        nb111.async_entry = false; nb111.async_close = false; nb111.sleep_calls = 0;
+        ExecReport r111d;
+        { CScopedAdapter sc111d(nb111); r111d = Exec_PlaceEntry(pol111, req111); }
+        bool async_to_ok = (r111d.ret.code != RC_OK && r111d.unknown_outcome &&
+                            g_env().send_calls == 1 && nb111.sleep_calls == 0);
+
+        g_env().send_calls = 0;
+        g_env().send_retcode_queue = { TRADE_RETCODE_PRICE_OFF, TRADE_RETCODE_PRICE_OFF };
+        nb111.sleep_calls = 0;
+        ExecReport r111e;
+        { CScopedAdapter sc111e(nb111); r111e = Exec_PlaceEntry(pol111, req111); }
+        bool async_off_ok = (r111e.ret.code == RC_RETRYABLE && g_env().send_calls == 1 && nb111.sleep_calls == 0);
+
+        g_env().send_calls = 0;
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE };
+        nb111.sleep_calls = 0;
+        ExecReport r111f;
+        { CScopedAdapter sc111f(nb111); r111f = Exec_PlaceEntry(pol111, req111); }
+        bool async_req_ok = (async_off_ok && r111f.ret.code == RC_RETRYABLE && g_env().send_calls == 2 && nb111.sleep_calls == 0);
+
+        ExecPolicy pol_reset111; pol_reset111.Reset();
+        Exec_SetPolicy(pol_reset111);
+        PM_ClearState();
+
+        ECheck(nb_inp_ok && async_entry_ok && async_close_ok && async_to_ok && async_req_ok,
+               "E2E-111: P2-02 non_blocking_poll=true runs 0 sleeps/0 spins, exempts CLOSE_SETTLING_ASYNC from ErrorStorm & wires input");
+    }
 }
 
 
@@ -5924,7 +6035,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 328
+    MIN_EXPECTED_CHECKS = 329
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False
