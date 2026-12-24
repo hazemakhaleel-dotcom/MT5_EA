@@ -6,6 +6,7 @@
 #define EXECUTION_RECONCILE_MQH
 
 #include "Execution.types.mqh"
+#include "../Platform/PlatformContract.mqh"
 #include "../Shared/TSB.util.mqh"
 #include "../Shared/TSB.logger.mqh"
 
@@ -240,32 +241,25 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
       double sl_at_defer = 0.0;
       double tp_at_defer = 0.0;
-      if(def_idx < 0 && idx < 0)
+      if(def_idx < 0)
         {
-         const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
-         if(u_idx >= 0)
+         bool can_bind_unresolved = (idx < 0);
+         if(!can_bind_unresolved && broker[b].sl <= 0.0 && broker[b].tp <= 0.0)
            {
-            def_idx = u_idx;
-            g_oms_deferred[def_idx].ticket   = pkey;
-            g_oms_deferred[def_idx].failures = 0;
-            g_oms_deferred_rev++;
-           }
-        }
-      else if(def_idx < 0 && broker[b].sl <= 0.0 && broker[b].tp <= 0.0)
-        {
-         // Only bind to an already-cached naked position if no newly adopted broker row matches the same key.
-         bool has_newer_adopted = false;
-         for(int nb = b + 1; nb < b_count; ++nb)
-           {
-            const ulong nb_key = TSB::PositionKey(broker[nb]);
-            if(broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
-               broker[nb].is_long == broker[b].is_long && Exec_FindCachedPosIndex(cache, nb_key) < 0)
+            // Only bind to an already-cached naked position if no newly adopted broker row matches the same key.
+            can_bind_unresolved = true;
+            for(int nb = b + 1; nb < b_count; ++nb)
               {
-               has_newer_adopted = true;
-               break;
+               const ulong nb_key = TSB::PositionKey(broker[nb]);
+               if(broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
+                  broker[nb].is_long == broker[b].is_long && Exec_FindCachedPosIndex(cache, nb_key) < 0)
+                 {
+                  can_bind_unresolved = false;
+                  break;
+                 }
               }
            }
-         if(!has_newer_adopted)
+         if(can_bind_unresolved)
            {
             const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
             if(u_idx >= 0)

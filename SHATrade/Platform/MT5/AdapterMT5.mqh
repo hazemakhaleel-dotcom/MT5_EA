@@ -8,6 +8,7 @@
 #include <Trade/Trade.mqh>
 #include "../../Core/Platform/PlatformContract.mqh"
 #include "../../Core/Shared/TSB.util.mqh"
+#include "../../Core/Shared/TSB.math.mqh"
 #include "../../Core/Shared/TSB.logger.mqh"
 #include "../../Core/Shared/TSB.persistence.mqh"
 
@@ -399,7 +400,7 @@ public:
          return(false);
 
       double point = 0.0;
-      if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || point <= 0.0)
+      if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || !TSB::IsFinite(point) || point <= 0.0)
          return(false);
 
       const ENUM_SYMBOL_TRADE_MODE trade_mode =
@@ -409,11 +410,11 @@ public:
       out.digits           = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
       out.point            = point;
       out.tick_size        = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-      if(out.tick_size <= 0.0)
+      if(!TSB::IsFinite(out.tick_size) || out.tick_size <= 0.0)
          out.tick_size = point;
       out.tick_value       = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
       out.tick_value_loss  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
-      if(out.tick_value_loss <= 0.0)
+      if(!TSB::IsFinite(out.tick_value_loss) || out.tick_value_loss <= 0.0)
          out.tick_value_loss = out.tick_value;
       out.contract_size    = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
       out.lot_step         = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
@@ -423,8 +424,13 @@ public:
       out.freeze_level_pts = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
       out.trading_allowed  = (trade_mode == SYMBOL_TRADE_MODE_FULL);
       out.expiration_time  = (datetime)SymbolInfoInteger(symbol, SYMBOL_EXPIRATION_TIME);
-      if(out.lot_step <= 0.0 || out.min_lot <= 0.0 || out.max_lot <= 0.0 ||
-         out.max_lot < out.min_lot || out.tick_value <= 0.0)
+      if(!TSB::IsFinite(out.lot_step) || out.lot_step <= 0.0 ||
+         !TSB::IsFinite(out.min_lot) || out.min_lot <= 0.0 ||
+         !TSB::IsFinite(out.max_lot) || out.max_lot <= 0.0 ||
+         out.max_lot < out.min_lot ||
+         !TSB::IsFinite(out.tick_value) || out.tick_value <= 0.0 ||
+         !TSB::IsFinite(out.tick_value_loss) || out.tick_value_loss <= 0.0 ||
+         !TSB::IsFinite(out.contract_size) || out.contract_size < 0.0)
          return(false);
       return(true);
      }

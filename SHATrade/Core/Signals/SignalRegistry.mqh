@@ -245,17 +245,10 @@ inline int Signals_FindEntries(const string symbol,
    return(out_count);
   }
 
-inline bool Signals_AdviseExit(const PositionInfo &pos,
-                               const Timeframe tf,
-                               const MarketSnapshot &mkt,
-                               ExitAdvice &out)
+inline int Signals_MaxExitRequiredBars()
   {
-   out.Reset();
-   const int n = ArraySize(g_exit_blocks);
-   if(n <= 0)
-      return(false);
-
    int max_bars = 0;
+   const int n = ArraySize(g_exit_blocks);
    for(int i = 0; i < n; ++i)
      {
       if(g_exit_blocks[i] == NULL || CheckPointer(g_exit_blocks[i]) == POINTER_INVALID)
@@ -264,11 +257,20 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
       if(req > max_bars)
          max_bars = req;
      }
+   return(max_bars);
+  }
 
-   Bar bars[];
-   bool have_bars = false;
-   if(max_bars > 0)
-      have_bars = Market_GetBars(pos.symbol, tf, max_bars, bars);
+inline bool Signals_AdviseExit(const PositionInfo &pos,
+                               const Timeframe tf,
+                               const MarketSnapshot &mkt,
+                               const Bar &shared_bars[],
+                               const bool have_shared_bars,
+                               ExitAdvice &out)
+  {
+   out.Reset();
+   const int n = ArraySize(g_exit_blocks);
+   if(n <= 0)
+      return(false);
 
    for(int i = 0; i < n; ++i)
      {
@@ -279,9 +281,9 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
       ExitAdvice adv;
       bool advised = false;
 
-      if(req <= 0 || have_bars)
+      if(req <= 0 || have_shared_bars)
         {
-         advised = g_exit_blocks[i].Evaluate(pos, tf, mkt, bars, adv);
+         advised = g_exit_blocks[i].Evaluate(pos, tf, mkt, shared_bars, adv);
         }
       else
         {
@@ -300,6 +302,19 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
      }
 
    return(false);
+  }
+
+inline bool Signals_AdviseExit(const PositionInfo &pos,
+                               const Timeframe tf,
+                               const MarketSnapshot &mkt,
+                               ExitAdvice &out)
+  {
+   Bar bars[];
+   bool have_bars = false;
+   const int max_bars = Signals_MaxExitRequiredBars();
+   if(max_bars > 0)
+      have_bars = Market_GetBars(pos.symbol, tf, max_bars, bars);
+   return(Signals_AdviseExit(pos, tf, mkt, bars, have_bars, out));
   }
 
 #endif // SIGNALREGISTRY_MQH

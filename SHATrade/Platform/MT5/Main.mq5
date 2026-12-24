@@ -151,6 +151,34 @@ bool ValidateInputs()
       return(false);
    if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0)
       return(false);
+   if(!TSB::IsFinite(INP_ExecMaxSpreadPts) || INP_ExecMaxSpreadPts < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PMMaxSpreadForTrail) || INP_PMMaxSpreadForTrail < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_StateMaxDailyDDPct) || INP_StateMaxDailyDDPct < 0.0 || INP_StateMaxDailyDDPct > 100.0)
+      return(false);
+   if(!TSB::IsFinite(INP_StateMaxTotalDDPct) || INP_StateMaxTotalDDPct < 0.0 || INP_StateMaxTotalDDPct > 100.0)
+      return(false);
+   if(INP_MarketMaxStaleSec < 0)
+      return(false);
+   if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
+      return(false);
+   if(!TSB::IsFinite(INP_EntryStopATRMult) || INP_EntryStopATRMult < 0.0 ||
+      (INP_EntryEnableEMA && INP_EntryStopATRMult <= 0.0))
+      return(false);
+   if(!TSB::IsFinite(INP_EntryTakeATRMult) || INP_EntryTakeATRMult < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PMBETriggerR) || INP_PMBETriggerR < 0.0 ||
+      !TSB::IsFinite(INP_PMBEBufferPts) || INP_PMBEBufferPts < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailFixedPts) || INP_PMTrailFixedPts < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailATRMult) || INP_PMTrailATRMult < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailPercent) || INP_PMTrailPercent < 0.0 ||
+      !TSB::IsFinite(INP_PMMinMovePoints) || INP_PMMinMovePoints < 0.0)
+      return(false);
+   if((INP_PMTrailMode == PM_TRAIL_FIXED && INP_PMTrailFixedPts <= 0.0) ||
+      (INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRMult <= 0.0) ||
+      (INP_PMTrailMode == PM_TRAIL_PERCENT && INP_PMTrailPercent <= 0.0))
+      return(false);
    if((INP_EntryEnableEMA || INP_ExitEnableEMACross) && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
       return(false);
    if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||

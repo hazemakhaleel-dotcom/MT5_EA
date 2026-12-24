@@ -409,6 +409,12 @@ inline bool PM_Step(const string symbol,
    if(cfg.trail.mode == PM_TRAIL_ATR && cfg.trail_atr_period > 0)
       atr_value = PM_GetCachedATR(symbol, tf, cfg.trail_atr_period);
 
+   Bar shared_exit_bars[];
+   bool have_shared_exit_bars = false;
+   const int max_exit_bars = Signals_MaxExitRequiredBars();
+   if(max_exit_bars > 0 && symbol != "")
+      have_shared_exit_bars = Market_GetBars(symbol, tf, max_exit_bars, shared_exit_bars);
+
    for(int i = 0; i < np; ++i)
      {
       bool skip_trail = false;
@@ -466,7 +472,8 @@ inline bool PM_Step(const string symbol,
 
       // 4. Strategy exit / reverse advice (takes precedence over trailing and still runs while bracket waits).
       ExitAdvice adv;
-      if(Signals_AdviseExit(positions[i], tf, mkt, adv) && adv.exit_now)
+      const bool use_shared_bars = (have_shared_exit_bars && positions[i].symbol == symbol);
+      if(Signals_AdviseExit(positions[i], tf, mkt, shared_exit_bars, use_shared_bars, adv) && adv.exit_now)
         {
          PM_ProcessStrategyExit(positions[i], adv, mkt, cfg.allow_hedging, res);
          continue;

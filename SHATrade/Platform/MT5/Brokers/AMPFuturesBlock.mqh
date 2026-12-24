@@ -276,16 +276,30 @@ public:
         {
          PositionInfo pos[];
          const int np = m_inner.GetOpenPositions(req.symbol, 0, false, pos);
+         int match_count = 0;
+         int match_idx   = -1;
+         int exact_idx   = -1;
          for(int i = 0; i < np; ++i)
            {
             if(pos[i].is_long != req_long || pos[i].magic != req.magic)
                continue;
-            pos_key     = TSB::PositionKey(pos[i]);
-            pos_ticket  = pos[i].ticket;
-            pos_vol     = pos[i].volume;
-            pos_is_long = pos[i].is_long;
-            pos_magic   = pos[i].magic;
-            break;
+            if(out.order_ticket > 0 &&
+               (pos[i].ticket == out.order_ticket || TSB::PositionKey(pos[i]) == out.order_ticket))
+              {
+               exact_idx = i;
+               break;
+              }
+            match_count++;
+            match_idx = i;
+           }
+         const int chosen = (exact_idx >= 0 ? exact_idx : (match_count == 1 ? match_idx : -1));
+         if(chosen >= 0)
+           {
+            pos_key     = TSB::PositionKey(pos[chosen]);
+            pos_ticket  = pos[chosen].ticket;
+            pos_vol     = pos[chosen].volume;
+            pos_is_long = pos[chosen].is_long;
+            pos_magic   = pos[chosen].magic;
            }
         }
 
@@ -433,7 +447,7 @@ public:
       for(int p = 0; p < np; ++p)
          tp_matched[p] = false;
 
-      const bool kill_active = State_IsKillActive();
+      const bool suppress_tp_replace = (State_IsKillActive() || State_HasHealth((uint)HF_ErrorStorm));
       for(int i = 0; i < no; ++i)
         {
          if(!AMP_IsTPOrderComment(orders[i].comment))
@@ -487,7 +501,7 @@ public:
                   Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
                              orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
                  }
-               else if(side_ok && !kill_active)
+               else if(side_ok && !suppress_tp_replace)
                  {
                   TickInfo tick;
                   const bool tick_ok = m_inner.GetTick(out[match_idx].symbol, tick) && tick.valid;

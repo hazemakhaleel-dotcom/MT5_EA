@@ -312,7 +312,9 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    double equity = 0.0, balance = 0.0, margin_free = 0.0;
    const bool acc_ok = Platform_GetAccountInfo(equity, balance, margin_free);
-   if(acc_ok && TSB::IsFinite(equity) && equity > 0.0)
+   const bool valid_blowup_eq = (connected && TSB::IsFinite(balance) && balance > 0.0 &&
+                                 (equity < 0.0 || (equity == 0.0 && recon.open_positions > 0)));
+   if(acc_ok && TSB::IsFinite(equity) && (equity > 0.0 || valid_blowup_eq))
       State_UpdateAccount(equity, server_now);
 
    // 3. Snapshot market data & log tick latency transitions (edge-triggered).
@@ -497,6 +499,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                  signals[i].strength_0_100, signals[i].strategy_tag));
      }
 
+   if(!acc_ok)
+     {
+      Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=NO_ACCOUNT_INFO", sym));
+      return(true);
+     }
+
    RiskContext rc;
    Risk_Bootstrap(rc,
                   g_kernel_cfg.risk_per_trade_pct,
@@ -507,8 +515,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                   g_kernel_cfg.max_volume_cap,
                   g_kernel_cfg.require_integer_volume,
                   g_kernel_cfg.round_turn_cost_per_lot,
-                  (acc_ok ? equity : -1.0),
-                  (acc_ok ? margin_free : -1.0));
+                  equity,
+                  margin_free);
    OrderIntent intents[];
    EntrySignal risk_retry_signals[];
    const int intent_cnt = Risk_BuildIntents(rc, signals, magic_base, intents, risk_retry_signals);

@@ -240,20 +240,6 @@ inline int Market_MinuteOfDay(const datetime ts)
    return((int)(sod / 60));
   }
 
-inline bool Market_InCustomSessionWindow(const datetime now)
-  {
-   if(!g_market_cfg.use_session_filter || now <= 0)
-      return(true);
-   return(Market_InMinuteRange(Market_MinuteOfDay(Market_AdjustedTime(now)), g_sched_start_m, g_sched_end_m));
-  }
-
-inline bool Market_InDailyBreak(const datetime now)
-  {
-   if(!g_market_cfg.use_daily_break || now <= 0)
-      return(false);
-   return(Market_InMinuteRange(Market_MinuteOfDay(Market_AdjustedTime(now)), g_sched_brk_start_m, g_sched_brk_end_m));
-  }
-
 inline void Market_EvalSchedule(const datetime now,
                                 const bool broker_open,
                                 bool &out_session_open,

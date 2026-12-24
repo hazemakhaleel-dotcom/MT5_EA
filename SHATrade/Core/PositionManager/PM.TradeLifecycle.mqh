@@ -213,11 +213,12 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
 inline RetInfo PM_RearmEmergencyClose(const ulong ticket,
                                       const string sym,
                                       const int fails,
-                                      bool &emergency_closed)
+                                      bool &emergency_closed,
+                                      const string reason = "BRACKET_REARM_EXHAUSTED")
   {
    emergency_closed = true;
-   Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-              sym, ticket, fails));
+   Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=%s",
+              sym, ticket, fails, reason));
    RetInfo close_ret = Exec_ClosePosition(ticket, sym);
    if(close_ret.code == RC_OK)
       State_RecordExit(0.0);
@@ -258,15 +259,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      {
       const bool sl_breached = (sl > 0.0 && ((pos.is_long && mkt.bid <= sl) || (!pos.is_long && mkt.ask >= sl)));
       if(sl_breached)
-        {
-         emergency_closed = true;
-         Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu reason=BRACKET_SL_BREACHED",
-                    sym, ticket));
-         RetInfo close_ret = Exec_ClosePosition(ticket, sym);
-         if(close_ret.code == RC_OK)
-            State_RecordExit(0.0);
-         return(close_ret);
-        }
+         return(PM_RearmEmergencyClose(ticket, sym, pos.bracket_rearm_failures, emergency_closed, "BRACKET_SL_BREACHED"));
       // If only TP was surpassed in profit, attach SL-only to protect the winning position.
       if(sl > 0.0 && tp > 0.0)
         {
