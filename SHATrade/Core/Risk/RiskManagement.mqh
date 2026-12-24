@@ -183,6 +183,13 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
+   if(!TSB::IsFinite(rc.min_stop_pts) || rc.min_stop_pts < 0.0 ||
+      !TSB::IsFinite(rc.min_rr) || rc.min_rr < 0.0 ||
+      !TSB::IsFinite(rc.max_volume_cap) || rc.max_volume_cap < 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(decision);
+     }
    // Compare minimum stop distance in active user distance units (points vs ticks).
    const double dist_unit     = TSB::DistanceUnit(meta, rc.distance_unit);
    const double min_stop_dist = rc.min_stop_pts * dist_unit;
@@ -326,6 +333,13 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
    if(decision.ret.code != RC_OK)
       return(decision);
 
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0)
+     {
+      decision.lots        = 0.0;
+      decision.risk_amount = 0.0;
+      decision.ret         = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(decision);
+     }
    if(rc.max_margin_usage_pct > 0.0)
      {
       if(!TSB::IsFinite(rc.margin_free) || rc.margin_free <= 0.0)
@@ -458,6 +472,8 @@ inline int Risk_BuildIntents(const RiskContext &rc,
    int count     = 0;
    int retry_cnt = 0;
    RiskContext live_rc = rc;
+   if(!TSB::IsFinite(rc.max_margin_usage_pct) || rc.max_margin_usage_pct < 0.0)
+      return(0);
    double remaining_budget = (rc.max_margin_usage_pct > 0.0
                               ? MathMax(0.0, rc.margin_free * (rc.max_margin_usage_pct * 0.01))
                               : -1.0);

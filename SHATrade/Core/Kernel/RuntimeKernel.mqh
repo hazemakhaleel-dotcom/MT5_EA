@@ -78,7 +78,7 @@ inline StateLoadStatus Kernel_LoadState(const datetime now)
    return(st);
   }
 
-inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const EntrySignal &cand)
+inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const EntrySignal &cand, const bool overwrite = true)
   {
    for(int i = 0; i < sig_count; ++i)
      {
@@ -86,7 +86,8 @@ inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const Ent
          signals[i].side == cand.side &&
          signals[i].strategy_tag == cand.strategy_tag)
         {
-         signals[i] = cand;
+         if(overwrite)
+            signals[i] = cand;
          return;
         }
      }
@@ -484,7 +485,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
             if(tp_dist > 0.0)
                rs.tp_price = TSB::NormalizePrice(r_long ? (live_px + tp_dist) : (live_px - tp_dist), mkt.meta.tick_size, mkt.meta.digits);
            }
-         Kernel_MergeSignal(signals, sig_count, rs);
+         Kernel_MergeSignal(signals, sig_count, rs, false);
         }
       ArrayResize(g_kernel_retry_signals, 0);
      }
@@ -587,6 +588,9 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    for(int i = 0; i < approved_count; ++i)
      {
+      if(State_IsKillActive() || State_IsPaused() || State_HasHealth((uint)HF_ErrorStorm))
+         break;
+
       ExecRequest req;
       req.sig        = approved[i].sig;
       req.lots       = approved[i].sizing.lots;
@@ -600,9 +604,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       req.expiration = (approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
 
       ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
-      State_RecordExec(report.ret);
-      if(report.ret.code == RC_OK && report.bracket_status == BRK_FAILED)
-         State_RecordError(RetMake(RC_RETRYABLE, report.ret.last_error, "BRACKET_UNVERIFIED"));
+      State_RecordExec(report.ret, report.bracket_status != BRK_FAILED);
       if(!report.unknown_outcome &&
          (report.ret.code == RC_RETRYABLE ||
           report.ret.msg == "SPREAD_TOO_WIDE" ||

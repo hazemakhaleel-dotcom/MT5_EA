@@ -175,6 +175,13 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    SymbolMeta fresh;
    if(!Platform_GetSymbolMeta(symbol, fresh))
       return(false);
+   if(!TSB::IsFinite(fresh.point) || fresh.point <= 0.0 ||
+      !TSB::IsFinite(fresh.lot_step) || fresh.lot_step <= 0.0 ||
+      !TSB::IsFinite(fresh.min_lot) || fresh.min_lot <= 0.0 ||
+      !TSB::IsFinite(fresh.max_lot) || (fresh.max_lot > 0.0 && (fresh.max_lot + 1e-12) < fresh.min_lot) ||
+      !TSB::IsFinite(fresh.tick_size) || fresh.tick_size < 0.0 ||
+      !TSB::IsFinite(fresh.tick_value) || fresh.tick_value < 0.0)
+      return(false);
 
    if(idx < 0)
      {
@@ -375,7 +382,7 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
       else
         {
          const long age = (long)server_now - (long)tick.time;
-         if(age > (long)g_market_cfg.max_stale_sec)
+         if(age > (long)g_market_cfg.max_stale_sec || age < -(long)g_market_cfg.max_stale_sec)
             stale = true;
         }
      }

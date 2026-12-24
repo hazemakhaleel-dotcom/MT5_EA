@@ -199,6 +199,11 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       g_kernel_last_saved_peak = st.peak_equity;
       g_kernel_last_save_time  = now;
      }
+   else
+     {
+      Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
+      g_kernel_last_save_time = now;
+     }
   }
 
 inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
@@ -217,8 +222,10 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       return(SLS_MISSING);
    const string key = StateStore_MakeKey(symbol, magic_base);
    string payload = "";
-   if(!StateStore_Load(key, payload) || payload == "")
+   if(!StateStore_Load(key, payload))
       return(SLS_MISSING);
+   if(payload == "")
+      return(SLS_CORRUPT);
 
    string lines[];
    const int nlines = StringSplit(payload, '\n', lines);

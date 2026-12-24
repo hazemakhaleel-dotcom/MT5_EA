@@ -683,6 +683,11 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "TERMINAL_STOPPED");
          return(out.ret);
         }
+      if(req.side != ES_Long && req.side != ES_Short)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_SIDE");
+         return(out.ret);
+        }
 
       m_trade.SetExpertMagicNumber(req.magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
@@ -781,6 +786,7 @@ public:
       if(!PositionSelectByTicket(ticket))
          return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
+      m_trade.SetExpertMagicNumber((ulong)PositionGetInteger(POSITION_MAGIC));
       ResetLastError();
       const bool sent = m_trade.PositionModify(ticket, sl, tp);
       const uint retcode = m_trade.ResultRetcode();
@@ -843,6 +849,7 @@ public:
       if(!OrderSelect(ticket))
          return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
 
+      m_trade.SetExpertMagicNumber((ulong)OrderGetInteger(ORDER_MAGIC));
       ResetLastError();
       const bool sent = m_trade.OrderDelete(ticket);
       const uint retcode = m_trade.ResultRetcode();
@@ -1039,7 +1046,7 @@ public:
       const uint written = FileWriteString(h, payload);
       FileFlush(h);
       FileClose(h);
-      if(StringLen(payload) > 0 && written == 0)
+      if(StringLen(payload) > 0 && written < (uint)StringLen(payload))
         {
          FileDelete(tmp_path);
          return(false);
@@ -1057,7 +1064,7 @@ public:
          return(false);
       const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI);
       if(h == INVALID_HANDLE)
-         return(false);
+         return(true);
       string out = "";
       bool first = true;
       while(!FileIsEnding(h))
@@ -1077,7 +1084,10 @@ public:
      {
       if(key == "")
          return(false);
+      const string tmp_path = "state/" + key + ".tmp";
       const string dat_path = "state/" + key + ".dat";
+      if(FileIsExist(tmp_path))
+         FileDelete(tmp_path);
       if(!FileIsExist(dat_path))
          return(true);
       return(FileDelete(dat_path));

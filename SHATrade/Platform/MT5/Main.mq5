@@ -149,7 +149,20 @@ bool ValidateInputs()
       return(false);
    if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
       return(false);
-   if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0)
+   if(INP_KernelUseTimer && INP_KernelTimerMs <= 0)
+      return(false);
+   if(INP_ExecMaxRetries < 0 || INP_ExecRetryBackoffMs < 0 ||
+      INP_ExecMaxDeviationPts < 0 || INP_ExecFillPollMs < 0)
+      return(false);
+   if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
+      return(false);
+   if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
+      return(false);
+   if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
+      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0)
+      return(false);
+   if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
+      INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
       return(false);
    if(!TSB::IsFinite(INP_ExecMaxSpreadPts) || INP_ExecMaxSpreadPts < 0.0)
       return(false);
@@ -185,6 +198,13 @@ bool ValidateInputs()
       !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 ||
       !TSB::IsFinite(INP_AMPMinMarginPerCtr) || INP_AMPMinMarginPerCtr < 0.0))
       return(false);
+   if(INP_AMPEnable && INP_AMPApplyMarginCutoff)
+     {
+      const int amp_cut = Market_ParseHHMM(INP_AMPEntryCutoff, -1);
+      const int amp_flt = Market_ParseHHMM(INP_AMPFlatten, -1);
+      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
+         return(false);
+     }
    return(true);
   }
 

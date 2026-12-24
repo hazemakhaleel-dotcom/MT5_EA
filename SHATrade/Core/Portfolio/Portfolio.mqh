@@ -7,6 +7,7 @@
 
 #include "../Risk/Risk.types.mqh"
 #include "../Shared/TSB.types.mqh"
+#include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
 struct PortfolioState
@@ -167,10 +168,16 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
    const int    total_existing = ArraySize(existing) + ArraySize(pending);
    const int    base_open      = MathMax(ps.open_positions, total_existing);
+   if(!TSB::IsFinite(ps.max_total_open_risk_pct) || ps.max_total_open_risk_pct < 0.0)
+     {
+      Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=RISK_CAP_NON_FINITE", n, n));
+      return(0);
+     }
    const bool   risk_cap_on    = (ps.max_total_open_risk_pct > 0.0);
    if(risk_cap_on)
      {
-      if(ps.account_equity <= 0.0)
+      if(!TSB::IsFinite(ps.account_equity) || ps.account_equity <= 0.0 ||
+         !TSB::IsFinite(ps.open_risk_amount) || ps.open_risk_amount < 0.0)
         {
          Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=NO_EQUITY_FOR_RISK_CAP", n, n));
          return(0);
@@ -208,7 +215,9 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
      {
       const int idx = order[k];
       if((ps.max_concurrent > 0 && (base_open + approved_count) >= ps.max_concurrent) ||
-         intents[idx].sizing.ret.code != RC_OK || intents[idx].sizing.lots <= 0.0 ||
+         intents[idx].sizing.ret.code != RC_OK ||
+         !TSB::IsFinite(intents[idx].sizing.lots) || intents[idx].sizing.lots <= 0.0 ||
+         !TSB::IsFinite(intents[idx].sizing.risk_amount) || intents[idx].sizing.risk_amount < 0.0 ||
          (intents[idx].sig.side != ES_Long && intents[idx].sig.side != ES_Short))
         {
          pruned_count++;

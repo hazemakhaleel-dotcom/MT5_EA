@@ -232,6 +232,11 @@ public:
          return(false);
         }
 
+      // Do not consume once_per_bar on an invalid/zero quote; allow the next valid tick on this bar to fire.
+      if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
+         mkt.bid <= 0.0 || mkt.ask <= 0.0)
+         return(false);
+
       out_sig.symbol         = symbol;
       out_sig.strategy_tag   = "EMA_CROSS";
       out_sig.order_kind     = OK_Market;
@@ -345,7 +350,8 @@ public:
       out_adv.exit_now     = true;
       out_adv.strategy_tag = "EMA_CROSS";
 
-      if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+      if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid ||
+         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) || mkt.bid <= 0.0 || mkt.ask <= 0.0)
         {
          out_adv.reason = XR_Signal;
          return(true);

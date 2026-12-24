@@ -325,10 +325,16 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(req.lots <= 0.0)
+   if(!TSB::IsFinite(req.lots) || req.lots <= 0.0)
      {
       report.ret = RetMake(RC_FATAL, 0, "INVALID_VOLUME");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_VOLUME", req.sig.symbol));
+      return(report);
+     }
+   if(!TSB::IsFinite(req.sl) || req.sl < 0.0 || !TSB::IsFinite(req.tp) || req.tp < 0.0)
+     {
+      report.ret = RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_BRACKET_PRICE", req.sig.symbol));
       return(report);
      }
 
@@ -351,6 +357,12 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    const bool      is_long         = (req.sig.side == ES_Long);
    const OrderKind o_kind          = Exec_ResolveOrderKind(req.sig);
    const bool      is_pending      = Exec_IsPendingOrderKind(o_kind);
+   if(is_pending && (!TSB::IsFinite(req.price) || req.price <= 0.0))
+     {
+      report.ret = RetMake(RC_FATAL, 0, "INVALID_PENDING_PRICE");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_PENDING_PRICE", req.sig.symbol));
+      return(report);
+     }
    const double    norm_sl         = (req.sl > 0.0 ? TSB::NormalizePrice(req.sl, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
    const double    norm_tp         = (req.tp > 0.0 ? TSB::NormalizePrice(req.tp, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
    const double    norm_pending_px = (is_pending ? TSB::NormalizePrice(req.price, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
@@ -365,6 +377,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    const bool has_bracket = (norm_sl > 0.0 || norm_tp > 0.0);
    bool defer_bracket = false;
+   bool defer_sl      = false;
+   bool defer_tp      = false;
    if(!is_pending && has_bracket)
      {
       const BracketCheckResult bchk = Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, mkt);
@@ -375,7 +389,17 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                     req.sig.symbol, norm_sl, norm_tp));
          return(report);
         }
-      defer_bracket = (bchk == BRK_CHK_DEFER);
+      if(bchk == BRK_CHK_DEFER)
+        {
+         defer_bracket = true;
+         defer_sl = (norm_sl > 0.0 && Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, mkt) != BRK_CHK_OK);
+         defer_tp = (norm_tp > 0.0 && Exec_CheckBracketGeometry(is_long, 0.0, norm_tp, mkt) != BRK_CHK_OK);
+         if(!defer_sl && !defer_tp)
+           {
+            defer_sl = (norm_sl > 0.0);
+            defer_tp = (norm_tp > 0.0);
+           }
+        }
      }
 
    // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
@@ -444,8 +468,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       send.price        = is_pending
                           ? norm_pending_px
                           : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
-      send.sl           = (defer_bracket ? 0.0 : norm_sl);
-      send.tp           = (defer_bracket ? 0.0 : norm_tp);
+      send.sl           = (defer_sl ? 0.0 : norm_sl);
+      send.tp           = (defer_tp ? 0.0 : norm_tp);
       send.deviation    = Exec_DeviationToBrokerPoints(pol.deviation_pts, mkt.meta, pol.distance_unit);
       send.magic        = req.magic;
       send.comment      = req.comment;
@@ -571,6 +595,8 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
 
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+   if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0)
+      return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
    double norm_sl = sl;
    double norm_tp = tp;
@@ -649,11 +675,14 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
       if(last.code == RC_OK)
         {
          Exec_MarkDirty();
-         // P0/P1-6: Poll briefly for async close settlement before declaring partial close.
+         // P0/P1-6: Poll up to fill_poll_ms for async close settlement before declaring partial close.
          bool still_open = false;
          double rem_vol  = 0.0;
-         const int settle_polls = (g_exec_policy.fill_poll_ms > 0 ? 4 : 1);
-         for(int sp = 0; sp < settle_polls; ++sp)
+         const int max_settle_polls = (g_exec_policy.fill_poll_ms > 0
+                                       ? MathMax(4, MathMin(40, (g_exec_policy.fill_poll_ms + 49) / 50))
+                                       : 1);
+         const ulong settle_start_ms = Platform_GetTickCountMs();
+         for(int sp = 0; sp < max_settle_polls; ++sp)
            {
             PositionInfo rem[];
             const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
@@ -677,8 +706,18 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                orig_volume = rem_vol;
                break;
               }
-            if(sp + 1 < settle_polls && g_exec_policy.retry_backoff_ms > 0)
-               Platform_SleepMs((uint)MathMin(50, g_exec_policy.retry_backoff_ms));
+            if(sp + 1 >= max_settle_polls || g_exec_policy.fill_poll_ms <= 0)
+               break;
+            const ulong elapsed_ms = Platform_GetTickCountMs() - settle_start_ms;
+            if(elapsed_ms >= (ulong)g_exec_policy.fill_poll_ms)
+               break;
+            if(g_exec_policy.retry_backoff_ms > 0)
+              {
+               const ulong rem_ms = (ulong)g_exec_policy.fill_poll_ms - elapsed_ms;
+               const uint  step_ms = (uint)MathMin((ulong)MathMin(50, g_exec_policy.retry_backoff_ms), rem_ms);
+               if(step_ms > 0)
+                  Platform_SleepMs(step_ms);
+              }
            }
 
          had_retryable_close = true;

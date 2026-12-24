@@ -263,14 +263,23 @@ public:
       bool   pos_is_long  = req_long;
       ulong  pos_magic    = req.magic;
 
+      bool pos_resolved = false;
       PositionInfo matched;
-      if(pos_key > 0 && FindPositionByKey(req.symbol, pos_key, matched) && matched.is_long == req_long)
+      if(pos_key > 0 && FindPositionByKey(req.symbol, pos_key, matched))
         {
-         pos_key     = TSB::PositionKey(matched);
-         pos_ticket  = matched.ticket;
-         pos_vol     = matched.volume;
-         pos_is_long = matched.is_long;
-         pos_magic   = matched.magic;
+         if(matched.is_long == req_long)
+           {
+            pos_key      = TSB::PositionKey(matched);
+            pos_ticket   = matched.ticket;
+            pos_vol      = matched.volume;
+            pos_is_long  = matched.is_long;
+            pos_magic    = matched.magic;
+            pos_resolved = true;
+           }
+         else
+           {
+            pos_key = 0;
+           }
         }
       else if(pos_key == 0)
         {
@@ -295,15 +304,16 @@ public:
          const int chosen = (exact_idx >= 0 ? exact_idx : (match_count == 1 ? match_idx : -1));
          if(chosen >= 0)
            {
-            pos_key     = TSB::PositionKey(pos[chosen]);
-            pos_ticket  = pos[chosen].ticket;
-            pos_vol     = pos[chosen].volume;
-            pos_is_long = pos[chosen].is_long;
-            pos_magic   = pos[chosen].magic;
+            pos_key      = TSB::PositionKey(pos[chosen]);
+            pos_ticket   = pos[chosen].ticket;
+            pos_vol      = pos[chosen].volume;
+            pos_is_long  = pos[chosen].is_long;
+            pos_magic    = pos[chosen].magic;
+            pos_resolved = true;
            }
         }
 
-      if(pos_key == 0 || pos_vol <= 0.0)
+      if(!pos_resolved || pos_key == 0 || pos_vol <= 0.0)
          return(MakeTPDeferred(r, out));
 
       bool canceled_any = false;
@@ -533,7 +543,7 @@ public:
                  }
               }
            }
-         else if((!filter_magic || TSB::IsOwnedMagic(orders[i].magic, magic_base)) &&
+         else if(magic_base > 0 && TSB::IsOwnedMagic(orders[i].magic, magic_base) &&
                  CanMutateSymbol(orders[i].symbol))
            {
             PositionInfo orphan_pos;

@@ -26,7 +26,7 @@ namespace TSB
 
    inline bool IsOwnedMagic(const ulong magic, const ulong base = TSB_MAGIC_BASE)
      {
-      return(magic >= base && magic < (base + TSB_MAGIC_SPAN));
+      return(magic >= base && (magic - base) < (ulong)TSB_MAGIC_SPAN);
      }
 
    // Returns invariant position identifier when available (NETTING-safe), falling back to ticket.

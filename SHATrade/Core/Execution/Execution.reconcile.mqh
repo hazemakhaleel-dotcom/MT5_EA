@@ -495,10 +495,16 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
    if(symbol == "" || (desired_sl <= 0.0 && desired_tp <= 0.0))
       return;
 
-   int def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
-   if(def_idx < 0)
+   int def_idx = ArraySize(g_oms_deferred);
+   if(def_idx >= 64)
      {
-      def_idx = ArraySize(g_oms_deferred);
+      // Cap deferred tracking table to prevent unbounded growth; reuse oldest unresolved slot if full.
+      def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
+      if(def_idx < 0)
+         return;
+     }
+   else
+     {
       ArrayResize(g_oms_deferred, def_idx + 1);
       g_oms_deferred[def_idx].Reset();
      }

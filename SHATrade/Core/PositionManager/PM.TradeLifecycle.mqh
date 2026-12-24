@@ -249,6 +249,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
+   if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
+      mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
+      return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
+
    double sl = pos.desired_sl;
    double tp = pos.desired_tp;
    bool   tp_dropped_in_profit = false;
@@ -345,6 +349,19 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             applied_sl = sl;
             Exec_SyncCachedSL(pkey, sl);
             Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+           }
+         else if(sl_mod.code == RC_KILL_ACTIVE)
+           {
+            return(sl_mod);
+           }
+         else if(sl_mod.code != RC_SKIPPED)
+           {
+            Kernel_Log("PM_REARM_SL_ONLY_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
+                       sym, ticket, TSB::RCToString(sl_mod.code), sl_mod.msg));
+            Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
+            if(next_failures >= limit)
+               return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
+            return(sl_mod);
            }
         }
      }

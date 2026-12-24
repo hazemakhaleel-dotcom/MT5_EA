@@ -19,8 +19,11 @@ $ErrorActionPreference = "Stop"
 
 function Resolve-MetaEditor {
     param([string]$ExplicitPath)
-    if ($ExplicitPath -and (Test-Path -LiteralPath $ExplicitPath)) {
-        return (Resolve-Path -LiteralPath $ExplicitPath).Path
+    if ($ExplicitPath) {
+        if (Test-Path -LiteralPath $ExplicitPath) {
+            return (Resolve-Path -LiteralPath $ExplicitPath).Path
+        }
+        throw "Explicit MetaEditorPath not found: $ExplicitPath"
     }
     $candidates = @(
         "C:\Program Files\MetaTrader 5\metaeditor64.exe",
@@ -38,8 +41,11 @@ function Resolve-MetaEditor {
 
 function Resolve-IncludeRoot {
     param([string]$ExplicitRoot, [string]$EditorExe)
-    if ($ExplicitRoot -and (Test-Path -LiteralPath (Join-Path $ExplicitRoot "Include\Trade\Trade.mqh"))) {
-        return (Resolve-Path -LiteralPath $ExplicitRoot).Path
+    if ($ExplicitRoot) {
+        if (Test-Path -LiteralPath (Join-Path $ExplicitRoot "Include\Trade\Trade.mqh")) {
+            return (Resolve-Path -LiteralPath $ExplicitRoot).Path
+        }
+        throw "Explicit IncludeRoot does not contain Include\Trade\Trade.mqh: $ExplicitRoot"
     }
     $editorDir = Split-Path -Parent $EditorExe
     $portableMql5 = Join-Path $editorDir "MQL5"
