@@ -821,6 +821,8 @@ public:
 
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_CLOSE_LOCAL_FAIL"));
+      if(retcode == TRADE_RETCODE_POSITION_CLOSED)
+         return(RetMake(RC_SKIPPED, (int)retcode, "POSITION_ALREADY_CLOSED"));
 
       return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
      }

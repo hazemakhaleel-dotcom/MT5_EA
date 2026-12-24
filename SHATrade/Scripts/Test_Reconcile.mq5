@@ -7,22 +7,7 @@
 #include "../Core/Execution/ExecutionOMS.mqh"
 #include "../Core/State/StateManager.mqh"
 
-static int g_passed = 0;
-static int g_failed = 0;
-
-void Check(const bool cond, const string name)
-  {
-   if(cond)
-     {
-      g_passed++;
-      Print("[PASS] ", name);
-     }
-   else
-     {
-      g_failed++;
-      Print("[FAIL] ", name);
-     }
-  }
+#include "TestHarness.mqh"
 
 void OnStart()
   {

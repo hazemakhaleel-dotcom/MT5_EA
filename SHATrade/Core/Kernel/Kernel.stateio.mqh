@@ -126,6 +126,24 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
    return(payload);
   }
 
+inline bool Kernel_PeakWriteThrottled(const double peak_diff, const datetime now)
+  {
+   const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
+   const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
+   return(peak_diff < min_delta && !time_due);
+  }
+
+inline void Kernel_CommitSavedRevs(const ulong s_rev, const ulong p_rev, const ulong d_rev,
+                                   const datetime entry_bar, const datetime no_reentry_bar)
+  {
+   g_kernel_saved_state_rev      = s_rev;
+   g_kernel_saved_pm_rev         = p_rev;
+   g_kernel_saved_def_rev        = d_rev;
+   g_kernel_saved_entry_bar      = entry_bar;
+   g_kernel_saved_no_reentry_bar = no_reentry_bar;
+   g_kernel_saved_revs_valid     = true;
+  }
+
 inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const string symbol,
                                  const ulong magic_base,
@@ -150,12 +168,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       no_reentry_bar == g_kernel_saved_no_reentry_bar)
      {
       const double peak_diff = MathAbs(cur_peak - g_kernel_last_saved_peak);
-      if(peak_diff <= 1e-6)
-         return;
-      // Throttle PEAK_EQ-only disk writes during trending equity runs (10s or 0.1% jump).
-      const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
-      const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
-      if(peak_diff < min_delta && !time_due)
+      if(peak_diff <= 1e-6 || Kernel_PeakWriteThrottled(peak_diff, now))
          return;
      }
 
@@ -168,26 +181,9 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
 
    if(!force && !core_changed)
      {
-      if(!peak_changed)
+      if(!peak_changed || Kernel_PeakWriteThrottled(peak_diff, now))
         {
-         g_kernel_saved_state_rev      = cur_state_rev;
-         g_kernel_saved_pm_rev         = cur_pm_rev;
-         g_kernel_saved_def_rev        = cur_def_rev;
-         g_kernel_saved_entry_bar      = last_entry_bar;
-         g_kernel_saved_no_reentry_bar = no_reentry_bar;
-         g_kernel_saved_revs_valid     = true;
-         return;
-        }
-      const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
-      const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
-      if(peak_diff < min_delta && !time_due)
-        {
-         g_kernel_saved_state_rev      = cur_state_rev;
-         g_kernel_saved_pm_rev         = cur_pm_rev;
-         g_kernel_saved_def_rev        = cur_def_rev;
-         g_kernel_saved_entry_bar      = last_entry_bar;
-         g_kernel_saved_no_reentry_bar = no_reentry_bar;
-         g_kernel_saved_revs_valid     = true;
+         Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
          return;
         }
      }
@@ -195,18 +191,13 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const string body_no_crc = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
    const uint   crc         = Kernel_StateFNV1a(body_no_crc);
    const string payload     = body_no_crc + StringFormat("CRC=%u\nEND=1\n", crc);
-   const string key     = StateStore_MakeKey(symbol, magic_base);
+   const string key         = StateStore_MakeKey(symbol, magic_base);
    if(StateStore_Save(key, payload))
      {
-      g_kernel_saved_state_rev      = cur_state_rev;
-      g_kernel_saved_pm_rev         = cur_pm_rev;
-      g_kernel_saved_def_rev        = cur_def_rev;
-      g_kernel_saved_entry_bar      = last_entry_bar;
-      g_kernel_saved_no_reentry_bar = no_reentry_bar;
-      g_kernel_saved_revs_valid     = true;
-      g_kernel_last_saved_core      = core;
-      g_kernel_last_saved_peak  = st.peak_equity;
-      g_kernel_last_save_time   = now;
+      Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
+      g_kernel_last_saved_core = core;
+      g_kernel_last_saved_peak = st.peak_equity;
+      g_kernel_last_save_time  = now;
      }
   }
 

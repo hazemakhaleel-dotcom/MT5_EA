@@ -678,9 +678,10 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                break;
               }
             if(sp + 1 < settle_polls && g_exec_policy.retry_backoff_ms > 0)
-               Platform_SleepMs(MathMin(50, g_exec_policy.retry_backoff_ms));
+               Platform_SleepMs((uint)MathMin(50, g_exec_policy.retry_backoff_ms));
            }
 
+         had_retryable_close = true;
          last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
          if(attempt >= max_attempts)
             return(RetMake(RC_FATAL, 0, "PARTIAL_CLOSE_INCOMPLETE"));

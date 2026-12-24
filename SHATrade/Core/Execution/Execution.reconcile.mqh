@@ -118,6 +118,7 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
    const int nd = ArraySize(g_oms_deferred);
    int write = 0;
    bool mutated = false;
+   const datetime now_t = Platform_GetServerTime();
    for(int i = 0; i < nd; ++i)
      {
       bool keep = false;
@@ -128,8 +129,6 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
       else
         {
          g_oms_deferred[i].prune_ticks++;
-         mutated = true;
-         const datetime now_t = Platform_GetServerTime();
          if(g_oms_deferred[i].created_time <= 0 && now_t > 0)
             g_oms_deferred[i].created_time = now_t;
          if(g_oms_deferred[i].created_time > 0 && now_t > 0)

@@ -63,6 +63,28 @@ inline void Risk_Bootstrap(RiskContext &ctx,
   }
 
 // Pure, unit-testable order validation and sizing using supplied SymbolMeta.
+inline bool Risk_CalcStopRiskPerLot(const double stop_dist,
+                                    const SymbolMeta &meta,
+                                    const double rt_cost_per_lot,
+                                    double &out_risk_per_lot,
+                                    double &out_tick_val)
+  {
+   out_risk_per_lot = 0.0;
+   out_tick_val     = 0.0;
+   if(!TSB::IsFinite(stop_dist) || stop_dist <= 0.0 || !TSB::IsFinite(rt_cost_per_lot) || rt_cost_per_lot < 0.0)
+      return(false);
+   const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double tick_val  = (TSB::IsFinite(meta.tick_value_loss) && meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
+   if(!TSB::IsFinite(tick_size) || tick_size <= 0.0 || !TSB::IsFinite(tick_val) || tick_val <= 0.0)
+      return(false);
+   const double rpl = ((stop_dist / tick_size) * tick_val) + rt_cost_per_lot;
+   if(!TSB::IsFinite(rpl) || rpl <= 0.0)
+      return(false);
+   out_risk_per_lot = rpl;
+   out_tick_val     = tick_val;
+   return(true);
+  }
+
 inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
                                               const EntrySignal &sig,
                                               const SymbolMeta &meta)
@@ -170,16 +192,19 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
-   const double tick_val      = (TSB::IsFinite(meta.tick_value_loss) && meta.tick_value_loss > 0.0
-                                 ? meta.tick_value_loss : meta.tick_value);
-   if(!TSB::IsFinite(tick_val) || tick_val <= 0.0)
+   if(!TSB::IsFinite(rc.round_turn_cost_per_lot) || rc.round_turn_cost_per_lot < 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(decision);
+     }
+   const double rt_cost = rc.round_turn_cost_per_lot;
+   double risk_per_lot = 0.0, tick_val = 0.0;
+   if(!Risk_CalcStopRiskPerLot(stop_distance, meta, rt_cost, risk_per_lot, tick_val))
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "RISK_ZERO");
       return(decision);
      }
-   const double rt_cost       = MathMax(0.0, rc.round_turn_cost_per_lot);
    const double ticks_to_stop = stop_distance / tick_size;
-   const double risk_per_lot  = (ticks_to_stop * tick_val) + rt_cost;
 
    if(tp > 0.0)
      {
@@ -260,12 +285,11 @@ inline double Risk_CalcStopRiskAmount(const double volume,
    const bool loss_side = (is_long ? (sl_px < open_px) : (sl_px > open_px));
    if(!loss_side)
       return(0.0);
-   const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-   const double tick_val  = (TSB::IsFinite(meta.tick_value_loss) && meta.tick_value_loss > 0.0 ? meta.tick_value_loss : meta.tick_value);
-   if(!TSB::IsFinite(tick_size) || tick_size <= 0.0 || !TSB::IsFinite(tick_val) || tick_val <= 0.0)
-      return(-1.0);
    const double stop_dist = MathAbs(open_px - sl_px);
-   const double risk_amt  = volume * (((stop_dist / tick_size) * tick_val) + MathMax(0.0, rt_cost_per_lot));
+   double risk_per_lot = 0.0, tick_val = 0.0;
+   if(!Risk_CalcStopRiskPerLot(stop_dist, meta, MathMax(0.0, rt_cost_per_lot), risk_per_lot, tick_val))
+      return(-1.0);
+   const double risk_amt = volume * risk_per_lot;
    return(TSB::IsFinite(risk_amt) ? risk_amt : -1.0);
   }
 

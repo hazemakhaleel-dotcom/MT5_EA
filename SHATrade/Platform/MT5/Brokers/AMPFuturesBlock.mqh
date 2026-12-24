@@ -424,7 +424,7 @@ public:
          return(np);
 
       OrderInfo orders[];
-      const int no = m_inner.GetOpenOrders("", 0, false, orders);
+      const int no = m_inner.GetOpenOrders(symbol_filter, 0, false, orders);
       if(no <= 0)
          return(np);
 

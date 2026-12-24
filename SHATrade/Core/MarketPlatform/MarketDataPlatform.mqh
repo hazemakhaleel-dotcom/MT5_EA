@@ -56,6 +56,7 @@ static Timeframe          g_bar_cache_tf          = TF_CURRENT;
 static datetime           g_bar_cache_bar0_time   = 0;
 static bool               g_bar_cache_cycle_fresh = false;
 static Bar                g_bar_cache_bars[];
+static Bar                g_live_bar_buf[];
 static bool               g_cycle_mode_valid      = false;
 static AccountMarginMode  g_cycle_mode            = AM_Netting;
 static bool               g_cycle_bar0_valid      = false;
@@ -450,10 +451,9 @@ inline bool Market_GetBars(const string symbol,
       g_bar_cache_bar0_time == cur_bar0 &&
       ArraySize(g_bar_cache_bars) >= bars_count)
      {
-      Bar live[];
-      if(Platform_CopyBars(symbol, tf, 1, live) && ArraySize(live) >= 1 && live[0].time == cur_bar0)
+      if(Platform_CopyBars(symbol, tf, 1, g_live_bar_buf) && ArraySize(g_live_bar_buf) >= 1 && g_live_bar_buf[0].time == cur_bar0)
         {
-         g_bar_cache_bars[0]     = live[0];
+         g_bar_cache_bars[0]     = g_live_bar_buf[0];
          g_bar_cache_cycle_fresh = g_cycle_cache_active;
          ArrayResize(out, bars_count);
          for(int i = 0; i < bars_count; ++i)

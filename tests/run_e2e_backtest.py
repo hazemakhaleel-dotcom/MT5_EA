@@ -643,6 +643,39 @@ struct CDummyBreakoutStrategy : public IStrategy {
     IExitSignalBlock*  ExitBlock() override  { return GetPointer(m_exit); }
 };
 
+struct CMemStateStore : public IStateStore {
+    std::map<string, string> kv;
+    bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
+    bool Load(const string key, string& payload) override {
+        auto it = kv.find(key); if (it == kv.end()) return false;
+        payload = it->second; return true;
+    }
+    bool Remove(const string key) override { return kv.erase(key) > 0; }
+};
+
+struct CAuditLogSink : public ILogSink {
+    int hits = 0;
+    bool Open(const string, const bool) override { return true; }
+    void Write(const string, const string, const string ev, const string) override {
+        if (ev == "NAKED_POSITION_AUDIT") hits++;
+    }
+    void Close() override {}
+};
+
+struct CAlwaysLongEntry : public IEntrySignalBlock {
+    string tag;
+    CAlwaysLongEntry(const string t = "ALWAYS_LONG") : tag(t) {}
+    string Name() override { return tag; }
+    int RequiredBars() override { return 0; }
+    void Reset() override {}
+    bool Evaluate(const string sym, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
+        o.Reset(); o.symbol = sym; o.side = ES_Long; o.order_kind = OK_Market;
+        o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
+        o.strength_0_100 = 80; o.strategy_tag = tag;
+        return true;
+    }
+};
+
 static void RunScenarios() {
     std::printf("[SCENARIO] Running 86 E2E Kernel stress, regression & portability scenarios...\n");
 
@@ -3344,7 +3377,9 @@ static void RunScenarios() {
     {
         struct CTimeoutFillDecorator : public CPlatformAdapterDecorator {
             bool fill_on_timeout = true;
+            int send_count = 0;
             RetInfo SendOrder(const SendRequest& req, SendResult& out) override {
+                send_count++;
                 if (fill_on_timeout) {
                     MockPos mp; mp.ticket = g_env().next_ticket++; mp.position_id = mp.ticket;
                     mp.symbol = req.symbol; mp.type = (req.side == ES_Long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL);
@@ -3372,8 +3407,9 @@ static void RunScenarios() {
         bool rec_ok = (rep_rec.ret.code == RC_OK && !rep_rec.unknown_outcome && g_env().positions.size() == 1);
         g_env().positions.clear(); Exec_ClearCache();
         dec62.fill_on_timeout = false;
+        dec62.send_count = 0;
         ExecReport rep_unk = Exec_PlaceEntry(ep62, req62);
-        bool unk_ok = (rep_unk.ret.code == RC_RETRYABLE && rep_unk.unknown_outcome && g_env().positions.empty());
+        bool unk_ok = (rep_unk.ret.code == RC_RETRYABLE && rep_unk.unknown_outcome && dec62.send_count == 1);
         Platform_SetAdapter(orig62);
         ECheck(rec_ok && unk_ok,
                "E2E-62: P0-1 final-attempt TIMEOUT recovers fill when present and marks unknown_outcome when absent");
@@ -3399,18 +3435,9 @@ static void RunScenarios() {
 
     // 64. P0-4 Regression: Corrupt state file (bad CRC) latches STATE_CORRUPT_QUARANTINED Kill and preserves file on disk.
     {
-        struct CMemStore64 : public IStateStore {
-            std::map<string, string> kv;
-            bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
-            bool Load(const string key, string& payload) override {
-                auto it = kv.find(key); if (it == kv.end()) return false;
-                payload = it->second; return true;
-            }
-            bool Remove(const string key) override { return kv.erase(key) > 0; }
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().is_tester = 0;
-        CMemStore64 st64; StateStore_Set(&st64);
+        CMemStateStore st64; StateStore_Set(&st64);
         string skey64 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
         string bad_payload = "VER=1\nPEAK_EQ=15000.000000\nCRC=12345\nEND=1\n";
         st64.kv[skey64] = bad_payload;
@@ -3493,31 +3520,12 @@ static void RunScenarios() {
 
     // 68. P1-6 Regression: LAST_ENTRY_BAR persists across restart and blocks duplicate same-bar entry.
     {
-        struct CMemStore68 : public IStateStore {
-            std::map<string, string> kv;
-            bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
-            bool Load(const string key, string& payload) override {
-                auto it = kv.find(key); if (it == kv.end()) return false;
-                payload = it->second; return true;
-            }
-            bool Remove(const string key) override { return kv.erase(key) > 0; }
-        };
-        struct CAlwaysLong68 : public IEntrySignalBlock {
-            string Name() override { return "ALWAYS_LONG_68"; }
-            int RequiredBars() override { return 0; }
-            void Reset() override {}
-            bool Evaluate(const string s, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
-                o.Reset(); o.symbol = s; o.side = ES_Long; o.order_kind = OK_Market;
-                o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
-                o.strength_0_100 = 80; o.strategy_tag = "ALWAYS_LONG_68";
-                return true;
-            }
-        };
+        // Reuses shared CMemStateStore & CAlwaysLongEntry
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().is_tester = 0;
         datetime bt68 = 1735689600; SetCrossBars(bt68, true);
-        CMemStore68 st68; StateStore_Set(&st68);
-        Signals_ClearAll(); CAlwaysLong68 sig68; Signals_RegisterEntry(&sig68);
+        CMemStateStore st68; StateStore_Set(&st68);
+        Signals_ClearAll(); CAlwaysLongEntry sig68("ALWAYS_LONG_68"); Signals_RegisterEntry(&sig68);
         KernelConfig kc68; kc68.Reset();
         kc68.symbol = "EURUSD"; kc68.timeframe = TF_H1; kc68.persist_state = true;
         kc68.entry_on_new_bar_only = true; kc68.portfolio_max_concurrent = 4; kc68.portfolio_max_per_symbol = 4;
@@ -3614,14 +3622,7 @@ static void RunScenarios() {
     // 72. P0-3 Regression: Unresolved deferred bracket expires by wall-clock (30s) separate from failures,
     //     and PM_Step emits edge-triggered NAKED_POSITION_AUDIT for owned sl==0 without deferral.
     {
-        struct CAuditSink72 : public ILogSink {
-            int audit_hits = 0;
-            bool Open(const string, const bool) override { return true; }
-            void Write(const string, const string, const string ev, const string) override {
-                if (ev == "NAKED_POSITION_AUDIT") audit_hits++;
-            }
-            void Close() override {}
-        };
+        // Reuses shared CAuditLogSink
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
         datetime t72 = 1735689600; g_env().server_time = t72;
@@ -3643,7 +3644,7 @@ static void RunScenarios() {
         bool expired_after_30s = (d72c.size() == 0);
 
         // Edge-triggered NAKED_POSITION_AUDIT on owned sl==0 without deferred bracket
-        CAuditSink72 sink72; Logger_SetSink(&sink72); Logger_Init("T72", true);
+        CAuditLogSink sink72; Logger_SetSink(&sink72); Logger_Init("T72", true);
         MockPos mp72; mp72.ticket = 7201; mp72.position_id = 7201; mp72.symbol = "EURUSD";
         mp72.type = POSITION_TYPE_BUY; mp72.volume = 0.10; mp72.open_price = 1.10000;
         mp72.sl = 0.0; mp72.tp = 1.10500; mp72.magic = TSB_MAGIC_BASE + 1;
@@ -3655,7 +3656,7 @@ static void RunScenarios() {
         PM_Step("EURUSD", TF_H1, m72, g_env().server_time, pmc72, res72);
         PM_Step("EURUSD", TF_H1, m72, g_env().server_time + 1, pmc72, res72);
         Logger_Deinit(); Logger_ClearSink();
-        ECheck(init_def && kept_before_30s && expired_after_30s && sink72.audit_hits == 1,
+        ECheck(init_def && kept_before_30s && expired_after_30s && sink72.hits == 1,
                "E2E-72: P0-3 unresolved defer expires by 30s clock (not failures) & NAKED_POSITION_AUDIT logs once");
     }
 
@@ -3749,17 +3750,7 @@ static void RunScenarios() {
                 return CPlatformAdapterDecorator::GetSymbolMeta(sym, out);
             }
         };
-        struct CAlwaysLong76 : public IEntrySignalBlock {
-            string Name() override { return "ALWAYS_76"; }
-            int RequiredBars() override { return 0; }
-            void Reset() override {}
-            bool Evaluate(const string s, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
-                o.Reset(); o.symbol = s; o.side = ES_Long; o.order_kind = OK_Market;
-                o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
-                o.strength_0_100 = 80; o.strategy_tag = "ALWAYS_76";
-                return true;
-            }
-        };
+        // Reuses shared CAlwaysLongEntry
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         datetime bt76 = 1735689600; SetCrossBars(bt76, true);
         MockPos mp76; mp76.ticket = 7601; mp76.position_id = 7601; mp76.symbol = "MYSTERY_SYM";
@@ -3768,7 +3759,7 @@ static void RunScenarios() {
         g_env().positions.push_back(mp76);
         IPlatformAdapter *orig76 = g_platform_adapter;
         CMissingMeta76 dec76; dec76.SetInner(orig76); Platform_SetAdapter(GetPointer(dec76));
-        Signals_ClearAll(); CAlwaysLong76 sig76; Signals_RegisterEntry(&sig76);
+        Signals_ClearAll(); CAlwaysLongEntry sig76("ALWAYS_76"); Signals_RegisterEntry(&sig76);
         KernelConfig kc76; kc76.Reset();
         kc76.symbol = "EURUSD"; kc76.timeframe = TF_H1; kc76.persist_state = false;
         kc76.portfolio_max_open_risk_pct = 5.0; kc76.portfolio_max_concurrent = 4;
@@ -3861,20 +3852,9 @@ static void RunScenarios() {
         bool unknown_not_closed = m79.broker_session_open;
 
         // Verify same-bar retry cap stops at 3 retries on persistent REQUOTE
-        struct CAlways79 : public IEntrySignalBlock {
-            string Name() override { return "CAP_79"; }
-            int RequiredBars() override { return 0; }
-            void Reset() override {}
-            bool Evaluate(const string s, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
-                o.Reset(); o.symbol = s; o.side = ES_Long; o.order_kind = OK_Market;
-                o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
-                o.strength_0_100 = 80; o.strategy_tag = "CAP_79";
-                return true;
-            }
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         datetime bt79 = 1735689600; SetCrossBars(bt79, true);
-        Signals_ClearAll(); CAlways79 sig79; Signals_RegisterEntry(&sig79);
+        Signals_ClearAll(); CAlwaysLongEntry sig79("CAP_79"); Signals_RegisterEntry(&sig79);
         KernelConfig kc79; kc79.Reset();
         kc79.symbol = "EURUSD"; kc79.timeframe = TF_H1; kc79.persist_state = false; kc79.start_paused = false;
         kc79.entry_on_new_bar_only = true; kc79.exec_pol.max_retries = 0;
@@ -3918,7 +3898,7 @@ static void RunScenarios() {
     {
         MqlDateTime dt81;
         TimeToStruct((datetime)1735689600, dt81); // 2025-01-01 00:00:00 UTC
-        bool doy_one_based = (dt81.year == 2025 && dt81.mon == 1 && dt81.day == 1 && dt81.day_of_year == 1);
+        bool doy_zero_based = (dt81.year == 2025 && dt81.mon == 1 && dt81.day == 1 && dt81.day_of_year == 0);
 
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         MockPos mp81; mp81.ticket = 8101; mp81.position_id = 8101; mp81.symbol = "EURUSD";
@@ -3960,25 +3940,24 @@ static void RunScenarios() {
         RetInfo rm_missing = Platform_ModifyPosition(999999, 1.09800, 1.10500);
         bool missing_mod_fails = (rm_missing.code != RC_OK);
 
-        ECheck(doy_one_based && forced_done_applies && missing_mod_fails &&
+        bool sav_en_ema = INP_EntryEnableEMA, sav_ex_ema = INP_ExitEnableEMACross;
+        int sav_fe = INP_EntryFastEMA, sav_se = INP_EntrySlowEMA;
+        INP_EntryEnableEMA = false; INP_ExitEnableEMACross = true;
+        INP_EntryFastEMA = 20; INP_EntrySlowEMA = 10;
+        bool bad_exit_ema = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_EntryEnableEMA = sav_en_ema; INP_ExitEnableEMACross = sav_ex_ema;
+        INP_EntryFastEMA = sav_fe; INP_EntrySlowEMA = sav_se;
+
+        ECheck(doy_zero_based && forced_done_applies && missing_mod_fails && bad_exit_ema &&
                bad_ema && bad_mrg && bad_off && bad_mult && bad_nan_risk && bad_neg_rr && bad_neg_or,
-               "E2E-81: shim 1-based day_of_year, forced DONE PositionModify & full ValidateInputs NaN/range matrix");
+               "E2E-81: shim 0-based day_of_year, forced DONE PositionModify & full ValidateInputs NaN/range matrix");
     }
 
     // 82. Review Fix Regression: LAST_ENTRY_BAR dirty-save without rev bump, missing CRC rejected as SLS_CORRUPT,
     //     and FLATTEN_LATCH persisted across restart while broker_closed.
     {
-        struct CMemStore82 : public IStateStore {
-            std::map<string, string> kv;
-            bool Save(const string key, const string payload) override { kv[key] = payload; return true; }
-            bool Load(const string key, string& payload) override {
-                auto it = kv.find(key); if (it == kv.end()) return false;
-                payload = it->second; return true;
-            }
-            bool Remove(const string key) override { return kv.erase(key) > 0; }
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        CMemStore82 st82; StateStore_Set(&st82);
+        CMemStateStore st82; StateStore_Set(&st82);
         Kernel_ResetStateSaveCache();
         StateConfig sc82; sc82.Reset();
         State_Init(sc82, 10000.0, g_env().server_time);
@@ -4015,17 +3994,9 @@ static void RunScenarios() {
     // 83. Review Fix Regression: Multi-position NAKED_POSITION_AUDIT logs once per ticket (no ping-pong spam),
     //     and Exec_PlaceEntry preserves unknown_outcome=true when attempt 1 timed out and attempt 2 aborted pre-send.
     {
-        struct CAuditSink83 : public ILogSink {
-            int hits = 0;
-            bool Open(const string, const bool) override { return true; }
-            void Write(const string, const string, const string ev, const string) override {
-                if (ev == "NAKED_POSITION_AUDIT") hits++;
-            }
-            void Close() override {}
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
-        CAuditSink83 sink83; Logger_SetSink(&sink83); Logger_Init("T83", true);
+        CAuditLogSink sink83; Logger_SetSink(&sink83); Logger_Init("T83", true);
         MockPos p83a; p83a.ticket = 8301; p83a.position_id = 8301; p83a.symbol = "EURUSD";
         p83a.type = POSITION_TYPE_BUY; p83a.volume = 0.10; p83a.open_price = 1.10000; p83a.sl = 0.0; p83a.magic = TSB_MAGIC_BASE + 1;
         MockPos p83b = p83a; p83b.ticket = 8302; p83b.position_id = 8302;
@@ -4073,8 +4044,11 @@ static void RunScenarios() {
 
         SymbolMeta m_inf; Platform_GetSymbolMeta("EURUSD", m_inf);
         m_inf.tick_size = pinf;
-        SizingDecision d_inf = Risk_BuildOrderWithMeta(rc84, s84, m_inf); // falls back to meta.point, sane lots <= 1.0
-        bool inf_ts_safe = (d_inf.ret.code == RC_OK && d_inf.lots <= 0.60);
+        SizingDecision d_inf = Risk_BuildOrderWithMeta(rc84, s84, m_inf); // falls back to meta.point -> 100/(200+4) floored = 0.49
+        RiskContext rc84_rt = rc84; rc84_rt.round_turn_cost_per_lot = qnan;
+        SizingDecision d_rt_nan = Risk_BuildOrderWithMeta(rc84_rt, s84, m_inf);
+        bool inf_ts_safe = (d_inf.ret.code == RC_OK && MathAbs(d_inf.lots - 0.49) < 1e-6 &&
+                            d_rt_nan.ret.code == RC_SKIPPED && d_rt_nan.ret.msg == "RISK_NON_FINITE");
 
         rc84.margin_free = qnan;
         SizingDecision d_m_nan = Risk_BuildOrder(rc84, s84);
@@ -4128,30 +4102,19 @@ static void RunScenarios() {
         g_env().orders.push_back(mo85);
         g_env().cancel_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
         RetInfo cl85 = Platform_ClosePosition(8501, 20);
-        bool amp_closed_and_retried = (cl85.code == RC_OK && g_env().positions.empty() && g_env().orders.empty());
+        bool amp_closed_and_retried = (cl85.code == RC_OK && g_env().positions.empty() && g_env().orders.empty() && g_env().cancel_calls == 2);
         AMP_Unbind();
         ECheck(snap_spread_zero && math_overflow_ok && amp_closed_and_retried,
                "E2E-85: NaN quote spread=0, TSB overflow/NaN Clamp safe, AMP ClosePosition retries stuck TP cancel post-close");
     }
 
     // 86. Review Fix Regression: Multi-strategy same-bar retry cap counts retry passes (not per-signal),
-    //     and Exec_ClosePosition returns PARTIAL_CLOSE_REMAINING when partial close leaves volume.
+    //     and Exec_ClosePosition escalates PARTIAL_CLOSE_INCOMPLETE and recovers POSITION_ALREADY_CLOSED after partial close.
     {
-        struct CMulti86 : public IEntrySignalBlock {
-            string t; CMulti86(string s) : t(s) {}
-            string Name() override { return t; }
-            int RequiredBars() override { return 0; }
-            void Reset() override {}
-            bool Evaluate(const string s, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
-                o.Reset(); o.symbol = s; o.side = ES_Long; o.order_kind = OK_Market;
-                o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
-                o.strength_0_100 = 80; o.strategy_tag = t; return true;
-            }
-        };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         SetCrossBars(g_env().server_time, true);
         Signals_ClearAll();
-        CMulti86 s1("M86_A"), s2("M86_B"), s3("M86_C");
+        CAlwaysLongEntry s1("M86_A"), s2("M86_B"), s3("M86_C");
         Signals_RegisterEntry(&s1); Signals_RegisterEntry(&s2); Signals_RegisterEntry(&s3);
         KernelConfig kc86; kc86.Reset();
         kc86.symbol = "EURUSD"; kc86.timeframe = TF_H1; kc86.persist_state = false; kc86.start_paused = false;
@@ -4181,8 +4144,17 @@ static void RunScenarios() {
         RetInfo cr86 = Exec_ClosePosition(8601, "EURUSD");
         bool partial_rem = (cr86.code == RC_FATAL && cr86.msg == "PARTIAL_CLOSE_INCOMPLETE" &&
                             g_env().positions.size() == 1 && MathAbs(g_env().positions[0].volume - 0.50) < 1e-6);
-        ECheck(pos_t1 == 0 && pos_t2 == 3 && partial_rem,
-               "E2E-86: multi-strategy retry cap counts passes (3 strategies retry together) & partial close escalates PARTIAL_CLOSE_INCOMPLETE");
+        // Now verify partial close followed by POSITION_ALREADY_CLOSED on retry recovers as CLOSE_RECOVERED
+        g_env().positions.clear();
+        mp86.ticket = 8602; mp86.position_id = 8602; mp86.volume = 1.00;
+        g_env().positions.push_back(mp86);
+        ep86.max_retries = 1; ep86.retry_backoff_ms = 0; Exec_SetPolicy(ep86);
+        g_env().partial_close_once = true;
+        g_env().close_retcode_queue = { TRADE_RETCODE_DONE, TRADE_RETCODE_POSITION_CLOSED };
+        RetInfo cr86b = Exec_ClosePosition(8602, "EURUSD");
+        bool partial_rec = (cr86b.code == RC_OK && cr86b.msg == "CLOSE_RECOVERED");
+        ECheck(pos_t1 == 0 && pos_t2 == 3 && partial_rem && partial_rec,
+               "E2E-86: multi-strategy retry passes, PARTIAL_CLOSE_INCOMPLETE & partial-close CLOSE_RECOVERED");
     }
 }
 

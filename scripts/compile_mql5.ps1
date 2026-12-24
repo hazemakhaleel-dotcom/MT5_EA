@@ -102,7 +102,13 @@ foreach ($src in $targets) {
         if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
 
         $argList = "/compile:`"$src`" /inc:`"$mql5Root`" /log:`"$log`""
-        $proc = Start-Process -FilePath $metaEditor -ArgumentList $argList -Wait -PassThru -NoNewWindow
+        $proc = Start-Process -FilePath $metaEditor -ArgumentList $argList -PassThru -NoNewWindow
+        if (-not $proc.WaitForExit(120000)) {
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            Write-Host "[MQL5 FAIL] $rel (MetaEditor timed out after 120s)" -ForegroundColor Red
+            $failed++
+            continue
+        }
 
         $logText = Read-MetaEditorLog -LogPath $log
         $errors = -1

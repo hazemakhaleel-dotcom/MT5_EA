@@ -7,22 +7,7 @@
 #include "../Strategies/EMACross/EMACrossStrategy.mqh"
 #include "../Strategies/Common/MaxHoldExit.mqh"
 
-static int g_passed = 0;
-static int g_failed = 0;
-
-void Check(const bool cond, const string name)
-  {
-   if(cond)
-     {
-      g_passed++;
-      Print("[PASS] ", name);
-     }
-   else
-     {
-      g_failed++;
-      Print("[FAIL] ", name);
-     }
-  }
+#include "TestHarness.mqh"
 
 // Helper: build a synthetic series-ordered crossover bar array (bars[0]=newest).
 void BuildCrossBars(const datetime base_bar,

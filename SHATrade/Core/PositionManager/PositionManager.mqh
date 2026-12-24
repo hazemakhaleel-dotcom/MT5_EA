@@ -370,7 +370,7 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(true);
      }
-   if(State_HasHealth((uint)HF_ErrorStorm) && Exec_HasOpenExposure(symbol))
+   if(State_HasHealth((uint)HF_ErrorStorm) && has_exposure)
      {
       if(!broker_closed)
          PM_ExecuteForcedWithBackoff(symbol, XR_ErrorStorm, "ERROR_STORM", clock_now);
@@ -411,20 +411,19 @@ inline bool PM_Step(const string symbol,
 
    for(int i = 0; i < np; ++i)
      {
-      PositionInfo pos = positions[i];
       bool skip_trail = false;
 
       // P0-3: Edge-triggered per-ticket audit warning if an owned position is naked without deferred tracking.
-      const ulong audit_key = TSB::PositionKey(pos);
-      if(!pos.bracket_deferred && pos.sl <= 0.0 && !PM_HasNakedAuditKey(audit_key))
+      const ulong audit_key = TSB::PositionKey(positions[i]);
+      if(!positions[i].bracket_deferred && positions[i].sl <= 0.0 && !PM_HasNakedAuditKey(audit_key))
         {
          PM_RecordNakedAuditKey(audit_key);
          Kernel_Log("NAKED_POSITION_AUDIT", StringFormat("sym=%s ticket=%llu magic=%llu",
-                    pos.symbol, pos.ticket, pos.magic));
+                    positions[i].symbol, positions[i].ticket, positions[i].magic));
         }
 
       // 3. Deferred bracket re-arming (still allow Strategy Exits below if re-arm is waiting).
-      if(pos.bracket_deferred)
+      if(positions[i].bracket_deferred)
         {
          if(State_IsKillActive())
            {
@@ -434,7 +433,7 @@ inline bool PM_Step(const string symbol,
             break;
            }
          bool emergency_closed = false;
-         RetInfo rearm_ret = PM_RearmBrackets(pos, mkt, clock_now,
+         RetInfo rearm_ret = PM_RearmBrackets(positions[i], mkt, clock_now,
                                               cfg.max_bracket_retries,
                                               cfg.rearm_interval_sec,
                                               emergency_closed);
@@ -454,8 +453,7 @@ inline bool PM_Step(const string symbol,
             res.rearms_executed++;
             ReconcileReport rep;
             Exec_Reconcile(rep);
-            pos.bracket_deferred = false;
-            // P0-5: Never trail on the stale pre-rearm pos copy (pos.sl/tp are pre-rearm, often 0.0).
+            // P0-5: Never trail on the stale pre-rearm snapshot (sl/tp are pre-rearm, often 0.0).
             skip_trail = true;
            }
          else
@@ -468,9 +466,9 @@ inline bool PM_Step(const string symbol,
 
       // 4. Strategy exit / reverse advice (takes precedence over trailing and still runs while bracket waits).
       ExitAdvice adv;
-      if(Signals_AdviseExit(pos, tf, mkt, adv) && adv.exit_now)
+      if(Signals_AdviseExit(positions[i], tf, mkt, adv) && adv.exit_now)
         {
-         PM_ProcessStrategyExit(pos, adv, mkt, cfg.allow_hedging, res);
+         PM_ProcessStrategyExit(positions[i], adv, mkt, cfg.allow_hedging, res);
          continue;
         }
 
@@ -486,11 +484,11 @@ inline bool PM_Step(const string symbol,
          break;
         }
 
-      const int t_idx = PM_GetOrCreateTrackIndex(pos);
-      PMTrailDecision dec = PM_ComputeNextSL(pos, mkt, atr_value, cfg.trail, g_pm_tracks[t_idx], clock_now);
+      const int t_idx = PM_GetOrCreateTrackIndex(positions[i]);
+      PMTrailDecision dec = PM_ComputeNextSL(positions[i], mkt, atr_value, cfg.trail, g_pm_tracks[t_idx], clock_now);
       if(dec.should_modify)
         {
-         RetInfo mod_ret = Exec_AttachOrModify(pos.ticket, pos.symbol, dec.new_sl, dec.new_tp);
+         RetInfo mod_ret = Exec_AttachOrModify(positions[i].ticket, positions[i].symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
             g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
@@ -500,7 +498,7 @@ inline bool PM_Step(const string symbol,
             res.worked = true;
             State_RecordSuccess();
             Kernel_Log("PM_TRAIL_MOVE", StringFormat("sym=%s ticket=%llu old_sl=%.5f new_sl=%.5f",
-                       pos.symbol, pos.ticket, pos.sl, dec.new_sl));
+                       positions[i].symbol, positions[i].ticket, positions[i].sl, dec.new_sl));
             ReconcileReport rep;
             Exec_Reconcile(rep);
            }
@@ -510,11 +508,11 @@ inline bool PM_Step(const string symbol,
             // Enforce a minimum 5s failure backoff even when modify_throttle_sec == 0.
             g_pm_tracks[t_idx].last_modify_time = (cfg.trail.modify_throttle_sec > 0 ? clock_now : (clock_now + 5));
             g_pm_tracks_rev++;
-            if(pos.sl <= 0.0)
+            if(positions[i].sl <= 0.0)
                State_RecordError(mod_ret);
             else
                Kernel_Log("PM_TRAIL_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
-                          pos.symbol, pos.ticket, TSB::RCToString(mod_ret.code), mod_ret.msg));
+                          positions[i].symbol, positions[i].ticket, TSB::RCToString(mod_ret.code), mod_ret.msg));
            }
         }
       else if(dec.skip_reason == PM_SKIP_SPREAD ||
@@ -528,7 +526,7 @@ inline bool PM_Step(const string symbol,
            {
             g_pm_tracks[t_idx].last_skip_reason = dec.skip_reason;
             Kernel_Log("PM_TRAIL_SKIP", StringFormat("sym=%s ticket=%llu reason=%s",
-                       pos.symbol, pos.ticket, PM_SkipToString(dec.skip_reason)));
+                       positions[i].symbol, positions[i].ticket, PM_SkipToString(dec.skip_reason)));
            }
         }
      }
