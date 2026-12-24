@@ -21,6 +21,7 @@ static bool     g_kernel_saved_revs_valid      = false;
 static string   g_kernel_last_saved_core       = "";
 static double   g_kernel_last_saved_peak       = 0.0;
 static datetime g_kernel_last_save_time        = 0;
+static datetime g_kernel_last_save_fail_time   = 0;
 static ulong    g_kernel_state_serialize_count = 0;
 
 inline void Kernel_ResetStateSaveCache()
@@ -34,6 +35,7 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_saved_core       = "";
    g_kernel_last_saved_peak       = 0.0;
    g_kernel_last_save_time        = 0;
+   g_kernel_last_save_fail_time   = 0;
    g_kernel_state_serialize_count = 0;
   }
 
@@ -160,6 +162,11 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const double   cur_peak      = State_PeakEquity();
    const datetime now           = Platform_GetServerTime();
 
+   if(!force && g_kernel_last_save_fail_time > 0 && now > 0 &&
+      ((long)now - (long)g_kernel_last_save_fail_time) >= 0 &&
+      ((long)now - (long)g_kernel_last_save_fail_time) < 10)
+      return;
+
    if(!force && g_kernel_saved_revs_valid &&
       cur_state_rev == g_kernel_saved_state_rev &&
       cur_pm_rev == g_kernel_saved_pm_rev &&
@@ -195,14 +202,15 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    if(StateStore_Save(key, payload))
      {
       Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
-      g_kernel_last_saved_core = core;
-      g_kernel_last_saved_peak = st.peak_equity;
-      g_kernel_last_save_time  = now;
+      g_kernel_last_saved_core     = core;
+      g_kernel_last_saved_peak     = st.peak_equity;
+      g_kernel_last_save_time      = now;
+      g_kernel_last_save_fail_time = 0;
      }
    else
      {
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
-      g_kernel_last_save_time = now;
+      g_kernel_last_save_fail_time = now;
      }
   }
 

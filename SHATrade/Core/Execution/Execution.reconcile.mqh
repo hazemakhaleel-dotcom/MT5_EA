@@ -501,7 +501,11 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
       // Cap deferred tracking table to prevent unbounded growth; reuse oldest unresolved slot if full.
       def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
       if(def_idx < 0)
+        {
+         Kernel_Log("DEFER_TABLE_FULL", StringFormat("sym=%s magic=%llu cap=64", symbol, magic));
          return;
+        }
+      g_oms_deferred[def_idx].Reset();
      }
    else
      {

@@ -391,7 +391,9 @@ inline bool PM_Step(const string symbol,
      }
 
    // Skip quote-dependent position actions on invalid/stale snapshots to avoid false re-arm/exit decisions.
-   if(!mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
+   if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
+      !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
       PM_PruneTracks();
       return(res.worked);

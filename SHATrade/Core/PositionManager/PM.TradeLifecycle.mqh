@@ -53,7 +53,10 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0 || pos.open_price <= 0.0)
+   if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
+      !TSB::IsFinite(pos.open_price) || pos.open_price <= 0.0)
      {
       dec.skip_reason = PM_SKIP_INVALID_DATA;
       return(dec);

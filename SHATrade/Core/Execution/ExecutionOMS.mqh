@@ -529,6 +529,18 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
             break;
            }
          defer_bracket = (rchk == BRK_CHK_DEFER);
+         defer_sl      = false;
+         defer_tp      = false;
+         if(defer_bracket)
+           {
+            defer_sl = (norm_sl > 0.0 && Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, mkt) != BRK_CHK_OK);
+            defer_tp = (norm_tp > 0.0 && Exec_CheckBracketGeometry(is_long, 0.0, norm_tp, mkt) != BRK_CHK_OK);
+            if(!defer_sl && !defer_tp)
+              {
+               defer_sl = (norm_sl > 0.0);
+               defer_tp = (norm_tp > 0.0);
+              }
+           }
         }
      }
 
@@ -711,13 +723,13 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             const ulong elapsed_ms = Platform_GetTickCountMs() - settle_start_ms;
             if(elapsed_ms >= (ulong)g_exec_policy.fill_poll_ms)
                break;
-            if(g_exec_policy.retry_backoff_ms > 0)
-              {
-               const ulong rem_ms = (ulong)g_exec_policy.fill_poll_ms - elapsed_ms;
-               const uint  step_ms = (uint)MathMin((ulong)MathMin(50, g_exec_policy.retry_backoff_ms), rem_ms);
-               if(step_ms > 0)
-                  Platform_SleepMs(step_ms);
-              }
+            const ulong rem_ms   = (ulong)g_exec_policy.fill_poll_ms - elapsed_ms;
+            const ulong raw_step = (ulong)(g_exec_policy.retry_backoff_ms > 0
+                                           ? MathMin(50, g_exec_policy.retry_backoff_ms)
+                                           : 50);
+            const uint  step_ms  = (uint)MathMin(raw_step, rem_ms);
+            if(step_ms > 0)
+               Platform_SleepMs(step_ms);
            }
 
          had_retryable_close = true;

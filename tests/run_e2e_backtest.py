@@ -4,7 +4,7 @@ SHATrade v4.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Back
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 95 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 97 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 real historical FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import os
@@ -208,11 +208,11 @@ def static_checks(files):
             if re.search(pat, text if "property" in pat else code):
                 sfail(f"{rel}: forbidden MQL4 token {label}")
         for pat, label in cpp_forbidden:
-            if re.search(pat, code_no_str):
+            if re.search(pat, code_no_str, flags=re.M):
                 sfail(f"{rel}: forbidden C++-only/hazard token {label}")
         if is_bucket1:
             for pat, label in bucket1_mt5_forbidden:
-                if re.search(pat, code_no_str):
+                if re.search(pat, code_no_str, flags=re.M):
                     sfail(f"{rel}: Bucket 1 MT5/platform leak ({label})")
         if re.search(r"\b(TODO|STUB|UNIMPLEMENTED)\b", text):
             sfail(f"{rel}: leftover placeholder TODO/STUB/UNIMPLEMENTED")
@@ -680,7 +680,7 @@ struct CAlwaysLongEntry : public IEntrySignalBlock {
 };
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running 95 E2E Kernel stress, regression & portability scenarios...\n");
+    std::printf("[SCENARIO] Running 97 E2E Kernel stress, regression & portability scenarios...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -4596,6 +4596,93 @@ static void RunScenarios() {
         ECheck(fut_ok && bad_meta_rej && risk_nan_ok && port_nan_ok && ema_quote_ok &&
                bad_tmr && bad_fpoll && bad_amp_cut && restored95,
                "E2E-95: future-tick stale, invalid meta, Risk/Portfolio NaN, EMACross bad-quote & ValidateInputs");
+    }
+
+    // 96. Round 4 P0: Exec_PlaceEntry retry recomputes per-leg defer_sl/defer_tp + NaN geometry guard.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().point = 0.00001; g_env().tick_size = 0.00001;
+        g_env().stop_level_pts = 50; // 0.00050
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); State_Init(StateConfig());
+        ExecPolicy pol96; pol96.Reset(); pol96.max_retries = 1; pol96.retry_backoff_ms = 0; pol96.fill_poll_ms = 0;
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol96);
+
+        // Attempt 1: SL=1.09980 (20 pts < 50 -> defer_sl=true), TP=1.10200 (OK) -> returns RC_RETRYABLE and moves quote up.
+        // Attempt 2: bid=1.10100 -> SL=1.09980 (120 pts >= 50 -> BRK_CHK_OK) -> MUST reset defer_sl=false and send SL!
+        struct CRetryDeferAdp96 : public CPlatformAdapterDecorator {
+            int attempt = 0;
+            double sent_sl_2 = 0.0;
+            RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                attempt++;
+                if (attempt == 1) {
+                    g_env().bid = 1.10100; g_env().ask = 1.10110;
+                    out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10004, "REQUOTE");
+                    return out.ret;
+                }
+                sent_sl_2 = req.sl;
+                return CPlatformAdapterDecorator::SendOrder(req, out);
+            }
+        };
+        IPlatformAdapter *orig96 = g_platform_adapter;
+        CRetryDeferAdp96 radp96; radp96.SetInner(orig96);
+        Platform_SetAdapter(GetPointer(radp96));
+
+        ExecRequest req96; req96.Reset();
+        req96.sig.symbol = "EURUSD"; req96.sig.side = ES_Long; req96.sig.order_kind = OK_Market;
+        req96.lots = 0.1; req96.sl = 1.09980; req96.tp = 1.10200; req96.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep96 = Exec_PlaceEntry(pol96, req96);
+        Platform_SetAdapter(orig96);
+
+        bool retry_defer_ok = (rep96.ret.code == RC_OK && radp96.attempt == 2 &&
+                               MathAbs(radp96.sent_sl_2 - 1.09980) < 1e-6 &&
+                               g_env().positions.size() == 1 &&
+                               MathAbs(g_env().positions[0].sl - 1.09980) < 1e-6 &&
+                               MathAbs(g_env().positions[0].tp - 1.10200) < 1e-6);
+
+        // NaN bid/ask/point in Exec_CheckBracketGeometry must return BRK_CHK_INVALID.
+        const double qnan96 = std::numeric_limits<double>::quiet_NaN();
+        MarketSnapshot mnan96; mnan96.Reset(); mnan96.meta.point = 0.00001; mnan96.bid = qnan96; mnan96.ask = 1.10010;
+        bool nan_geom_ok = (Exec_CheckBracketGeometry(true, 1.09900, 1.10200, mnan96) == BRK_CHK_INVALID);
+
+        ECheck(retry_defer_ok && nan_geom_ok,
+               "E2E-96: Exec_PlaceEntry retry recomputes defer_sl/defer_tp & Exec_CheckBracketGeometry rejects NaN");
+    }
+
+    // 97. Round 4 P2: Kernel_SaveStateImpl failure throttle (non-forced throttled 10s, forced bypasses, retries after 10s).
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        State_Init(StateConfig());
+        Kernel_ResetStateSaveCache();
+
+        struct CFailSaveStore97 : public IStateStore {
+            int save_calls = 0;
+            bool allow_save = false;
+            bool Save(const string, const string) override { save_calls++; return allow_save; }
+            bool Load(const string, string &payload) override { payload = ""; return false; }
+            bool Remove(const string) override { return true; }
+        };
+        CFailSaveStore97 fstore97;
+        IStateStore *orig_st97 = g_state_store;
+        StateStore_Set(GetPointer(fstore97));
+
+        g_env().server_time = 1735690000;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // fails, calls=1
+        g_env().server_time = 1735690005;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // throttled, calls still 1
+        const bool throttled_ok = (fstore97.save_calls == 1);
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, 1735689600, 0);  // forced bypasses, calls=2
+        const bool forced_ok = (fstore97.save_calls == 2);
+        fstore97.allow_save = true;
+        g_env().server_time = 1735690016;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // >=10s elapsed, succeeds, calls=3
+        const bool recovered_ok = (fstore97.save_calls == 3);
+        StateStore_Set(orig_st97);
+
+        ECheck(throttled_ok && forced_ok && recovered_ok,
+               "E2E-97: Kernel_SaveStateImpl failure throttle skips <10s retries, allows forced saves & recovers");
     }
 }
 

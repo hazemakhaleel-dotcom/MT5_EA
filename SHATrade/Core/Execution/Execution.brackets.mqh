@@ -7,6 +7,7 @@
 
 #include "Execution.types.mqh"
 #include "../Shared/TSB.types.mqh"
+#include "../Shared/TSB.math.mqh"
 
 // Classifies SL/TP vs live Bid/Ask: INVALID (wrong side/crossed), DEFER (inside StopLevel), OK.
 inline BracketCheckResult Exec_CheckBracketGeometry(const bool is_long,
@@ -14,7 +15,9 @@ inline BracketCheckResult Exec_CheckBracketGeometry(const bool is_long,
                                                     const double tp,
                                                     const MarketSnapshot &mkt)
   {
-   if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+   if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
       return(BRK_CHK_INVALID);
 
    const double min_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
