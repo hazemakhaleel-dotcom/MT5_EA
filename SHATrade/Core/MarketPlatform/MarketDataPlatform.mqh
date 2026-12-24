@@ -266,8 +266,8 @@ inline void Market_EvalSchedule(const datetime now,
    const datetime adj     = Market_AdjustedTime(now);
    const int      mod_min = Market_MinuteOfDay(adj);
    const int      dow     = (adj > 0 ? TSB::DayOfWeek(adj) : -1);
-   const bool     in_custom = (!g_market_cfg.use_session_filter || now <= 0 ||
-                               Market_InMinuteRange(mod_min, g_sched_start_m, g_sched_end_m));
+   const bool     in_custom = (!g_market_cfg.use_session_filter ||
+                               (now > 0 && Market_InMinuteRange(mod_min, g_sched_start_m, g_sched_end_m)));
    const bool     in_break  = (g_market_cfg.use_daily_break && now > 0 &&
                                Market_InMinuteRange(mod_min, g_sched_brk_start_m, g_sched_brk_end_m));
    out_session_open         = (broker_open && in_custom && !in_break);

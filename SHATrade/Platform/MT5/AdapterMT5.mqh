@@ -771,17 +771,38 @@ public:
          out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_TRADE_DISABLED");
          return(out.ret);
         }
-      if(!req.reduce_only)
+      const bool restricted_mode = (trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ||
+                                    (trade_mode == SYMBOL_TRADE_MODE_LONGONLY && req.side == ES_Short) ||
+                                    (trade_mode == SYMBOL_TRADE_MODE_SHORTONLY && req.side == ES_Long));
+      if(restricted_mode)
         {
-         if(trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY)
+         if(!req.reduce_only)
            {
-            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_CLOSE_ONLY");
+            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed,
+                                    (trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ? "SYMBOL_CLOSE_ONLY" : "SYMBOL_DIRECTION_RESTRICTED"));
             return(out.ret);
            }
-         if((trade_mode == SYMBOL_TRADE_MODE_LONGONLY && req.side == ES_Short) ||
-            (trade_mode == SYMBOL_TRADE_MODE_SHORTONLY && req.side == ES_Long))
+         // MT5 has no native server-side reduce-only flag: verify an open opposite-side position with sufficient volume before bypassing restricted trade modes.
+         PositionInfo opp_check[];
+         const int n_opp = GetOpenPositions(req.symbol, 0, false, opp_check);
+         bool has_opp = false;
+         if(n_opp > 0 && m_last_read_ok)
            {
-            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_DIRECTION_RESTRICTED");
+            const bool need_long = (req.side == ES_Short);
+            for(int oi = 0; oi < n_opp; ++oi)
+              {
+               if(opp_check[oi].is_long == need_long &&
+                  opp_check[oi].volume + 1e-9 >= req.volume &&
+                  (req.magic == 0 || opp_check[oi].magic == req.magic))
+                 {
+                  has_opp = true;
+                  break;
+                 }
+              }
+           }
+         if(!has_opp)
+           {
+            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "REDUCE_ONLY_NO_OPPOSITE_POS");
             return(out.ret);
            }
         }
@@ -880,6 +901,10 @@ public:
       if(!PositionSelectByTicket(ticket))
          return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
 
+      const string mod_sym = PositionGetString(POSITION_SYMBOL);
+      if(mod_sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(mod_sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_TRADE_DISABLED"));
+
       m_trade.SetExpertMagicNumber((ulong)PositionGetInteger(POSITION_MAGIC));
       ResetLastError();
       const bool sent = m_trade.PositionModify(ticket, sl, tp);
@@ -902,6 +927,8 @@ public:
          return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
 
       const string sym       = PositionGetString(POSITION_SYMBOL);
+      if(sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_TRADE_DISABLED"));
       const ulong  pos_magic = (ulong)PositionGetInteger(POSITION_MAGIC);
 
       m_trade.SetExpertMagicNumber(pos_magic);
@@ -942,6 +969,10 @@ public:
 
       if(!OrderSelect(ticket))
          return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
+
+      const string ord_sym = OrderGetString(ORDER_SYMBOL);
+      if(ord_sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(ord_sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_TRADE_DISABLED"));
 
       m_trade.SetExpertMagicNumber((ulong)OrderGetInteger(ORDER_MAGIC));
       ResetLastError();
@@ -1030,8 +1061,13 @@ public:
             ArrayResize(out, 0);
             return(-1);
            }
+         if(!m_last_read_ok)
+           {
+            ArrayResize(out, 0);
+            return(-1);
+           }
          ArrayResize(out, count);
-         return(m_last_read_ok ? count : -1);
+         return(count);
         }
       ArrayResize(out, 0);
       m_last_read_ok = false;
@@ -1116,8 +1152,13 @@ public:
             ArrayResize(out, 0);
             return(-1);
            }
+         if(!m_last_read_ok)
+           {
+            ArrayResize(out, 0);
+            return(-1);
+           }
          ArrayResize(out, count);
-         return(m_last_read_ok ? count : -1);
+         return(count);
         }
       ArrayResize(out, 0);
       m_last_read_ok = false;

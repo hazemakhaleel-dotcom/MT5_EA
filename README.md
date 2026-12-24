@@ -63,7 +63,7 @@ Built-in strategies (Bucket 1):
 ## Building in MetaEditor 5
 
 1. Copy or symlink `SHATrade/` into `<MT5 Data Folder>/MQL5/Experts/SHATrade/` (all includes are relative).
-2. Open `SHATrade/Platform/MT5/Main.mq5` in MetaEditor 5 (verified on build 6416 across all 7 `.mq5` targets: `0 errors, 0 warnings`) and press **F7** (Compile).
+2. Open `SHATrade/Platform/MT5/Main.mq5` in MetaEditor 5 (last locally verified on build 6416 at v3.2 across all 7 `.mq5` targets: `0 errors, 0 warnings`; v4.6.1 awaits GitHub Actions `mql5-compile` once `.github/workflows/ci.yml` is pushed with `workflows` scope) and press **F7** (Compile).
 3. Attach `Main.ex5` to a chart or run it in the **Strategy Tester** (disk persistence is auto-disabled under `MQL_TESTER`).
 4. Input parameters live in `SHATrade/Platform/MT5/Inputs.mqh` (`93` non-group inputs, including `"HH:MM"` schedule strings and the optional `Broker: AMP Futures (Optional)` group).
 

@@ -26,7 +26,7 @@ static string        g_kernel_last_gate_reason    = "";
 static bool          g_kernel_latency_high_logged = false;
 static datetime      g_kernel_last_entry_bar      = 0;
 static datetime      g_kernel_no_reentry_bar      = 0;
-static ulong         g_kernel_seen_deals[16];
+static ulong         g_kernel_seen_deals[64];
 static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
@@ -35,7 +35,7 @@ static bool          g_kernel_state_corrupt       = false;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
-   for(int i = 0; i < 16; ++i)
+   for(int i = 0; i < 64; ++i)
      {
       if(g_kernel_seen_deals[i] == deal_ticket)
          return(true);
@@ -46,7 +46,7 @@ inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
 inline void Kernel_MarkSeenDeal(const ulong deal_ticket)
   {
    g_kernel_seen_deals[g_kernel_seen_deal_head] = deal_ticket;
-   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 16;
+   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 64;
   }
 
 inline ulong Kernel_MagicBase()
@@ -210,7 +210,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_last_entry_bar      = 0;
    g_kernel_no_reentry_bar      = 0;
    g_kernel_seen_deal_head      = 0;
-   for(int i = 0; i < 16; ++i)
+   for(int i = 0; i < 64; ++i)
       g_kernel_seen_deals[i] = 0;
    Kernel_ResetStateSaveCache();
    ArrayResize(g_kernel_retry_signals, 0);
@@ -460,13 +460,16 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       g_kernel_retry_count = 0;
      }
 
-   const bool bar_blocked =
-      (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time <= 0) ||
-      (cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar) ||
-      (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 && cur_bar_time == g_kernel_last_entry_bar);
+   const bool bar_time_missing = (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time <= 0);
+   const bool bar_no_reentry   = (cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar);
+   const bool bar_same_entry   = (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 && cur_bar_time == g_kernel_last_entry_bar);
+   const bool bar_blocked      = (bar_time_missing || bar_no_reentry || bar_same_entry);
 
    const bool has_retry = (ArraySize(g_kernel_retry_signals) > 0 && cur_bar_time > 0 && cur_bar_time == g_kernel_retry_bar);
-   if(bar_blocked && !pm_res.reverse_requested && !has_retry)
+   // P1-KN4: Never bypass missing bar_time or explicit non-reverse no_reentry_bar; reversals only bypass same-bar entry throttle.
+   if(bar_time_missing)
+      return(true);
+   if(bar_blocked && !(pm_res.reverse_requested && !bar_no_reentry) && !has_retry)
       return(true);
 
    // 6. Entry Pipeline: Signals -> Risk -> Portfolio -> Execution.
@@ -624,10 +627,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                          (uint)HF_Disconnected | (uint)HF_TradeDisabled))
          break;
 
-      if(i > 0)
+      if(i > 0 || pm_res.reverse_requested)
         {
          MarketSnapshot loop_mkt;
-         if(!Market_Snapshot(sym, loop_mkt) || !loop_mkt.data_valid || !loop_mkt.entry_window_open ||
+         if(!Market_Snapshot(sym, loop_mkt) || !loop_mkt.data_valid ||
+            !loop_mkt.broker_session_known || !loop_mkt.session_open ||
+            !loop_mkt.entry_window_open || loop_mkt.contract_expiring ||
             (g_kernel_cfg.exec_pol.max_spread_pts > 0.0 && loop_mkt.spread_units > g_kernel_cfg.exec_pol.max_spread_pts))
            {
             Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARKET_OR_SPREAD_BLOCK", sym));

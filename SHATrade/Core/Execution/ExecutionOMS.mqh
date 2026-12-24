@@ -88,7 +88,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
-   if(!is_pending && norm_sl <= 0.0 && !pol.allow_naked_entry)
+   if(norm_sl <= 0.0 && !pol.allow_naked_entry)
      {
       report.ret = RetMake(RC_SKIPPED, 0, "NAKED_ENTRY_REJECTED");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=NAKED_ENTRY_REJECTED", req.sig.symbol));

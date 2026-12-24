@@ -254,16 +254,19 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
         {
          still_open = true;
+         const double lvl_tol = 1e-5;
          if(sl_only_mode)
            {
             if(live[k].sl > 0.0)
                applied_sl = live[k].sl;
-            matched = !live[k].bracket_deferred;
+            const bool sl_eq = (sl <= 0.0 || (live[k].sl > 0.0 && MathAbs(live[k].sl - sl) <= lvl_tol));
+            matched = (sl_eq && (!live[k].bracket_deferred || (sl > 0.0 && live[k].sl > 0.0)));
            }
          else
            {
-            matched = (!live[k].bracket_deferred ||
-                       (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
+            const bool sl_eq = (sl <= 0.0 || (live[k].sl > 0.0 && MathAbs(live[k].sl - sl) <= lvl_tol));
+            matched = ((sl_eq && !live[k].bracket_deferred) ||
+                       (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= lvl_tol && live[k].tp <= 0.0));
            }
          break;
         }
@@ -356,7 +359,8 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          if(would_widen)
             eff_sl = pos.sl;
         }
-      const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
+      // P1-EX3: Preserve an existing manual/broker TP unless TP was explicitly dropped in profit.
+      const double eff_tp = (tp_dropped_in_profit ? 0.0 : (pos.tp > 0.0 ? pos.tp : tp));
       const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
       const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
       RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, call_tp, is_sl_protect);
@@ -371,8 +375,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             return(mod);
            }
          Exec_UpdateBracketRearmState(pkey, false, eff_sl, call_tp, now);
-         Kernel_Log("PM_REARM_UNCONFIRMED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                    sym, ticket, eff_sl, call_tp));
+         Kernel_Log("PM_REARM_UNCONFIRMED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f fails=%d",
+                    sym, ticket, eff_sl, call_tp, next_failures));
+         if(next_failures >= limit)
+            return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_UNCONFIRMED"));
          return(RetMake(RC_RETRYABLE, 0, "BRACKET_UNCONFIRMED"));
         }
       if(mod.code == RC_SKIPPED)
@@ -401,9 +407,19 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
            {
-            applied_sl = sl;
-            Exec_SyncCachedSL(pkey, sl);
-            Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+            RetInfo sl_ver;
+            if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, sl_ver))
+              {
+               Exec_SyncCachedSL(pkey, applied_sl > 0.0 ? applied_sl : sl);
+               Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+              }
+            else
+              {
+               Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
+               if(next_failures >= limit)
+                  return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_SL_ONLY_UNCONFIRMED"));
+               return(RetMake(RC_RETRYABLE, 0, "BRACKET_SL_ONLY_UNCONFIRMED"));
+              }
            }
          else if(sl_mod.code == RC_KILL_ACTIVE)
            {
@@ -443,6 +459,48 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
   }
 
+static ulong    g_pm_ttl_fail_ord[16];
+static datetime g_pm_ttl_fail_until[16];
+
+inline bool PM_IsTTLCancelBackedOff(const ulong ticket, const datetime now)
+  {
+   if(ticket == 0 || now <= 0)
+      return(false);
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_ttl_fail_ord[i] == ticket)
+        {
+         if(now < g_pm_ttl_fail_until[i])
+            return(true);
+         g_pm_ttl_fail_ord[i]   = 0;
+         g_pm_ttl_fail_until[i] = 0;
+         return(false);
+        }
+     }
+   return(false);
+  }
+
+inline void PM_RecordTTLCancelBackoff(const ulong ticket, const datetime now, const int sec = 5)
+  {
+   if(ticket == 0 || now <= 0)
+      return;
+   int slot = -1;
+   for(int i = 0; i < 16; ++i)
+     {
+      if(g_pm_ttl_fail_ord[i] == ticket)
+        {
+         slot = i;
+         break;
+        }
+      if(slot < 0 && g_pm_ttl_fail_ord[i] == 0)
+         slot = i;
+     }
+   if(slot < 0)
+      slot = 0;
+   g_pm_ttl_fail_ord[slot]   = ticket;
+   g_pm_ttl_fail_until[slot] = now + sec;
+  }
+
 inline int PM_CancelStaleOrders(const string symbol,
                                 const datetime server_now,
                                 const int default_ttl_sec)
@@ -459,6 +517,8 @@ inline int PM_CancelStaleOrders(const string symbol,
                                 ((long)server_now - (long)orders[i].setup_time) >= (long)default_ttl_sec);
       if(!expired_explicit && !expired_ttl)
          continue;
+      if(PM_IsTTLCancelBackedOff(orders[i].ticket, server_now))
+         continue;
 
       RetInfo cr = Exec_CancelOrder(orders[i].ticket);
       if(cr.code == RC_OK)
@@ -468,7 +528,9 @@ inline int PM_CancelStaleOrders(const string symbol,
         }
       else if(cr.code != RC_SKIPPED)
         {
-         State_RecordError(cr);
+         PM_RecordTTLCancelBackoff(orders[i].ticket, server_now, 5);
+         Kernel_Log("PM_TTL_CANCEL_FAIL", StringFormat("sym=%s order=%llu rc=%s msg=%s",
+                    orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code), cr.msg));
         }
      }
 

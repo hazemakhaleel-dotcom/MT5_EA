@@ -17,17 +17,48 @@
 static ulong      g_pm_settle_keys[16];
 static ulong      g_pm_settle_start_ms[16];
 static ulong      g_pm_settle_win_ms[16];
-static ulong      g_pm_pending_rev_key  = 0;
-static string     g_pm_pending_rev_sym  = "";
-static datetime   g_pm_pending_rev_time = 0;
-static ExitAdvice g_pm_pending_rev_adv;
+static ulong      g_pm_pending_rev_key[8];
+static string     g_pm_pending_rev_sym[8];
+static datetime   g_pm_pending_rev_time[8];
+static ExitAdvice g_pm_pending_rev_adv[8];
+
+inline void PM_ClearPendingReverseAt(const int idx)
+  {
+   if(idx < 0 || idx >= 8)
+      return;
+   g_pm_pending_rev_key[idx]  = 0;
+   g_pm_pending_rev_sym[idx]  = "";
+   g_pm_pending_rev_time[idx] = 0;
+   g_pm_pending_rev_adv[idx].Reset();
+  }
 
 inline void PM_ClearPendingReverse()
   {
-   g_pm_pending_rev_key  = 0;
-   g_pm_pending_rev_sym  = "";
-   g_pm_pending_rev_time = 0;
-   g_pm_pending_rev_adv.Reset();
+   for(int i = 0; i < 8; ++i)
+      PM_ClearPendingReverseAt(i);
+  }
+
+inline void PM_QueuePendingReverse(const ulong pos_key, const string sym, const datetime t, const ExitAdvice &adv)
+  {
+   if(pos_key == 0 || sym == "")
+      return;
+   int slot = -1;
+   for(int i = 0; i < 8; ++i)
+     {
+      if(g_pm_pending_rev_key[i] == pos_key)
+        {
+         slot = i;
+         break;
+        }
+      if(slot < 0 && g_pm_pending_rev_key[i] == 0)
+         slot = i;
+     }
+   if(slot < 0)
+      slot = 0;
+   g_pm_pending_rev_key[slot]  = pos_key;
+   g_pm_pending_rev_sym[slot]  = sym;
+   g_pm_pending_rev_time[slot] = t;
+   g_pm_pending_rev_adv[slot]  = adv;
   }
 
 inline void PM_ClearCloseSettling()
@@ -96,7 +127,7 @@ inline void PM_ClearCloseSettlingKey(const ulong pos_key)
      }
   }
 
-inline void PM_EmitReverseSignal(const string sym,
+inline bool PM_EmitReverseSignal(const string sym,
                                  const ExitAdvice &adv,
                                  const MarketSnapshot &mkt,
                                  const bool allow_hedging,
@@ -104,7 +135,7 @@ inline void PM_EmitReverseSignal(const string sym,
   {
    if(State_IsKillActive() || res.reverse_count >= 8 ||
       (adv.reverse_side != ES_Long && adv.reverse_side != ES_Short))
-      return;
+      return(false);
 
    MarketSnapshot rev_mkt = mkt;
    MarketSnapshot fresh_mkt;
@@ -139,7 +170,9 @@ inline void PM_EmitReverseSignal(const string sym,
       res.reverse_signals[slot].strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
       res.reverse_count++;
       res.reverse_requested = true;
+      return(true);
      }
+   return(false);
   }
 
 inline void PM_FlushPendingReverse(const string symbol,
@@ -147,26 +180,46 @@ inline void PM_FlushPendingReverse(const string symbol,
                                    const bool allow_hedging,
                                    PMStepResult &res)
   {
-   if(g_pm_pending_rev_key == 0 || g_pm_pending_rev_sym != symbol)
-      return;
    PositionInfo live[];
    const int np = Exec_GetCachedPositions(symbol, live);
-   for(int i = 0; i < np; ++i)
+   for(int s = 0; s < 8; ++s)
      {
-      if(TSB::PositionKey(live[i]) == g_pm_pending_rev_key || live[i].ticket == g_pm_pending_rev_key)
+      if(g_pm_pending_rev_key[s] == 0 || g_pm_pending_rev_sym[s] != symbol)
+         continue;
+      bool still_open = false;
+      for(int i = 0; i < np; ++i)
         {
-         if(g_pm_pending_rev_time > 0 && mkt.time > 0 && ((long)mkt.time - (long)g_pm_pending_rev_time) > 30)
-            PM_ClearPendingReverse();
-         return; // Still settling
+         if(TSB::PositionKey(live[i]) == g_pm_pending_rev_key[s] || live[i].ticket == g_pm_pending_rev_key[s])
+           {
+            still_open = true;
+            break;
+           }
+        }
+      const bool expired = (g_pm_pending_rev_time[s] > 0 && mkt.time > 0 &&
+                            ((long)mkt.time - (long)g_pm_pending_rev_time[s]) > 30);
+      if(still_open)
+        {
+         if(expired)
+            PM_ClearPendingReverseAt(s);
+         continue;
+        }
+      if(State_IsKillActive())
+        {
+         PM_ClearCloseSettlingKey(g_pm_pending_rev_key[s]);
+         PM_ClearPendingReverseAt(s);
+         continue;
+        }
+      const ExitAdvice adv = g_pm_pending_rev_adv[s];
+      const bool emitted = PM_EmitReverseSignal(symbol, adv, mkt, allow_hedging, res);
+      if(emitted || expired)
+        {
+         PM_ClearCloseSettlingKey(g_pm_pending_rev_key[s]);
+         PM_ClearPendingReverseAt(s);
+         State_RecordExit(0.0);
+         res.worked = true;
+         res.exits_executed++;
         }
      }
-   const ExitAdvice adv = g_pm_pending_rev_adv;
-   PM_ClearCloseSettlingKey(g_pm_pending_rev_key);
-   PM_ClearPendingReverse();
-   State_RecordExit(0.0);
-   res.worked = true;
-   res.exits_executed++;
-   PM_EmitReverseSignal(symbol, adv, mkt, allow_hedging, res);
   }
 
 inline RetInfo PM_ExecuteForcedExit(const string symbol,
@@ -179,13 +232,17 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    if(!Platform_IsConnected())
       return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_DISCONNECTED"));
 
-   // P1-EX7: Always reconcile live broker state before forced exit so external/newly-filled positions are never missed.
+   // P1-EX7 + v4.6.1: Reconcile live broker state before forced exit; on read failure, still attempt best-effort close of preserved cached exposure.
+   RetInfo first_err = RetOk("FORCED_EXIT");
    ReconcileReport pre_rep;
    if(!Exec_Reconcile(pre_rep))
-      return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_RECON_FAILED"));
+     {
+      first_err = RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_RECON_FAILED");
+      Kernel_Log("PM_FORCED_EXIT_RECON_WARN", StringFormat("sym=%s reason=%d fallback=cached", symbol, (int)reason));
+     }
 
-   bool any_action = false;
-   RetInfo first_err = RetOk("FORCED_EXIT");
+   bool any_action   = false;
+   bool any_settling = false;
 
    // Cancel pending orders first so nothing fills during flatten.
    OrderInfo orders[];
@@ -216,7 +273,9 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
         }
       else if(clr.code != RC_SKIPPED)
         {
-         if(clr.msg != "CLOSE_SETTLING_ASYNC")
+         if(clr.msg == "CLOSE_SETTLING_ASYNC")
+            any_settling = true;
+         else
             State_RecordError(clr);
          if(first_err.code == RC_OK)
             first_err = clr;
@@ -229,6 +288,8 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
       Exec_Reconcile(rep);
      }
 
+   if(any_settling && first_err.code != RC_FATAL)
+      return(RetMake(RC_RETRYABLE, 0, "CLOSE_SETTLING_ASYNC"));
    return(first_err);
   }
 
@@ -252,12 +313,7 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
          const ulong settle_win = (ulong)MathMax(1000, g_exec_policy.fill_poll_ms);
          PM_MarkCloseSettling(pos_key, now_ms, settle_win);
          if(adv.reason == XR_Reverse)
-           {
-            g_pm_pending_rev_key  = pos_key;
-            g_pm_pending_rev_sym  = pos.symbol;
-            g_pm_pending_rev_time = mkt.time;
-            g_pm_pending_rev_adv  = adv;
-           }
+            PM_QueuePendingReverse(pos_key, pos.symbol, mkt.time, adv);
         }
       else if(close_ret.code != RC_SKIPPED)
          State_RecordError(close_ret);

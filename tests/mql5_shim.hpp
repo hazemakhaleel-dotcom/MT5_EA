@@ -378,6 +378,7 @@ struct MockPos {
 };
 struct MockOrd {
     ulong ticket = 0; string symbol = "EURUSD"; ENUM_ORDER_TYPE type = ORDER_TYPE_BUY_LIMIT;
+    ENUM_ORDER_TYPE_TIME time_type = ORDER_TIME_GTC;
     double volume = 0.1, price_open = 1.09, sl = 0, tp = 0;
     datetime setup_time = 1700000000, expiration = 0; ulong magic = 900000; string comment = "";
 };
@@ -1185,9 +1186,15 @@ inline void sim_process_tick(double bid, double ask, double last, datetime t) {
     g_env().last = last;
     sim_release_async_fills();
 
-    // 1. Evaluate resting pending orders (Limit fills at limit price; Stop fills with stop slippage).
+    // 1. Evaluate resting pending orders (enforce ORDER_TIME_DAY & ORDER_TIME_SPECIFIED expiry, then Limit/Stop fills).
     for (size_t i = 0; i < g_env().orders.size(); ) {
         MockOrd o = g_env().orders[i];
+        const bool exp_spec = (o.time_type == ORDER_TIME_SPECIFIED && o.expiration > 0 && t > 0 && t >= o.expiration);
+        const bool exp_day  = (o.time_type == ORDER_TIME_DAY && o.setup_time > 0 && t > 0 && (t / 86400) > (o.setup_time / 86400));
+        if (exp_spec || exp_day) {
+            g_env().orders.erase(g_env().orders.begin() + static_cast<long>(i));
+            continue;
+        }
         bool triggered = false;
         bool is_long = false;
         double fill_px = o.price_open;
@@ -1339,7 +1346,7 @@ public:
         return openMarket(v, s, p, sl, tp, c, false);
     }
     bool openPending(double v, double p, const string& s, double sl, double tp,
-                     ENUM_ORDER_TYPE_TIME, datetime exp, const string& c, ENUM_ORDER_TYPE ot) {
+                     ENUM_ORDER_TYPE_TIME tt, datetime exp, const string& c, ENUM_ORDER_TYPE ot) {
         m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().send_calls++;
         if (g_env().reject_pending_return && m_filling == ORDER_FILLING_RETURN) {
@@ -1359,7 +1366,7 @@ public:
         m_ret = TRADE_RETCODE_PLACED;
         ulong t = g_env().next_ticket++;
         m_order = t; m_price = p; m_vol = v;
-        MockOrd o; o.ticket = t; o.symbol = s; o.type = ot; o.volume = v;
+        MockOrd o; o.ticket = t; o.symbol = s; o.type = ot; o.time_type = tt; o.volume = v;
         o.price_open = p; o.sl = sl; o.tp = tp; o.setup_time = g_env().server_time;
         o.expiration = exp; o.magic = m_magic; o.comment = c;
         g_env().orders.push_back(o);

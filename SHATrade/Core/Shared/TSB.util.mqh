@@ -80,17 +80,27 @@ namespace TSB
    inline string SanitizeKey(const string raw)
      {
       string out = "";
+      bool replaced = false;
+      uint h = 2166136261u;
       const int n = StringLen(raw);
       for(int i = 0; i < n; ++i)
         {
          const uint ch = StringGetCharacter(raw, i);
+         h ^= (ch & 0xFFu);
+         h *= 16777619u;
          const bool ok = ((ch >= '0' && ch <= '9') ||
                           (ch >= 'A' && ch <= 'Z') ||
                           (ch >= 'a' && ch <= 'z') ||
                           ch == '_' || ch == '-');
+         if(!ok)
+            replaced = true;
          out += (ok ? StringSubstr(raw, i, 1) : "_");
         }
-      return(out == "" ? "DEFAULT" : out);
+      if(out == "")
+         return("DEFAULT");
+      if(replaced)
+         out += StringFormat("_%04X", (h & 0xFFFFu));
+      return(out);
      }
 
    inline string RCToString(const RC code)

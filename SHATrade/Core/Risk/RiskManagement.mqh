@@ -134,6 +134,11 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
+   if(!TSB::IsFinite(sig.entry_price) || !TSB::IsFinite(sig.sl_price) || !TSB::IsFinite(sig.tp_price))
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(decision);
+     }
    const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
    const double entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
    const double sl    = TSB::NormalizePrice(sig.sl_price, tick_size, meta.digits);
@@ -374,13 +379,19 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         {
          const double live_ref  = (sig.side == ES_Long ? live_tick.ask : live_tick.bid);
          const double stop_dist = MathAbs(sig.entry_price - sig.sl_price);
-         const double max_drift = MathMax(stop_dist * 0.5, (live_tick.ask - live_tick.bid) * 5.0 + meta.point * 20.0);
+         const double max_drift = MathMax(stop_dist * 0.15, (live_tick.ask - live_tick.bid) * 5.0 + meta.point * 20.0);
          if(MathAbs(sig.entry_price - live_ref) > max_drift)
            {
             SizingDecision stale_px;
             stale_px.ret = RetMake(RC_SKIPPED, 0, "ENTRY_PRICE_STALE");
             return(stale_px);
            }
+        }
+      else
+        {
+         SizingDecision no_tick;
+         no_tick.ret = RetMake(RC_RETRYABLE, 0, "LIVE_TICK_UNAVAILABLE");
+         return(no_tick);
         }
      }
 

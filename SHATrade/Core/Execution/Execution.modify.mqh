@@ -116,19 +116,37 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
 
    if(g_exec_filter_magic || symbol != "")
      {
-      PositionInfo own_chk[];
-      const int nchk = Platform_GetOpenPositions("", 0, false, own_chk);
-      if(nchk < 0 || !Platform_LastReadOk())
-         return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "OWNERSHIP_CHECK_READ_FAILED"));
-      for(int k = 0; k < nchk; ++k)
+      // Fast path: verify ownership against OMS cache first to avoid full unfiltered broker scan on every trail modify.
+      bool verified_owner = false;
+      const int cidx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+      if(cidx >= 0)
         {
-         if(own_chk[k].ticket == ticket || TSB::PositionKey(own_chk[k]) == ticket)
+         if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(g_oms_positions[cidx].magic, g_exec_magic_base)) ||
+            (symbol != "" && g_oms_positions[cidx].symbol != symbol))
+            return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+         verified_owner = true;
+        }
+      if(!verified_owner)
+        {
+         PositionInfo own_chk[];
+         int nchk = 0;
+         const bool own_ok = Platform_GetOpenPositionsChecked("", 0, false, own_chk, nchk);
+         if(!own_ok || nchk < 0)
+            return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "OWNERSHIP_CHECK_READ_FAILED"));
+         bool found_live = false;
+         for(int k = 0; k < nchk; ++k)
            {
-            if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(own_chk[k].magic, g_exec_magic_base)) ||
-               (symbol != "" && own_chk[k].symbol != symbol))
-               return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
-            break;
+            if(own_chk[k].ticket == ticket || TSB::PositionKey(own_chk[k]) == ticket)
+              {
+               found_live = true;
+               if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(own_chk[k].magic, g_exec_magic_base)) ||
+                  (symbol != "" && own_chk[k].symbol != symbol))
+                  return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+               break;
+              }
            }
+         if(!found_live)
+            return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_NOT_FOUND"));
         }
      }
 
@@ -171,8 +189,9 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    bool   orig_is_long  = false;
    bool   has_orig_side = false;
    PositionInfo pre_pos[];
-   const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
-   if(Platform_LastReadOk())
+   int npre = 0;
+   const bool pre_read_ok = Platform_GetOpenPositionsChecked(symbol, 0, false, pre_pos, npre);
+   if(pre_read_ok)
      {
       for(int k = 0; k < npre; ++k)
         {
@@ -188,12 +207,39 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             break;
            }
         }
+      if(!has_orig_side && (symbol != "" || g_exec_filter_magic))
+        {
+         // P1-EX5: Ticket absent from symbol-filtered view; scan unfiltered to reject wrong-symbol or foreign-magic close.
+         PositionInfo all_pos[];
+         int nall = 0;
+         const bool all_ok = Platform_GetOpenPositionsChecked("", 0, false, all_pos, nall);
+         if(all_ok)
+           {
+            for(int k = 0; k < nall; ++k)
+              {
+               if(all_pos[k].ticket == ticket || TSB::PositionKey(all_pos[k]) == ticket)
+                 {
+                  if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(all_pos[k].magic, g_exec_magic_base)) ||
+                     (symbol != "" && all_pos[k].symbol != symbol))
+                     return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+                  live_ticket   = all_pos[k].ticket;
+                  pos_key       = TSB::PositionKey(all_pos[k]);
+                  orig_is_long  = all_pos[k].is_long;
+                  has_orig_side = true;
+                  break;
+                 }
+              }
+           }
+        }
      }
    if(!has_orig_side)
      {
       const int cidx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
       if(cidx >= 0)
         {
+         if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(g_oms_positions[cidx].magic, g_exec_magic_base)) ||
+            (symbol != "" && g_oms_positions[cidx].symbol != symbol))
+            return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
          live_ticket   = g_oms_positions[cidx].ticket;
          pos_key       = TSB::PositionKey(g_oms_positions[cidx]);
          orig_is_long  = g_oms_positions[cidx].is_long;
@@ -242,8 +288,9 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                settle_disconn = true;
                break;
               }
-            const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
-            if(!Platform_LastReadOk())
+            int nr = 0;
+            const bool rem_ok = Platform_GetOpenPositionsChecked(symbol, 0, false, rem, nr);
+            if(!rem_ok)
               {
                settle_disconn = true;
                break;
@@ -332,6 +379,39 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
   {
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
+
+   if(g_exec_filter_magic && g_exec_magic_base > 0)
+     {
+      bool ord_verified = false;
+      for(int c = 0; c < ArraySize(g_oms_orders); ++c)
+        {
+         if(g_oms_orders[c].ticket == ticket)
+           {
+            if(!TSB::IsOwnedMagic(g_oms_orders[c].magic, g_exec_magic_base))
+               return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
+            ord_verified = true;
+            break;
+           }
+        }
+      if(!ord_verified)
+        {
+         OrderInfo chk_ord[];
+         int no = 0;
+         const bool ord_ok = Platform_GetOpenOrdersChecked("", 0, false, chk_ord, no);
+         if(ord_ok)
+           {
+            for(int k = 0; k < no; ++k)
+              {
+               if(chk_ord[k].ticket == ticket)
+                 {
+                  if(!TSB::IsOwnedMagic(chk_ord[k].magic, g_exec_magic_base))
+                     return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
+                  break;
+                 }
+              }
+           }
+        }
+     }
 
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;

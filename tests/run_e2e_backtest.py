@@ -5788,6 +5788,123 @@ static void RunScenarios() {
         bool log_reset_ok = (g_log_run_id == "INIT");
         ECheck(neg_risk_rej && nan_rr_rej && log_reset_ok,
                "E2E-118: P2-KN1/11 Kernel_Init rejects negative/NaN config & Logger_Deinit resets run_id");
+        // E2E-119: v4.6.1 PM_RearmBrackets escalates repeated BRACKET_UNCONFIRMED to emergency_closed
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().stop_level_pts = 0;
+        MockPos p119; p119.ticket = 11901; p119.position_id = 11901; p119.symbol = "EURUSD";
+        p119.type = POSITION_TYPE_BUY; p119.volume = 0.1; p119.open_price = 1.10000; p119.sl = 0.0; p119.tp = 0.0; p119.magic = 900001;
+        g_env().positions.push_back(p119);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_MarkBracketDeferred(11901, "EURUSD", 1.09500, 1.11000, 0.0, 0.0);
+        ReconcileReport rr119; Exec_Reconcile(rr119);
+        struct CNoOpModAdp119 : public CPlatformAdapterDecorator {
+            RetInfo ModifyPosition(const ulong, const double, const double) override { return RetOk("FAKE_OK"); }
+        };
+        IPlatformAdapter *raw119 = g_platform_adapter;
+        CNoOpModAdp119 noop119; noop119.SetInner(raw119);
+        Platform_SetAdapter(GetPointer(noop119));
+        MarketSnapshot m119; Market_Snapshot("EURUSD", m119, g_env().server_time + 10);
+        bool em119 = false;
+        PositionInfo pos119 = g_oms_positions[0];
+        RetInfo r119a = PM_RearmBrackets(pos119, m119, g_env().server_time + 10, 2, 0, em119);
+        pos119 = g_oms_positions[0];
+        RetInfo r119b = PM_RearmBrackets(pos119, m119, g_env().server_time + 20, 2, 0, em119);
+        Platform_SetAdapter(raw119);
+        ECheck(r119a.msg == "BRACKET_UNCONFIRMED" && em119 && g_env().positions.empty(),
+               "E2E-119: v4.6.1 PM_RearmBrackets escalates repeated BRACKET_UNCONFIRMED to emergency close");
+
+        // E2E-120: v4.6.1 PM_ExecuteForcedExit closes cached positions even when Exec_Reconcile fails
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos p120; p120.ticket = 12001; p120.position_id = 12001; p120.symbol = "EURUSD";
+        p120.type = POSITION_TYPE_BUY; p120.volume = 0.1; p120.open_price = 1.10000; p120.sl = 1.09500; p120.magic = 900001;
+        g_env().positions.push_back(p120);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ReconcileReport rr120; Exec_Reconcile(rr120);
+        struct CBadReadAdp120 : public CPlatformAdapterDecorator {
+            int GetOpenPositions(const string, const ulong, const bool, MqlArray<PositionInfo> &out) override {
+                out.resize(0); return -1;
+            }
+            bool LastReadOk() override { return false; }
+        };
+        IPlatformAdapter *raw120 = g_platform_adapter;
+        CBadReadAdp120 bad120; bad120.SetInner(raw120);
+        Platform_SetAdapter(GetPointer(bad120));
+        PM_ExecuteForcedExit("EURUSD", XR_Kill, "TEST_RECON_FALLBACK");
+        Platform_SetAdapter(raw120);
+        ECheck(g_env().positions.empty(),
+               "E2E-120: v4.6.1 PM_ExecuteForcedExit closes cached exposure despite Exec_Reconcile failure");
+
+        // E2E-121: v4.6.1 AMP ORDER_TIME_DAY expires at midnight in shim & MaintainBroker re-arms TP overnight
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().server_time = 1735689500; // 23:58:20 UTC
+        AMPFuturesConfig amp121; amp121.Reset(); amp121.enabled = true; amp121.use_resting_limit_tp = true;
+        AMP_Bind(amp121);
+        SendRequest req121; req121.Reset(); req121.symbol = "MES"; req121.side = ES_Long; req121.kind = OK_Market;
+        req121.volume = 1.0; req121.price = 5000.25; req121.sl = 4990.00; req121.tp = 5020.00; req121.magic = 900001;
+        SendResult res121;
+        RetInfo sr121 = Platform_SendOrder(req121, res121);
+        const int ords_before = (int)g_env().orders.size();
+        // Advance past midnight UTC so ORDER_TIME_DAY expires in mql5_shim.hpp
+        sim_process_tick(5001.00, 5001.25, 5001.00, 1735689700);
+        const int ords_after_midnight = (int)g_env().orders.size();
+        Platform_MaintainBroker("MES", TSB_MAGIC_BASE, true, false);
+        const int ords_after_maintain = (int)g_env().orders.size();
+        AMP_Unbind(TSB_MAGIC_BASE, true);
+        ECheck(sr121.code == RC_OK && ords_before == 1 && ords_after_midnight == 0 && ords_after_maintain == 1,
+               "E2E-121: v4.6.1 ORDER_TIME_DAY expires at midnight in shim & AMP MaintainBroker re-arms TP");
+
+        // E2E-122: v4.6.1 Exec_AttachOrModify rejects missing ticket & Exec_ClosePosition rejects wrong-symbol ticket
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos p122; p122.ticket = 12201; p122.position_id = 12201; p122.symbol = "GBPUSD";
+        p122.type = POSITION_TYPE_BUY; p122.volume = 0.1; p122.open_price = 1.25000; p122.sl = 1.24500; p122.magic = 900001;
+        g_env().positions.push_back(p122);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        RetInfo m122_miss = Exec_AttachOrModify(999999, "EURUSD", 1.09500, 1.11000);
+        RetInfo c122_wrong = Exec_ClosePosition(12201, "EURUSD", 10);
+        ECheck(m122_miss.code == RC_SKIPPED && m122_miss.msg == "POSITION_NOT_FOUND" &&
+               c122_wrong.code == RC_FATAL && c122_wrong.msg == "OWNERSHIP_OR_SYMBOL_MISMATCH" &&
+               g_env().positions.size() == 1,
+               "E2E-122: v4.6.1 Exec_AttachOrModify rejects missing ticket & Exec_ClosePosition rejects wrong-symbol");
+
+        // E2E-123: v4.6.1 Legacy 2-arg state-key migration & SanitizeKey collision resistance
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().account_login = 777001; g_env().account_server = "AMP-Live";
+        CMemStateStore st123; StateStore_Set(&st123);
+        StateConfig sc123; sc123.Reset(); State_Init(sc123, 10000.0, g_env().server_time);
+        State_SetKill(true, "LEGACY_KILL");
+        Telemetry t123; State_Get(t123);
+        const string body123 = Kernel_BuildStateCorePayload(t123, 0, 0) + StringFormat("PEAK_EQ=%.6f\n", 12345.0);
+        const uint crc123 = Kernel_StateFNV1a(body123);
+        const string leg_key = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+        const string acct_key = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE, Platform_GetAccountIdentity());
+        StateStore_Save(leg_key, body123 + StringFormat("CRC=%u\nEND=1\n", crc123));
+        State_Init(sc123, 10000.0, g_env().server_time);
+        datetime le123 = 0, nr123 = 0;
+        StateLoadStatus sls123 = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, le123, nr123, true);
+        string migrated_payload = "";
+        const bool mig_saved = (leg_key != acct_key && StateStore_Load(acct_key, migrated_payload));
+        const bool san_distinct = (TSB::SanitizeKey("EURUSD.") != TSB::SanitizeKey("EURUSD_"));
+        ECheck(sls123 == SLS_LOADED && State_IsKillActive() && State_KillReason() == "LEGACY_KILL" && mig_saved && san_distinct,
+               "E2E-123: v4.6.1 Legacy state-key auto-migrates to account key & SanitizeKey avoids collisions");
+
+        StateStore_Set(NULL);
+        State_SetKill(false, "");
+
+        // E2E-124: v4.6.1 Risk rejects NaN TP & ExecutionOMS rejects naked pending orders when !allow_naked_entry
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        SymbolMeta sm124; Platform_GetSymbolMeta("EURUSD", sm124);
+        RiskContext rc124; rc124.Reset(); rc124.equity = 10000.0; rc124.risk_per_trade = 1.0;
+        EntrySignal sig124; sig124.Reset(); sig124.symbol = "EURUSD"; sig124.side = ES_Long; sig124.order_kind = OK_Market;
+        sig124.entry_price = 1.10010; sig124.sl_price = 1.09500; sig124.tp_price = std::numeric_limits<double>::quiet_NaN();
+        SizingDecision sd124 = Risk_BuildOrderWithMeta(rc124, sig124, sm124);
+        ExecRequest oreq124; oreq124.Reset(); oreq124.sig.symbol = "EURUSD"; oreq124.sig.side = ES_Long;
+        oreq124.sig.order_kind = OK_Limit; oreq124.lots = 0.1; oreq124.price = 1.09500; oreq124.sl = 0.0; oreq124.tp = 1.11000;
+        oreq124.magic = 900001;
+        ExecPolicy ep124; ep124.Reset(); ep124.allow_naked_entry = false;
+        ExecReport rep124 = Exec_PlaceEntry(ep124, oreq124);
+        ECheck(sd124.ret.msg == "RISK_NON_FINITE" && rep124.ret.code == RC_SKIPPED && rep124.ret.msg == "NAKED_ENTRY_REJECTED",
+               "E2E-124: v4.6.1 Risk rejects NaN TP & ExecutionOMS rejects naked pending orders");
     }
 
 }

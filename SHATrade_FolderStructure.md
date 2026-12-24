@@ -2,7 +2,7 @@
 
 ```text
 SHATrade/
-├─ Core/                               # === BUCKET 1: 100% PORTABLE FRAMEWORK ===
+├─ Core/                               # === BUCKET 1: PLATFORM-ISOLATED FRAMEWORK (zero MT5/AMP APIs; wrap static g_* for multi-instance hosts) ===
 │  ├─ Shared/                          # Layer 0: neutral enums/DTOs, math, util, ILogSink, IStateStore
 │  │  ├─ TSB.ids.mqh                   # RC, HealthFlag (TotalDD, Expiring), AssetClass, DistanceUnit, TPM
 │  │  ├─ TSB.types.mqh                 # Bar, Timeframe, SymbolMeta (expiry), TickInfo (last), Snapshot

@@ -210,8 +210,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
    for(int p = 0; p < 10; ++p)
      {
       PositionInfo open_pos[];
-      const int found = Platform_GetOpenPositions(req.sig.symbol, 0, false, open_pos);
-      if(!Platform_LastReadOk())
+      int found = 0;
+      const bool poll_ok = Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, open_pos, found);
+      if(!poll_ok)
         {
          if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
             break;
@@ -225,7 +226,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          for(int k = 0; k < found; ++k)
            {
             if((open_pos[k].ticket == pos_ticket || TSB::PositionKey(open_pos[k]) == pos_ticket) &&
-               open_pos[k].is_long == is_long)
+               open_pos[k].is_long == is_long &&
+               (!g_exec_filter_magic || req.magic == 0 || open_pos[k].magic == req.magic))
               {
                matched_idx = k;
                break;
@@ -237,7 +239,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          for(int k = 0; k < found; ++k)
            {
             if((open_pos[k].ticket == report.order_ticket || TSB::PositionKey(open_pos[k]) == report.order_ticket) &&
-               open_pos[k].is_long == is_long)
+               open_pos[k].is_long == is_long &&
+               (!g_exec_filter_magic || req.magic == 0 || open_pos[k].magic == req.magic))
               {
                matched_idx = k;
                break;
@@ -268,7 +271,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          open_pos[0].is_long == is_long &&
          (recovered_net_add ||
           (!Exec_TicketInList(pre_tickets, open_pos[0].ticket) &&
-           !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[0])))))
+           !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[0])) &&
+           (req.lots <= 0.0 || open_pos[0].volume <= req.lots + 1e-6))))
          matched_idx = 0;
 
       if(matched_idx >= 0)
@@ -294,13 +298,40 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          if(Market_Snapshot(req.sig.symbol, post_mkt) &&
             Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
            {
-            const double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
-            const double eff_tp = (norm_tp > 0.0 ? norm_tp : matched_tp);
+            double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
+            // P1-EX3: Never widen an existing protective SL on netting scale-in.
+            if(matched_sl > 0.0 && eff_sl > 0.0)
+              {
+               const bool would_widen = (is_long ? (eff_sl < matched_sl - 1e-9) : (eff_sl > matched_sl + 1e-9));
+               if(would_widen)
+                  eff_sl = matched_sl;
+              }
+            const double eff_tp = (State_IsKillActive() ? matched_tp : (matched_tp > 0.0 ? matched_tp : norm_tp));
             const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
             if(mod.code == RC_OK)
               {
-               attached = true;
-               break;
+               // P1-EX4: Confirm post-fill bracket via live readback before declaring attached.
+               PositionInfo ver_pos[];
+               int nver = 0;
+               const bool ver_ok = Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, ver_pos, nver);
+               bool verified = true;
+               if(ver_ok)
+                 {
+                  for(int vk = 0; vk < nver; ++vk)
+                    {
+                     if(ver_pos[vk].ticket == pos_ticket || TSB::PositionKey(ver_pos[vk]) == pos_key)
+                       {
+                        const bool sl_ok = (eff_sl <= 0.0 || (ver_pos[vk].sl > 0.0 && MathAbs(ver_pos[vk].sl - eff_sl) <= 1e-4));
+                        verified = sl_ok;
+                        break;
+                       }
+                    }
+                 }
+               if(verified)
+                 {
+                  attached = true;
+                  break;
+                 }
               }
             if(mod.code != RC_RETRYABLE)
                break;

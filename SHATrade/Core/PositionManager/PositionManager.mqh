@@ -29,7 +29,82 @@ static int             g_pm_fb_sec[];
 static bool            g_pm_flatten_latched     = false;
 static ExitReason      g_pm_flatten_reason      = XR_SessionEnd;
 static string          g_pm_flatten_label       = "";
+static string          g_pm_fl_syms[];
+static ExitReason      g_pm_fl_reasons[];
+static string          g_pm_fl_labels[];
 static ulong           g_pm_naked_audit_keys[16];
+
+inline int PM_FindFlattenLatchIdx(const string sym)
+  {
+   for(int i = 0; i < ArraySize(g_pm_fl_syms); ++i)
+      if(g_pm_fl_syms[i] == sym)
+         return(i);
+   return(-1);
+  }
+
+inline bool PM_IsFlattenLatchedFor(const string sym, ExitReason &out_reason, string &out_label)
+  {
+   const int idx = PM_FindFlattenLatchIdx(sym);
+   if(idx >= 0)
+     {
+      out_reason = g_pm_fl_reasons[idx];
+      out_label  = g_pm_fl_labels[idx];
+      return(true);
+     }
+   if(g_pm_flatten_latched && ArraySize(g_pm_fl_syms) == 0)
+     {
+      out_reason = g_pm_flatten_reason;
+      out_label  = g_pm_flatten_label;
+      return(true);
+     }
+   return(false);
+  }
+
+inline void PM_SetFlattenLatchFor(const string sym, const ExitReason reason, const string label)
+  {
+   int idx = PM_FindFlattenLatchIdx(sym);
+   if(idx < 0)
+     {
+      idx = ArraySize(g_pm_fl_syms);
+      ArrayResize(g_pm_fl_syms, idx + 1);
+      ArrayResize(g_pm_fl_reasons, idx + 1);
+      ArrayResize(g_pm_fl_labels, idx + 1);
+      g_pm_fl_syms[idx] = sym;
+      g_pm_tracks_rev++;
+     }
+   else if(g_pm_fl_reasons[idx] != reason)
+      g_pm_tracks_rev++;
+   g_pm_fl_reasons[idx] = reason;
+   g_pm_fl_labels[idx]  = label;
+   g_pm_flatten_latched = true;
+   g_pm_flatten_reason  = reason;
+   g_pm_flatten_label   = label;
+  }
+
+inline void PM_ClearFlattenLatchFor(const string sym)
+  {
+   const int idx = PM_FindFlattenLatchIdx(sym);
+   if(idx >= 0)
+     {
+      const int n = ArraySize(g_pm_fl_syms);
+      for(int i = idx + 1; i < n; ++i)
+        {
+         g_pm_fl_syms[i - 1]    = g_pm_fl_syms[i];
+         g_pm_fl_reasons[i - 1] = g_pm_fl_reasons[i];
+         g_pm_fl_labels[i - 1]  = g_pm_fl_labels[i];
+        }
+      ArrayResize(g_pm_fl_syms, n - 1);
+      ArrayResize(g_pm_fl_reasons, n - 1);
+      ArrayResize(g_pm_fl_labels, n - 1);
+      g_pm_tracks_rev++;
+     }
+   if(ArraySize(g_pm_fl_syms) == 0 && g_pm_flatten_latched)
+     {
+      g_pm_flatten_latched = false;
+      g_pm_flatten_label   = "";
+      g_pm_tracks_rev++;
+     }
+  }
 
 inline ulong PM_TracksRev()
   {
@@ -38,6 +113,13 @@ inline ulong PM_TracksRev()
 
 inline void PM_GetFlattenLatch(bool &latched, ExitReason &reason, string &label)
   {
+   if(ArraySize(g_pm_fl_syms) > 0)
+     {
+      latched = true;
+      reason  = g_pm_fl_reasons[0];
+      label   = g_pm_fl_labels[0];
+      return;
+     }
    latched = g_pm_flatten_latched;
    reason  = g_pm_flatten_reason;
    label   = g_pm_flatten_label;
@@ -45,6 +127,9 @@ inline void PM_GetFlattenLatch(bool &latched, ExitReason &reason, string &label)
 
 inline void PM_RestoreFlattenLatch(const bool latched, const ExitReason reason, const string label)
   {
+   ArrayResize(g_pm_fl_syms, 0);
+   ArrayResize(g_pm_fl_reasons, 0);
+   ArrayResize(g_pm_fl_labels, 0);
    g_pm_flatten_latched = latched;
    g_pm_flatten_reason  = reason;
    g_pm_flatten_label   = label;
@@ -261,10 +346,32 @@ inline int PM_ExportTracks(PMPositionTrack &out[])
 
 inline void PM_RestoreTracks(const PMPositionTrack &in[])
   {
+   ArrayResize(g_pm_tracks, 0);
    const int n = ArraySize(in);
-   ArrayResize(g_pm_tracks, n);
-   for(int i = 0; i < n; ++i)
-      g_pm_tracks[i] = in[i];
+   int kept = 0;
+   for(int i = 0; i < n && kept < 128; ++i)
+     {
+      if(in[i].ticket == 0)
+         continue;
+      if(!TSB::IsFinite(in[i].initial_risk_dist) || in[i].initial_risk_dist < 0.0)
+         continue;
+      bool dup = false;
+      for(int j = 0; j < kept; ++j)
+        {
+         if(g_pm_tracks[j].ticket == in[i].ticket)
+           {
+            dup = true;
+            break;
+           }
+        }
+      if(dup)
+         continue;
+      ArrayResize(g_pm_tracks, kept + 1);
+      g_pm_tracks[kept] = in[i];
+      if(g_pm_tracks[kept].mod_count_in_window < 0)
+         g_pm_tracks[kept].mod_count_in_window = 0;
+      kept++;
+     }
    g_pm_tracks_rev++;
   }
 
@@ -280,6 +387,9 @@ inline void PM_ClearState()
    g_pm_flatten_latched    = false;
    g_pm_flatten_reason     = XR_SessionEnd;
    g_pm_flatten_label      = "";
+   ArrayResize(g_pm_fl_syms, 0);
+   ArrayResize(g_pm_fl_reasons, 0);
+   ArrayResize(g_pm_fl_labels, 0);
    for(int i = 0; i < 16; ++i)
       g_pm_naked_audit_keys[i] = 0;
    PM_ResetForcedBackoff();
@@ -350,6 +460,11 @@ inline bool PM_Step(const string symbol,
      {
       if(!broker_closed)
         {
+         if(!Exec_HasOpenExposure(symbol))
+           {
+            ReconcileReport kill_rep;
+            Exec_Reconcile(kill_rep);
+           }
          if(Exec_HasOpenExposure(symbol))
             PM_ExecuteForcedWithBackoff(symbol, XR_Kill, State_KillReason(), clock_now);
          else
@@ -359,33 +474,42 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(true);
      }
-   const bool has_exposure = Exec_HasOpenExposure(symbol);
-   if(!has_exposure && g_pm_flatten_latched)
+   bool has_exposure = Exec_HasOpenExposure(symbol);
+   if(!has_exposure && !broker_closed &&
+      ((cfg.flatten_on_session_end && mkt.flatten_window_active) ||
+       mkt.expiry_flatten_active ||
+       State_HasHealth((uint)HF_ErrorStorm)))
      {
-      g_pm_flatten_latched = false;
-      g_pm_flatten_label   = "";
-      g_pm_tracks_rev++;
+      ReconcileReport fl_rep;
+      Exec_Reconcile(fl_rep);
+      has_exposure = Exec_HasOpenExposure(symbol);
+     }
+   ExitReason sym_fl_reason = XR_SessionEnd;
+   string     sym_fl_label  = "";
+   bool       sym_latched   = PM_IsFlattenLatchedFor(symbol, sym_fl_reason, sym_fl_label);
+   if(!has_exposure && sym_latched)
+     {
+      PM_ClearFlattenLatchFor(symbol);
+      sym_latched = false;
      }
    if(cfg.flatten_on_session_end && mkt.flatten_window_active && has_exposure)
      {
-      if(!g_pm_flatten_latched || g_pm_flatten_reason != XR_SessionEnd)
-         g_pm_tracks_rev++;
-      g_pm_flatten_latched = true;
-      g_pm_flatten_reason  = XR_SessionEnd;
-      g_pm_flatten_label   = "SESSION_CLOSED";
+      PM_SetFlattenLatchFor(symbol, XR_SessionEnd, "SESSION_CLOSED");
+      sym_latched   = true;
+      sym_fl_reason = XR_SessionEnd;
+      sym_fl_label  = "SESSION_CLOSED";
      }
    if(mkt.expiry_flatten_active && has_exposure)
      {
-      if(!g_pm_flatten_latched || g_pm_flatten_reason != XR_ContractExpiry)
-         g_pm_tracks_rev++;
-      g_pm_flatten_latched = true;
-      g_pm_flatten_reason  = XR_ContractExpiry;
-      g_pm_flatten_label   = "CONTRACT_EXPIRING";
+      PM_SetFlattenLatchFor(symbol, XR_ContractExpiry, "CONTRACT_EXPIRING");
+      sym_latched   = true;
+      sym_fl_reason = XR_ContractExpiry;
+      sym_fl_label  = "CONTRACT_EXPIRING";
      }
-   if(g_pm_flatten_latched && has_exposure)
+   if(sym_latched && has_exposure)
      {
       if(!broker_closed)
-         PM_ExecuteForcedWithBackoff(symbol, g_pm_flatten_reason, g_pm_flatten_label, clock_now);
+         PM_ExecuteForcedWithBackoff(symbol, sym_fl_reason, sym_fl_label, clock_now);
       res.worked = true;
       PM_PruneTracks();
       return(true);
@@ -476,7 +600,7 @@ inline bool PM_Step(const string symbol,
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);
-            continue;
+            break;
            }
          if(rearm_ret.code == RC_OK)
            {
@@ -522,16 +646,40 @@ inline bool PM_Step(const string symbol,
          RetInfo mod_ret = Exec_AttachOrModify(positions[i].ticket, positions[i].symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
-            g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
-            PM_RecordModify(g_pm_tracks[t_idx], clock_now, dec.is_be_move);
-            g_pm_tracks_rev++;
-            res.trails_executed++;
-            res.worked = true;
-            State_RecordSuccess();
-            Kernel_Log("PM_TRAIL_MOVE", StringFormat("sym=%s ticket=%llu old_sl=%.5f new_sl=%.5f",
-                       positions[i].symbol, positions[i].ticket, positions[i].sl, dec.new_sl));
             ReconcileReport rep;
-            Exec_Reconcile(rep);
+            const bool recon_ok = Exec_Reconcile(rep);
+            bool trail_confirmed = true;
+            if(recon_ok)
+              {
+               PositionInfo post_pos[];
+               const int npost = Exec_GetCachedPositions(positions[i].symbol, post_pos);
+               for(int pp = 0; pp < npost; ++pp)
+                 {
+                  if(post_pos[pp].ticket == positions[i].ticket ||
+                     TSB::PositionKey(post_pos[pp]) == TSB::PositionKey(positions[i]))
+                    {
+                     trail_confirmed = (post_pos[pp].sl > 0.0 && MathAbs(post_pos[pp].sl - dec.new_sl) <= 1e-4);
+                     break;
+                    }
+                 }
+              }
+            if(trail_confirmed)
+              {
+               g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
+               PM_RecordModify(g_pm_tracks[t_idx], clock_now, dec.is_be_move);
+               g_pm_tracks_rev++;
+               res.trails_executed++;
+               res.worked = true;
+               State_RecordSuccess();
+               Kernel_Log("PM_TRAIL_MOVE", StringFormat("sym=%s ticket=%llu old_sl=%.5f new_sl=%.5f",
+                          positions[i].symbol, positions[i].ticket, positions[i].sl, dec.new_sl));
+              }
+            else
+              {
+               Kernel_Log("PM_TRAIL_UNCONFIRMED", StringFormat("sym=%s ticket=%llu expected_sl=%.5f",
+                          positions[i].symbol, positions[i].ticket, dec.new_sl));
+              }
+            break;
            }
          else if(mod_ret.code != RC_SKIPPED && mod_ret.code != RC_KILL_ACTIVE)
            {

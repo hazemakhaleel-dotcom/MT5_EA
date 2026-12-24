@@ -93,15 +93,26 @@ inline int Exec_FindUnresolvedDeferredIndex(const string symbol,
                                             const bool is_long)
   {
    const int n = ArraySize(g_oms_deferred);
+   int match_idx   = -1;
+   int match_count = 0;
    for(int i = 0; i < n; ++i)
      {
       if(g_oms_deferred[i].ticket == 0 &&
          g_oms_deferred[i].symbol == symbol &&
          g_oms_deferred[i].magic == magic &&
          g_oms_deferred[i].is_long == is_long)
-         return(i);
+        {
+         match_idx = i;
+         match_count++;
+        }
      }
-   return(-1);
+   if(match_count > 1)
+     {
+      Kernel_Log("DEFER_UNRESOLVED_AMBIGUOUS", StringFormat("sym=%s magic=%llu long=%d matches=%d",
+                 symbol, magic, (is_long ? 1 : 0), match_count));
+      return(-1);
+     }
+   return(match_idx);
   }
 
 inline void Exec_RemoveDeferredAt(const int idx)
@@ -334,8 +345,12 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int i = 0; i < b_count; ++i)
       cache[i] = next[i];
 
+   int unres_cnt = 0;
+   for(int d = 0; d < ArraySize(g_oms_deferred); ++d)
+      if(g_oms_deferred[d].ticket == 0)
+         unres_cnt++;
    rep.open_positions = b_count;
-   rep.healed         = (rep.error_count == 0);
+   rep.healed         = (rep.error_count == 0 && unres_cnt == 0);
   }
 
 // Pure diff for pending orders.
@@ -477,10 +492,25 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       g_oms_deferred[def_idx].ticket = ticket;
      }
    g_oms_deferred[def_idx].symbol      = symbol;
-   g_oms_deferred[def_idx].desired_sl  = desired_sl;
-   g_oms_deferred[def_idx].desired_tp  = desired_tp;
-   g_oms_deferred[def_idx].sl_at_defer = sl_at_defer;
-   g_oms_deferred[def_idx].tp_at_defer = tp_at_defer;
+   if(is_new)
+     {
+      g_oms_deferred[def_idx].desired_sl  = desired_sl;
+      g_oms_deferred[def_idx].desired_tp  = desired_tp;
+      g_oms_deferred[def_idx].sl_at_defer = sl_at_defer;
+      g_oms_deferred[def_idx].tp_at_defer = tp_at_defer;
+     }
+   else
+     {
+      if(desired_sl > 0.0)
+         g_oms_deferred[def_idx].desired_sl = desired_sl;
+      if(desired_tp > 0.0)
+         g_oms_deferred[def_idx].desired_tp = desired_tp;
+      // Preserve non-zero manual-override baseline across scale-ins.
+      if(sl_at_defer > 0.0 && g_oms_deferred[def_idx].sl_at_defer <= 0.0)
+         g_oms_deferred[def_idx].sl_at_defer = sl_at_defer;
+      if(tp_at_defer > 0.0 && g_oms_deferred[def_idx].tp_at_defer <= 0.0)
+         g_oms_deferred[def_idx].tp_at_defer = tp_at_defer;
+     }
    if(is_new)
      {
       g_oms_deferred[def_idx].failures        = 0;

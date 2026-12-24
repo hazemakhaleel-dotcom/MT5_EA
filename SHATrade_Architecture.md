@@ -1,6 +1,6 @@
 # SHATrade — Architecture v4.6 (Two-Bucket Platform-Isolated, Pre-Live Hardened, Optimized, Multi-Asset & AMP-Optional)
 
-**Date:** December 23, 2026 • **Compiler Verified:** MetaEditor64 build 6416 (7/7 `.mq5` targets, `0 errors, 0 warnings`)
+**Date:** December 23, 2026 • **Compiler Baseline:** MetaEditor64 build 6416 locally verified at v3.2 (7/7 `.mq5` targets, `0 errors, 0 warnings`); v4.6.1 CI compilation pending `.github/workflows/ci.yml` push
 
 ## 1. Overview
 

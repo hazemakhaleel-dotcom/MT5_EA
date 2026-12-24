@@ -295,7 +295,7 @@ void OnDeinit(const int reason)
    Signals_ClearAll();
    const bool sweep_tps = (reason == REASON_REMOVE || reason == REASON_CHARTCLOSE ||
                            reason == REASON_CLOSE || reason == REASON_ACCOUNT ||
-                           reason == REASON_PROGRAM);
+                           reason == REASON_PROGRAM || reason == REASON_INITFAILED);
    AMP_Unbind(Kernel_MagicBase(), sweep_tps);
   }
 

@@ -236,7 +236,21 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    const string key     = StateStore_MakeKey(symbol, magic_base, acct_id);
    string payload = "";
    if(!StateStore_Load(key, payload))
-      return(SLS_MISSING);
+     {
+      if(acct_id != "")
+        {
+         const string legacy_key = StateStore_MakeKey(symbol, magic_base);
+         if(legacy_key != key && StateStore_Load(legacy_key, payload) && payload != "")
+           {
+            if(StateStore_Save(key, payload))
+               Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", legacy_key, key));
+           }
+         else
+            return(SLS_MISSING);
+        }
+      else
+         return(SLS_MISSING);
+     }
    if(payload == "")
       return(SLS_CORRUPT);
 
