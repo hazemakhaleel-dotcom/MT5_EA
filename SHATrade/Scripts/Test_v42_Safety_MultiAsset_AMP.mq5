@@ -9,22 +9,7 @@
 #include "../Core/Portfolio/Portfolio.mqh"
 #include "../Core/Risk/RiskManagement.mqh"
 
-static int g_passed = 0;
-static int g_failed = 0;
-
-void Check(const bool cond, const string name)
-  {
-   if(cond)
-     {
-      g_passed++;
-      Print("[PASS] ", name);
-     }
-   else
-     {
-      g_failed++;
-      Print("[FAIL] ", name);
-     }
-  }
+#include "TestHarness.mqh"
 
 void OnStart()
   {
@@ -36,8 +21,11 @@ void OnStart()
    const string key = "shatrade_selftest_v43";
    const string payload = "VER=1\nPEAK_EQ=12500.500000\nKILL_ACTIVE=0\n";
    string loaded = "";
-   Check(StateStore_Save(key, payload) && StateStore_Load(key, loaded) &&
-         StringFind(loaded, "PEAK_EQ=12500.500000") >= 0 && StateStore_Remove(key),
+   const bool saved_ok  = StateStore_Save(key, payload);
+   const bool loaded_ok = (saved_ok && StateStore_Load(key, loaded) &&
+                           StringFind(loaded, "PEAK_EQ=12500.500000") >= 0);
+   const bool removed_ok = StateStore_Remove(key);
+   Check(loaded_ok && removed_ok,
          "CStateStoreMT5 saves, reloads, and cleans up temp state file");
 
    // 2. Peak-equity Total DD latch survives day rollover & resets via Kernel_ResetTotalDD.
@@ -173,11 +161,9 @@ void OnStart()
    State_Init(sc, 10000.0, d0);
    State_UpdateAccount(10500.0, d0 + 60);
    State_SetPause(true, "CHECK_PAUSE");
-   Telemetry st_chk;
-   State_Get(st_chk);
    Check(State_IsPaused() && MathAbs(State_PeakEquity() - 10500.0) < 1e-6 &&
-         MathAbs(State_CurrentEquity() - st_chk.current_equity) < 1e-6 &&
-         State_HealthMask() == st_chk.health_mask && !State_HasHealth((uint)HF_TotalDDReached),
+         MathAbs(State_CurrentEquity() - 10500.0) < 1e-6 &&
+         State_HealthMask() == 0 && !State_HasHealth((uint)HF_TotalDDReached),
          "Zero-copy State getters expose paused, peak/current equity and health mask");
 
    DealInfo sync_d;
@@ -188,6 +174,14 @@ void OnStart()
          "AMP_IsSyncCorrectionDeal filters CQG sync deals only");
    Check(AMP_ParseTPTicket("AMP_TP|778899") == 778899 && AMP_ParseTPTicket("SHA|EMA") == 0,
          "AMP_ParseTPTicket parses linked resting TP position key");
+
+   IPlatformAdapter *orig_amp_adapter = g_platform_adapter;
+   AMP_Bind(amp);
+   const bool amp_bound_ok = (g_platform_adapter != orig_amp_adapter);
+   AMP_Unbind();
+   const bool amp_unbound_ok = (g_platform_adapter == orig_amp_adapter);
+   Check(amp_bound_ok && amp_unbound_ok,
+         "AMP_Bind wraps and AMP_Unbind restores underlying platform adapter");
 
    PrintFormat("Test_v42_Safety_MultiAsset_AMP SUMMARY: passed=%d failed=%d -> %s",
                g_passed, g_failed, (g_failed == 0 ? "PASS" : "FAIL"));

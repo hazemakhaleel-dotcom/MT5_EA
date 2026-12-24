@@ -5,22 +5,7 @@
 #include "../Platform/MT5/AdapterMT5.mqh"
 #include "../Core/Shared/TSB.math.mqh"
 
-static int g_passed = 0;
-static int g_failed = 0;
-
-void Check(const bool cond, const string name)
-  {
-   if(cond)
-     {
-      g_passed++;
-      Print("[PASS] ", name);
-     }
-   else
-     {
-      g_failed++;
-      Print("[FAIL] ", name);
-     }
-  }
+#include "TestHarness.mqh"
 
 void OnStart()
   {
@@ -72,7 +57,7 @@ void OnStart()
    Check(bars_ok && bars[0].time >= bars[9].time, "Platform_CopyBars returns series order");
    Check(Platform_GetBarTime(sym, TF_CURRENT, 0) > 0, "Platform_GetBarTime returns non-zero");
    if(bars_ok)
-      Check(Platform_GetBarsSince(sym, TF_CURRENT, bars[5].time, bars[0].time) >= 0, "Platform_GetBarsSince returns valid bar count");
+      Check(Platform_GetBarsSince(sym, TF_CURRENT, bars[5].time, bars[0].time) == 5, "Platform_GetBarsSince returns exact 5-bar count");
 
    Check(TSB::TimeISO(0) == "1970-01-01 00:00:00", "TSB::TimeISO epoch zero");
    Check(TSB::TimeISO((datetime)1735689600) == "2025-01-01 00:00:00", "TSB::TimeISO pure UTC 2025-01-01");

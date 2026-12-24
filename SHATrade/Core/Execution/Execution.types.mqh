@@ -33,6 +33,8 @@ struct ExecPolicy
    int              max_retries;
    int              retry_backoff_ms;
    int              fill_poll_ms;
+   bool             allow_deferred_sl;
+   bool             non_blocking_poll;
 
    ExecPolicy()
      {
@@ -48,7 +50,9 @@ struct ExecPolicy
       auto_filling     = true;
       max_retries      = 3;
       retry_backoff_ms = 200;
-      fill_poll_ms     = 2000;
+      fill_poll_ms      = 2000;
+      allow_deferred_sl = true;
+      non_blocking_poll = false;
      }
   };
 
@@ -92,7 +96,11 @@ struct ExecReport
    double        price_filled;
    double        slippage_price;
    double        slippage_units;
+   double        volume_requested;
    double        volume_filled;
+   bool          partial_fill;
+   bool          unknown_outcome;
+   int           raw_retcode;
    int           attempts;
 
    ExecReport()
@@ -103,16 +111,20 @@ struct ExecReport
    void Reset()
      {
       ret.Reset();
-      bracket_status  = BRK_NONE;
-      deal_ticket     = 0;
-      order_ticket    = 0;
-      position_ticket = 0;
-      expected_price  = 0.0;
-      price_filled    = 0.0;
-      slippage_price  = 0.0;
-      slippage_units  = 0.0;
-      volume_filled   = 0.0;
-      attempts        = 0;
+      bracket_status   = BRK_NONE;
+      deal_ticket      = 0;
+      order_ticket     = 0;
+      position_ticket  = 0;
+      expected_price   = 0.0;
+      price_filled     = 0.0;
+      slippage_price   = 0.0;
+      slippage_units   = 0.0;
+      volume_requested = 0.0;
+      volume_filled    = 0.0;
+      partial_fill     = false;
+      unknown_outcome  = false;
+      raw_retcode      = 0;
+      attempts         = 0;
      }
   };
 
@@ -127,6 +139,8 @@ struct DeferredBracket
    double   sl_at_defer;
    double   tp_at_defer;
    int      failures;
+   int      prune_ticks;
+   datetime created_time;
    datetime last_rearm_time;
 
    DeferredBracket()
@@ -145,6 +159,8 @@ struct DeferredBracket
       sl_at_defer     = 0.0;
       tp_at_defer     = 0.0;
       failures        = 0;
+      prune_ticks     = 0;
+      created_time    = 0;
       last_rearm_time = 0;
      }
   };

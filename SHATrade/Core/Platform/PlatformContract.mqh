@@ -147,6 +147,7 @@ interface IPlatformAdapter
    bool              GetPositionOpenMagic(const ulong position_id, ulong &magic_out);
    bool              GetDealInfo(const ulong deal_ticket, DealInfo &out);
    int               GetLastErrorCode();
+   bool              LastReadOk();
   };
 
 // Reusable pass-through decorator base class so broker wrappers override only custom methods.
@@ -335,6 +336,11 @@ public:
    int GetLastErrorCode()
      {
       return(HasInner() ? m_inner.GetLastErrorCode() : 0);
+     }
+
+   bool LastReadOk()
+     {
+      return(HasInner() ? m_inner.LastReadOk() : false);
      }
   };
 
@@ -565,6 +571,13 @@ inline int Platform_GetLastErrorCode()
    if(!Platform_HasAdapter())
       return(0);
    return(g_platform_adapter.GetLastErrorCode());
+  }
+
+inline bool Platform_LastReadOk()
+  {
+   if(!Platform_HasAdapter())
+      return(false);
+   return(g_platform_adapter.LastReadOk());
   }
 
 #endif // PLATFORM_CONTRACT_MQH

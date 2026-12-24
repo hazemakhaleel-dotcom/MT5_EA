@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.4 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 61 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
-  4. 9 real historical FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
+  3. 110 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  4. 9 deterministic offline FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import os
 import re
@@ -54,14 +54,16 @@ def gather_files():
     return sorted(list((ROOT / "SHATrade").rglob("*.mqh")) + list((ROOT / "SHATrade").rglob("*.mq5")))
 
 
+_LEX_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', flags=re.S)
+
+
 def strip_comments(text):
-    text = re.sub(r"//.*", "", text)
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return text
+    # Single-pass lexer so // or /* inside string literals are preserved while comments are removed.
+    return _LEX_RE.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
 
 
 def strip_strings(text):
-    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+    return _LEX_RE.sub(lambda m: '""' if m.group(0).startswith('"') else m.group(0), text)
 
 
 def block_layer(path: Path):
@@ -77,7 +79,7 @@ def block_layer(path: Path):
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.4) ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.5) ===")
     guards = {}
     graph = {}
 
@@ -130,9 +132,10 @@ def static_checks(files):
         (r"\bENUM_TIMEFRAMES\b|\bPERIOD_\w+\b", "MT5 timeframe enum"),
         (r"\bENUM_ORDER_TYPE\b|\bENUM_ORDER_TYPE_FILLING\b|\bORDER_TYPE_\w+\b|\bORDER_FILLING_\w+\b", "MT5 order enum"),
         (r"\bENUM_SYMBOL_\w+\b|\bSYMBOL_TRADE_\w+\b|\bSYMBOL_FILLING_\w+\b", "MT5 symbol enum"),
-        (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/position enum"),
+        (r"\bENUM_DEAL_\w+\b|\bDEAL_ENTRY_\w+\b|\bDEAL_TYPE_\w+\b|\bORDER_STATE_\w+\b|\bPOSITION_TYPE_\w+\b", "MT5 deal/order/position enum"),
+        (r"\bACCOUNT_[A-Z0-9_]+\b|\bCopyTicks\w*\s*\(|^\s*#import\b|^\s*#resource\b", "MT5 account enum / CopyTicks / #import / #resource"),
         (r"\bTRADE_RETCODE_\w+\b|\bTRADE_TRANSACTION_\w+\b", "MT5 trade retcode/transaction enum"),
-        (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
+        (r"\bINIT_SUCCEEDED\b|\bINIT_FAILED\b|\bINIT_PARAMETERS_INCORRECT\b|\bINIT_AGENT_NOT_SUITABLE\b|\b_Symbol\b|\bPeriod\s*\(\s*\)", "MT5 chart/init macro"),
         (r"\bAdapterMT5\b|\bPlatformMT5_Bind\b|\bAMPFutures\w*|\bAMP_", "Platform/MT5/AMP symbol"),
         (r"\bPlatform/MT5\b", "Platform/MT5 path"),
     ]
@@ -146,6 +149,8 @@ def static_checks(files):
         code = strip_comments(text)
         code_no_str = strip_strings(code)
         bucket, src_blk, src_lyr = block_layer(f)
+        if bucket == "Core" and src_blk not in LAYERS:
+            sfail(f"{rel}: unknown Core block '{src_blk}' not registered in LAYERS")
         is_bucket1 = bucket in ("Core", "Strategies")
 
         if is_bucket1 and f.name.endswith(".inputs.mqh"):
@@ -205,11 +210,11 @@ def static_checks(files):
             if re.search(pat, text if "property" in pat else code):
                 sfail(f"{rel}: forbidden MQL4 token {label}")
         for pat, label in cpp_forbidden:
-            if re.search(pat, code_no_str):
+            if re.search(pat, code_no_str, flags=re.M):
                 sfail(f"{rel}: forbidden C++-only/hazard token {label}")
         if is_bucket1:
             for pat, label in bucket1_mt5_forbidden:
-                if re.search(pat, code_no_str):
+                if re.search(pat, code_no_str, flags=re.M):
                     sfail(f"{rel}: Bucket 1 MT5/platform leak ({label})")
         if re.search(r"\b(TODO|STUB|UNIMPLEMENTED)\b", text):
             sfail(f"{rel}: leftover placeholder TODO/STUB/UNIMPLEMENTED")
@@ -332,19 +337,27 @@ def build_and_run(name: str, entry_path: Path, harness_cpp: str, tmpdir: Path):
 
     res = subprocess.run(
         ["g++", "-std=c++20", "-O1", "-Wno-format-security", str(cpp_path), "-o", str(bin_path)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, timeout=120,
     )
     if res.returncode != 0:
         print(f"[BUILD FAIL] {name}\n{res.stderr[:2500]}")
-        return False
-    run = subprocess.run([str(bin_path)], capture_output=True, text=True)
+        return False, 0
+    run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=120)
     print(f"=== RUN {name} (exit={run.returncode}) ===")
     for line in run.stdout.splitlines():
         if "[FAIL]" in line or "SUMMARY" in line or "[SCENARIO" in line or "[BACKTEST" in line or "PASS" in line or "ERROR" in line or "[INFO]" in line:
             print(" ", line)
     if run.stderr:
         print("  STDERR:", run.stderr[:500])
-    return run.returncode == 0 and "-> FAIL" not in run.stdout
+    m = re.search(r"SUMMARY:\s+passed=(\d+)\s+failed=(\d+)\s+->\s+(PASS|FAIL)", run.stdout)
+    if not m:
+        print(f"  [FAIL] {name}: missing SUMMARY line")
+        return False, 0
+    passed_cnt, failed_cnt, verdict = int(m.group(1)), int(m.group(2)), m.group(3)
+    if passed_cnt <= 0 or failed_cnt != 0 or verdict != "PASS":
+        print(f"  [FAIL] {name}: invalid summary passed={passed_cnt} failed={failed_cnt} verdict={verdict}")
+        return False, passed_cnt
+    return run.returncode == 0, passed_cnt
 
 
 SCRIPT_MAIN = """
@@ -421,20 +434,61 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
 static std::vector<MqlRates> LoadCSV(const string& path) {
     std::vector<MqlRates> asc;
     std::ifstream in(path);
+    if (!in.is_open()) {
+        std::fprintf(stderr, "[ERROR] LoadCSV: failed to open %s\n", path.c_str());
+        return asc;
+    }
     string line;
-    std::getline(in, line); // header
+    if (!std::getline(in, line)) return asc; // header
+    int line_no = 1;
     while (std::getline(in, line)) {
+        line_no++;
         if (line.empty()) continue;
         std::stringstream ss(line);
-        string tok;
-        MqlRates r;
-        std::getline(ss, tok, ','); r.time = std::stoll(tok);
-        std::getline(ss, tok, ','); r.open = std::stod(tok);
-        std::getline(ss, tok, ','); r.high = std::stod(tok);
-        std::getline(ss, tok, ','); r.low = std::stod(tok);
-        std::getline(ss, tok, ','); r.close = std::stod(tok);
-        std::getline(ss, tok, ','); r.tick_volume = std::stoll(tok);
-        asc.push_back(r);
+        string t_s, o_s, h_s, l_s, c_s, v_s;
+        if (!std::getline(ss, t_s, ',') || !std::getline(ss, o_s, ',') ||
+            !std::getline(ss, h_s, ',') || !std::getline(ss, l_s, ',') ||
+            !std::getline(ss, c_s, ',') || !std::getline(ss, v_s, ',')) {
+            std::fprintf(stderr, "[WARN] LoadCSV: malformed row %d in %s\n", line_no, path.c_str());
+            continue;
+        }
+        try {
+            auto parse_ll = [](const string& s, long long& out) -> bool {
+                size_t pos = 0;
+                out = std::stoll(s, &pos);
+                while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\r' || s[pos] == '\t')) pos++;
+                return pos == s.size();
+            };
+            auto parse_d = [](const string& s, double& out) -> bool {
+                size_t pos = 0;
+                out = std::stod(s, &pos);
+                while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\r' || s[pos] == '\t')) pos++;
+                return pos == s.size() && std::isfinite(out);
+            };
+            MqlRates r;
+            long long t_val = 0, v_val = 0;
+            if (!parse_ll(t_s, t_val) || !parse_d(o_s, r.open) || !parse_d(h_s, r.high) ||
+                !parse_d(l_s, r.low) || !parse_d(c_s, r.close) || !parse_ll(v_s, v_val)) {
+                std::fprintf(stderr, "[WARN] LoadCSV: strict parse failed on row %d in %s\n", line_no, path.c_str());
+                continue;
+            }
+            r.time = static_cast<datetime>(t_val);
+            r.tick_volume = v_val;
+            const double oc_max = std::max(r.open, r.close);
+            const double oc_min = std::min(r.open, r.close);
+            if (r.time <= 0 || r.open <= 0.0 || r.close <= 0.0 || r.low <= 0.0 ||
+                r.high < oc_max - 1e-12 || r.low > oc_min + 1e-12 || r.high < r.low) {
+                std::fprintf(stderr, "[WARN] LoadCSV: invalid OHLC geometry on row %d in %s\n", line_no, path.c_str());
+                continue;
+            }
+            if (!asc.empty() && r.time <= asc.back().time) {
+                std::fprintf(stderr, "[WARN] LoadCSV: non-monotonic timestamp on row %d in %s\n", line_no, path.c_str());
+                continue;
+            }
+            asc.push_back(r);
+        } catch (...) {
+            std::fprintf(stderr, "[WARN] LoadCSV: parse error on row %d in %s\n", line_no, path.c_str());
+        }
     }
     return asc;
 }
@@ -587,6 +641,7 @@ struct CMockPlatformAdapter : public IPlatformAdapter {
         out = it->second; return true;
     }
     int GetLastErrorCode() override { return 0; }
+    bool LastReadOk() override { return true; }
 };
 
 // Plug-and-play dummy strategy for E2E-24 & E2E-25.
@@ -643,8 +698,134 @@ struct CDummyBreakoutStrategy : public IStrategy {
     IExitSignalBlock*  ExitBlock() override  { return GetPointer(m_exit); }
 };
 
+struct CMemStateStore : public IStateStore {
+    std::map<string, string> kv;
+    bool allow_save = true;
+    bool force_load_empty_ok = false;
+    int  save_calls = 0;
+    bool Save(const string key, const string payload) override {
+        save_calls++;
+        if (!allow_save) return false;
+        kv[key] = payload; return true;
+    }
+    bool Load(const string key, string& payload) override {
+        if (force_load_empty_ok) { payload = ""; return true; }
+        auto it = kv.find(key); if (it == kv.end()) return false;
+        payload = it->second; return true;
+    }
+    bool Remove(const string key) override { return kv.erase(key) > 0; }
+};
+
+struct CScopedAdapter {
+    IPlatformAdapter *orig;
+    CScopedAdapter(CPlatformAdapterDecorator &dec) : orig(g_platform_adapter) {
+        dec.SetInner(orig);
+        Platform_SetAdapter(GetPointer(dec));
+    }
+    ~CScopedAdapter() { Platform_SetAdapter(orig); }
+};
+
+struct CFaultAdapterDecorator : public CPlatformAdapterDecorator {
+    bool fail_session = false;
+    bool fail_tick = false;
+    bool fail_pos_read = false;
+    bool fail_ord_read = false;
+    bool force_connected = false;
+    bool force_close_ok = false;
+    bool force_skip_mod = false;
+    bool force_zero_margin = false;
+    int  tick_calls = 0;
+    bool IsConnected() override { return force_connected ? true : CPlatformAdapterDecorator::IsConnected(); }
+    bool IsSessionOpen(const string sym, bool &out_open) override {
+        if (fail_session) { out_open = false; return false; }
+        return CPlatformAdapterDecorator::IsSessionOpen(sym, out_open);
+    }
+    bool GetTick(const string sym, TickInfo &out) override {
+        tick_calls++;
+        if (fail_tick) { out.Reset(); out.valid = false; return false; }
+        return CPlatformAdapterDecorator::GetTick(sym, out);
+    }
+    int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
+        if (fail_pos_read) { out.resize(0); return 0; }
+        return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
+    }
+    int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+        if (fail_ord_read) { out.resize(0); return 0; }
+        return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+    }
+    bool LastReadOk() override {
+        if (fail_pos_read || fail_ord_read) return false;
+        return CPlatformAdapterDecorator::LastReadOk();
+    }
+    RetInfo ClosePosition(const ulong t, const int dev) override {
+        if (force_close_ok) return RetOk("SENT");
+        return CPlatformAdapterDecorator::ClosePosition(t, dev);
+    }
+    RetInfo ModifyPosition(const ulong t, const double sl, const double tp) override {
+        if (force_skip_mod) return RetMake(RC_SKIPPED, 0, "NO_CHANGE_SIM");
+        return CPlatformAdapterDecorator::ModifyPosition(t, sl, tp);
+    }
+    bool CheckMargin(const string sym, const EntrySide s, const double v, const double px, double &out_m) override {
+        if (force_zero_margin) { out_m = 0.0; return true; }
+        return CPlatformAdapterDecorator::CheckMargin(sym, s, v, px, out_m);
+    }
+};
+
+struct CPendTimeoutInjectDecorator : public CPlatformAdapterDecorator {
+    int sends = 0;
+    bool injected = false;
+    ulong inj_ticket = 0;
+    double inj_vol = 0.0, inj_px = 0.0;
+    ulong inj_magic = 0;
+    CPendTimeoutInjectDecorator(ulong t, double v, double px, ulong m) : inj_ticket(t), inj_vol(v), inj_px(px), inj_magic(m) {}
+    RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+        sends++; out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10012, "TIMEOUT"); out.raw_retcode = 10012; return out.ret;
+    }
+    int GetOpenOrders(const string sf, const ulong mb, const bool fm, MqlArray<OrderInfo> &out) override {
+        if (sends >= 1 && !injected) {
+            injected = true;
+            MockOrd mo; mo.ticket = inj_ticket; mo.symbol = "EURUSD"; mo.type = ORDER_TYPE_BUY_LIMIT;
+            mo.volume = inj_vol; mo.price_open = inj_px; mo.magic = inj_magic;
+            g_env().orders.push_back(mo);
+        }
+        return CPlatformAdapterDecorator::GetOpenOrders(sf, mb, fm, out);
+    }
+};
+
+struct CAuditLogSink : public ILogSink {
+    int hits = 0;
+    bool Open(const string, const bool) override { return true; }
+    void Write(const string, const string, const string ev, const string) override {
+        if (ev == "NAKED_POSITION_AUDIT") hits++;
+    }
+    void Close() override {}
+};
+
+struct CAlwaysLongEntry : public IEntrySignalBlock {
+    string tag;
+    CAlwaysLongEntry(const string t = "ALWAYS_LONG") : tag(t) {}
+    string Name() override { return tag; }
+    int RequiredBars() override { return 0; }
+    void Reset() override {}
+    bool Evaluate(const string sym, const Timeframe, const MarketSnapshot& m, const MqlArray<Bar>&, EntrySignal& o) override {
+        o.Reset(); o.symbol = sym; o.side = ES_Long; o.order_kind = OK_Market;
+        o.entry_price = m.ask; o.sl_price = m.ask - 0.00200; o.tp_price = m.ask + 0.00400;
+        o.strength_0_100 = 80; o.strategy_tag = tag;
+        return true;
+    }
+};
+
+template<typename T>
+static bool CheckInvalidInput(T &inp, const T bad) {
+    const T saved = inp;
+    inp = bad;
+    const bool rejected = !ValidateInputs();
+    inp = saved;
+    return rejected;
+}
+
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running 61 E2E Kernel stress, regression & portability scenarios...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..111)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -855,17 +1036,17 @@ static void RunScenarios() {
                "E2E-8: Risk_BuildIntents allocates margin to stronger signal first");
     }
 
-    // 9. Transient REQUOTE/TIMEOUT retries succeed on attempt 3.
+    // 9. Transient REQUOTE/PRICE_CHANGED retries succeed on attempt 3.
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
-        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_PRICE_CHANGED, TRADE_RETCODE_DONE };
         ExecPolicy pol; pol.Reset(); pol.max_retries = 3; pol.retry_backoff_ms = 0; pol.max_spread_pts = 50.0;
         ExecRequest req; req.Reset();
         req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market;
         req.lots = 0.10; req.sl = 1.09800; req.tp = 1.10400; req.magic = TSB_MAGIC_BASE;
         ExecReport rep = Exec_PlaceEntry(pol, req);
         ECheck(rep.ret.code == RC_OK && rep.attempts == 3 && g_env().positions.size() == 1,
-               "E2E-9: transient REQUOTE/TIMEOUT retries succeed cleanly on attempt 3");
+               "E2E-9: transient REQUOTE/PRICE_CHANGED retries succeed cleanly on attempt 3");
     }
 
     // 10. Repeated INVALID_STOPS trips HF_ErrorStorm latch & Kernel_ResetErrorStorm clears it.
@@ -1731,7 +1912,7 @@ static void RunScenarios() {
         MqlArray<OrderIntent> intents; intents.resize(1);
         intents[0].Reset(); intents[0].sig.symbol = "GBPUSD"; intents[0].sig.side = ES_Long;
         intents[0].sig.strength_0_100 = 80; intents[0].sizing.ret = RetOk("OK");
-        intents[0].sizing.lots = 0.10; intents[0].sizing.risk_amount = 100.0; intents[0].magic = 900002;
+        intents[0].sizing.lots = 0.10; intents[0].sizing.sl_price = 1.24000; intents[0].sizing.risk_amount = 100.0; intents[0].magic = 900002;
         MqlArray<OrderIntent> app1;
         int c1 = Portfolio_SelectIntents(intents, ps, ex, pd, app1); // 100 + 100 > 150 -> reject
 
@@ -2126,10 +2307,11 @@ static void RunScenarios() {
         bool p02_p07_ok = (p_sync.size() == 1 && MathAbs(p_sync[0].tp - 5020.00) < 1e-6 &&
                            g_env().orders.size() == 1 && MathAbs(g_env().orders[0].volume - 1.0) < 1e-9);
 
-        // (c) P0-3: If CancelOrder fails during ClosePosition, ClosePosition MUST NOT close the position (no naked resting TP).
+        // (c) P1-7: If CancelOrder fails during ClosePosition, ClosePosition MUST still close the position
+        //           so an emergency/Kill/SL flatten is never blocked by a stuck resting TP cancel.
         g_env().cancel_retcode_queue = { TRADE_RETCODE_TIMEOUT };
         RetInfo r_cls_fail = Platform_ClosePosition(g_env().positions[0].ticket, 10);
-        bool p03_ok = (r_cls_fail.code == RC_RETRYABLE && g_env().positions.size() == 1 && g_env().orders.size() == 1);
+        bool p03_ok = (r_cls_fail.code == RC_OK && g_env().positions.empty());
 
         // (d) P1-4: Offline orphan pruning does NOT spam CancelOrder.
         MockOrd orph; orph.ticket = 9555; orph.symbol = "MES"; orph.type = ORDER_TYPE_SELL_LIMIT;
@@ -3204,9 +3386,10 @@ static void RunScenarios() {
         size_t end_pos = full_payload.find("END=1");
         bool has_end_marker = (end_pos != string::npos);
         st61.kv[skey] = has_end_marker ? full_payload.substr(0, end_pos) : "VER=1\n";
-        bool trunc_rejected = !Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time);
+        datetime lb61 = 0, nrb61 = 0;
+        bool trunc_rejected = (Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, lb61, nrb61) == SLS_CORRUPT);
         st61.kv[skey] = full_payload;
-        bool valid_loaded = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time);
+        bool valid_loaded = (Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, lb61, nrb61) == SLS_LOADED);
         // Bump PM_TracksRev with identical payload + tiny peak delta (<0.1%) within 10s -> syncs revs on first call.
         MqlArray<PMPositionTrack> tr61; PM_ExportTracks(tr61); PM_RestoreTracks(tr61);
         g_env().server_time += 1;
@@ -3276,7 +3459,7 @@ static void RunScenarios() {
         // Pure TP-only (sl=0, tp>0) surpassed deferral clears cleanly without emergency close.
         g_env().positions.clear(); g_env().orders.clear();
         MockPos p_tpo; p_tpo.ticket = 6143; p_tpo.position_id = 6143; p_tpo.symbol = "MES";
-        p_tpo.type = POSITION_TYPE_BUY; p_tpo.volume = 1.0; p_tpo.open_price = 5000.00; p_tpo.sl = 0.0; p_tpo.tp = 0.0;
+        p_tpo.type = POSITION_TYPE_BUY; p_tpo.volume = 1.0; p_tpo.open_price = 5000.00; p_tpo.sl = 4990.00; p_tpo.tp = 0.0;
         p_tpo.magic = 900001;
         g_env().positions.push_back(p_tpo);
         Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
@@ -3336,6 +3519,2069 @@ static void RunScenarios() {
                stale_exp_ok && closed_ttl_ok && backoff_iso_ok && pure_tp_ok &&
                flip_guard_ok && flat_notes_ok && trans_eq_ok,
                "E2E-61: v4.4 review fixes (ParseHHMM, bar cache, IsStopped, AMP, stateio, PM, OMS, transient eq=0)");
+    }
+
+    // 62. P0-1 Regression: Final-attempt TIMEOUT-but-filled recovers (max_retries=0), and unrecovered TIMEOUT sets unknown_outcome.
+    {
+        struct CTimeoutFillDecorator : public CPlatformAdapterDecorator {
+            bool fill_on_timeout = true;
+            int send_count = 0;
+            RetInfo SendOrder(const SendRequest& req, SendResult& out) override {
+                send_count++;
+                if (fill_on_timeout) {
+                    MockPos mp; mp.ticket = g_env().next_ticket++; mp.position_id = mp.ticket;
+                    mp.symbol = req.symbol; mp.type = (req.side == ES_Long ? POSITION_TYPE_BUY : POSITION_TYPE_SELL);
+                    mp.volume = req.volume; mp.open_price = req.price; mp.sl = req.sl; mp.tp = req.tp;
+                    mp.magic = req.magic; mp.time = g_env().server_time;
+                    g_env().positions.push_back(mp);
+                }
+                out.Reset();
+                out.ret = RetMake(RC_RETRYABLE, TRADE_RETCODE_TIMEOUT, "TIMEOUT");
+                return out.ret;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep62; ep62.Reset(); ep62.max_retries = 0; ep62.retry_backoff_ms = 0;
+        Exec_SetPolicy(ep62);
+        IPlatformAdapter *orig62 = g_platform_adapter;
+        CTimeoutFillDecorator dec62; dec62.SetInner(orig62);
+        Platform_SetAdapter(GetPointer(dec62));
+        ExecRequest req62; req62.Reset();
+        req62.sig.symbol = "EURUSD"; req62.sig.side = ES_Long; req62.sig.order_kind = OK_Market;
+        req62.lots = 0.10; req62.sl = 1.09800; req62.tp = 1.10400; req62.magic = TSB_MAGIC_BASE + 1;
+        dec62.fill_on_timeout = true;
+        ExecReport rep_rec = Exec_PlaceEntry(ep62, req62);
+        bool rec_ok = (rep_rec.ret.code == RC_OK && !rep_rec.unknown_outcome && g_env().positions.size() == 1);
+        g_env().positions.clear(); Exec_ClearCache();
+        dec62.fill_on_timeout = false;
+        dec62.send_count = 0;
+        ExecReport rep_unk = Exec_PlaceEntry(ep62, req62);
+        bool unk_ok = (rep_unk.ret.code == RC_RETRYABLE && rep_unk.unknown_outcome && dec62.send_count == 1);
+        Platform_SetAdapter(orig62);
+        ECheck(rec_ok && unk_ok,
+               "E2E-62: P0-1 final-attempt TIMEOUT recovers fill when present and marks unknown_outcome when absent");
+    }
+
+    // 63. P0-2 Regression: Netting account blocks EA entry when foreign-magic position exists on symbol.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        MockPos fpos; fpos.ticket = 6301; fpos.position_id = 6301; fpos.symbol = "EURUSD";
+        fpos.type = POSITION_TYPE_BUY; fpos.volume = 0.50; fpos.open_price = 1.10000;
+        fpos.magic = 0; // manual / foreign trade
+        g_env().positions.push_back(fpos);
+        ExecPolicy ep63; ep63.Reset(); ep63.max_retries = 0;
+        Exec_SetPolicy(ep63);
+        ExecRequest req63; req63.Reset();
+        req63.sig.symbol = "EURUSD"; req63.sig.side = ES_Long; req63.sig.order_kind = OK_Market;
+        req63.lots = 0.10; req63.sl = 1.09800; req63.tp = 1.10400; req63.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep63 = Exec_PlaceEntry(ep63, req63);
+        ECheck(rep63.ret.code == RC_SKIPPED && rep63.ret.msg == "FOREIGN_NETTING_EXPOSURE" && g_env().send_calls == 0,
+               "E2E-63: P0-2 netting entry blocked when foreign-magic exposure exists on symbol");
+    }
+
+    // 64. P0-4 Regression: Corrupt state file (bad CRC) latches STATE_CORRUPT_QUARANTINED Kill and preserves file on disk.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        CMemStateStore st64; StateStore_Set(&st64);
+        string skey64 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+        string bad_payload = "VER=1\nPEAK_EQ=15000.000000\nCRC=12345\nEND=1\n";
+        st64.kv[skey64] = bad_payload;
+        KernelConfig kc64; kc64.Reset();
+        kc64.symbol = "EURUSD"; kc64.timeframe = TF_H1; kc64.persist_state = true;
+        Kernel_Init(kc64);
+        bool killed = (State_IsKillActive() && State_KillReason() == "STATE_CORRUPT_QUARANTINED");
+        bool preserved = (st64.kv[skey64] == bad_payload);
+        Kernel_Deinit(0);
+        bool preserved_after_deinit = (st64.kv[skey64] == bad_payload);
+        Kernel_ClearKill("CLEANUP");
+        StateStore_Clear();
+        ECheck(killed && preserved && preserved_after_deinit,
+               "E2E-64: P0-4 corrupt state latches STATE_CORRUPT_QUARANTINED Kill without overwriting file");
+    }
+
+    // 65. P0-5 Regression: Deferred bracket re-arm under PM_TRAIL_ATR preserves TP and skips same-pass trailing.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        datetime bt65 = 1735689600;
+        SetCrossBars(bt65, true);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        MockPos mp65; mp65.ticket = 6501; mp65.position_id = 6501; mp65.symbol = "EURUSD";
+        mp65.type = POSITION_TYPE_BUY; mp65.volume = 0.10; mp65.open_price = 1.09500;
+        mp65.sl = 0.0; mp65.tp = 0.0; mp65.magic = TSB_MAGIC_BASE + 1; mp65.time = bt65 - 3600;
+        g_env().positions.push_back(mp65);
+        g_env().bid = 1.10500; g_env().ask = 1.10510;
+        Exec_MarkBracketDeferred(6501, "EURUSD", 1.09300, 1.12000, 0.0, 0.0);
+        ReconcileReport rr65; Exec_Reconcile(rr65);
+        MarketSnapshot m65; Market_Snapshot("EURUSD", m65, bt65);
+        PMConfig pmc65; pmc65.Reset();
+        pmc65.trail.mode = PM_TRAIL_ATR; pmc65.trail.atr_mult = 1.0;
+        pmc65.trail_atr_period = 5; pmc65.trail.min_move_pts = 1; pmc65.rearm_interval_sec = 0;
+        PMStepResult res65;
+        PM_Step("EURUSD", TF_H1, m65, bt65, pmc65, res65);
+        ECheck(res65.rearms_executed == 1 && res65.trails_executed == 0 &&
+               MathAbs(g_env().positions[0].sl - 1.09300) < 1e-6 &&
+               MathAbs(g_env().positions[0].tp - 1.12000) < 1e-6,
+               "E2E-65: P0-5 rearm under PM_TRAIL_ATR skips same-pass trailing and preserves TP");
+    }
+
+    // 66. P1-1 Regression: BRK_CHK_DEFER (StopLevel wait) never increments failure fuse or emergency-closes.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 50; g_env().freeze_level_pts = 0;
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        MockPos mp66; mp66.ticket = 6601; mp66.position_id = 6601; mp66.symbol = "EURUSD";
+        mp66.type = POSITION_TYPE_BUY; mp66.volume = 0.10; mp66.open_price = 1.10000;
+        mp66.sl = 0.0; mp66.tp = 0.0; mp66.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp66);
+        g_env().bid = 1.10000; g_env().ask = 1.10010;
+        Exec_MarkBracketDeferred(6601, "EURUSD", 1.09980, 1.10500, 0.0, 0.0); // SL 20 pts < StopLevel 50
+        ReconcileReport rr66; Exec_Reconcile(rr66);
+        MarketSnapshot m66; Market_Snapshot("EURUSD", m66);
+        bool em66 = false;
+        for (int k = 0; k < 5; ++k) {
+            PM_RearmBrackets(g_oms_positions[0], m66, g_env().server_time + k * 5, 2, 0, em66);
+        }
+        ECheck(!em66 && g_env().positions.size() == 1 && g_oms_positions[0].bracket_rearm_failures == 0,
+               "E2E-66: P1-1 StopLevel wait (BRK_CHK_DEFER) does not increment failure fuse or emergency-close");
+    }
+
+    // 67. P1-5 Regression: Connected equity==0 && balance==0 glitch does not trigger 100% DD Kill.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().connected = 1;
+        KernelConfig kc67; kc67.Reset();
+        kc67.symbol = "EURUSD"; kc67.timeframe = TF_H1; kc67.persist_state = false;
+        kc67.state_cfg.max_total_dd_pct = 10.0; kc67.state_cfg.kill_on_total_dd = true;
+        Kernel_Init(kc67);
+        g_env().server_time += 10;
+        g_env().equity = 0.0; g_env().balance = 0.0;
+        Kernel_Tick();
+        bool ok67 = (!State_IsKillActive() && !State_HasHealth((uint)HF_TotalDDReached) &&
+                     MathAbs(State_CurrentEquity() - 10000.0) < 1e-6);
+        Kernel_Deinit(0);
+        ECheck(ok67, "E2E-67: P1-5 connected equity==0 && balance==0 glitch does not trip 100% DD Kill");
+    }
+
+    // 68. P1-6 Regression: LAST_ENTRY_BAR persists across restart and blocks duplicate same-bar entry.
+    {
+        // Reuses shared CMemStateStore & CAlwaysLongEntry
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        datetime bt68 = 1735689600; SetCrossBars(bt68, true);
+        CMemStateStore st68; StateStore_Set(&st68);
+        Signals_ClearAll(); CAlwaysLongEntry sig68("ALWAYS_LONG_68"); Signals_RegisterEntry(&sig68);
+        KernelConfig kc68; kc68.Reset();
+        kc68.symbol = "EURUSD"; kc68.timeframe = TF_H1; kc68.persist_state = true;
+        kc68.entry_on_new_bar_only = true; kc68.portfolio_max_concurrent = 4; kc68.portfolio_max_per_symbol = 4;
+        Kernel_Init(kc68);
+        Kernel_Tick(); // enters on bar bt68
+        int pos1 = static_cast<int>(g_env().positions.size());
+        Kernel_Deinit(0);
+        // Restart on SAME bar bt68
+        Kernel_Init(kc68);
+        g_env().server_time = bt68 + 60;
+        Kernel_Tick(); // must NOT double-enter on same bar!
+        int pos2 = static_cast<int>(g_env().positions.size());
+        Kernel_Deinit(0); Signals_ClearAll(); StateStore_Clear();
+        ECheck(pos1 == 1 && pos2 == 1,
+               "E2E-68: P1-6 LAST_ENTRY_BAR persists across restart and blocks duplicate same-bar entry");
+    }
+
+    // 69. P1-8, P1-14, P1-16 Regression: NaN/Inf rejected by Risk; magic collision hard-fails; full TF round-trip.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MarketSnapshot m69; Market_Snapshot("EURUSD", m69);
+        RiskContext rc69;
+        Risk_Bootstrap(rc69, 1.0, 1.5, 5.0, 50.0, DU_Points, 0.0, false, 0.0, 10000.0, 10000.0);
+        rc69.equity = std::numeric_limits<double>::quiet_NaN();
+        EntrySignal s69; s69.Reset(); s69.symbol = "EURUSD"; s69.side = ES_Long; s69.order_kind = OK_Market;
+        s69.entry_price = m69.ask; s69.sl_price = m69.ask - 0.00200; s69.tp_price = m69.ask + 0.00400;
+        bool nan_eq_rej = (Risk_BuildOrderWithMeta(rc69, s69, m69.meta).ret.code != RC_OK);
+        Risk_Bootstrap(rc69, 1.0, 1.5, 5.0, 50.0, DU_Points, 0.0, false, 0.0, 10000.0, 10000.0);
+        s69.sl_price = std::numeric_limits<double>::infinity();
+        bool inf_sl_rej = (Risk_BuildOrderWithMeta(rc69, s69, m69.meta).ret.code != RC_OK);
+        Signals_ClearAll();
+        CEMACrossStrategy dup1, dup2;
+        bool reg1 = Signals_RegisterStrategy(&dup1, TSB_MAGIC_BASE);
+        bool reg2 = Signals_RegisterStrategy(&dup2, TSB_MAGIC_BASE);
+        Signals_ClearAll();
+        bool tf_ok = (MT5_ToTimeframe(PERIOD_M2) == TF_M2 && MT5_FromTimeframe(TF_M2) == PERIOD_M2 &&
+                      MT5_ToTimeframe(PERIOD_H12) == TF_H12 && MT5_FromTimeframe(TF_H12) == PERIOD_H12 &&
+                      MT5_ToTimeframe((ENUM_TIMEFRAMES)99999) == TF_INVALID);
+        ECheck(nan_eq_rej && inf_sl_rej && reg1 && !reg2 && tf_ok,
+               "E2E-69: P1-8/P1-14/P1-16 NaN/Inf rejected, magic collision fails, full MT5 timeframes map cleanly");
+    }
+
+    // 70. P1-19 Regression: Exec_ClosePosition recovers TIMEOUT-then-POSITION_ALREADY_CLOSED as RC_OK.
+    {
+        struct CCloseTimeoutGone : public CPlatformAdapterDecorator {
+            int calls = 0;
+            RetInfo ClosePosition(const ulong ticket, const int) override {
+                calls++;
+                if (calls == 1) {
+                    // Simulate fill on server while reply timed out
+                    g_env().positions.clear();
+                    return RetMake(RC_RETRYABLE, TRADE_RETCODE_TIMEOUT, "TIMEOUT");
+                }
+                return RetMake(RC_SKIPPED, TRADE_RETCODE_POSITION_CLOSED, "POSITION_ALREADY_CLOSED");
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos mp70; mp70.ticket = 7001; mp70.position_id = 7001; mp70.symbol = "EURUSD";
+        mp70.type = POSITION_TYPE_BUY; mp70.volume = 0.10; mp70.open_price = 1.10000; mp70.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp70);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep70; ep70.Reset(); ep70.max_retries = 2; ep70.retry_backoff_ms = 0;
+        Exec_SetPolicy(ep70);
+        IPlatformAdapter *orig70 = g_platform_adapter;
+        CCloseTimeoutGone dec70; dec70.SetInner(orig70);
+        Platform_SetAdapter(GetPointer(dec70));
+        RetInfo r70 = Exec_ClosePosition(7001, "EURUSD", 10);
+        Platform_SetAdapter(orig70);
+        ECheck(r70.code == RC_OK && r70.msg == "CLOSE_RECOVERED",
+               "E2E-70: P1-19 close timeout followed by position gone recovers as RC_OK (CLOSE_RECOVERED)");
+    }
+
+    // 71. Section 11 & P1-15 Regression: Cutoff inside daily break does not wrap overnight; ValidateInputs rejects bad params.
+    {
+        MarketConfig mc71; mc71.Reset();
+        mc71.use_session_filter = true; mc71.session_start_min = 0; mc71.session_end_min = 1440;
+        mc71.use_daily_break = true; mc71.daily_break_start_min = 960; mc71.daily_break_end_min = 1020; // 16:00-17:00
+        mc71.use_entry_cutoff = true; mc71.entry_cutoff_min = 990; // 16:30 inside daily break
+        bool s_open = false, e_open = false, f_act = false;
+        // 10:00 (600 min) must still be open for entries (must NOT wrap overnight!)
+        Market_Configure(mc71);
+        Market_EvalSchedule((datetime)(1735689600 + 10 * 3600), true, s_open, e_open, f_act);
+        bool cutoff_ok = (s_open && e_open && !f_act);
+
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        double saved_risk = INP_RiskPerTradePct;
+        INP_RiskPerTradePct = 150.0;
+        int init_bad = OnInit();
+        INP_RiskPerTradePct = saved_risk;
+        ECheck(cutoff_ok && init_bad == INIT_PARAMETERS_INCORRECT,
+               "E2E-71: cutoff inside daily break avoids overnight wrap; ValidateInputs rejects >100% risk");
+    }
+
+    // 72. P0-3 Regression: Unresolved deferred bracket expires by wall-clock (30s) separate from failures,
+    //     and PM_Step emits edge-triggered NAKED_POSITION_AUDIT for owned sl==0 without deferral.
+    {
+        // Reuses shared CAuditLogSink
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        datetime t72 = 1735689600; g_env().server_time = t72;
+        Exec_MarkUnverifiedBracket("EURUSD", TSB_MAGIC_BASE + 1, true, 1.09800, 1.10400);
+        MqlArray<DeferredBracket> d72a; Exec_GetDeferredBrackets(d72a);
+        bool init_def = (d72a.size() == 1 && d72a[0].failures == 0);
+        // 5 reconcile cycles within 10s must NOT expire unresolved deferral
+        ReconcileReport rr72;
+        for (int k = 1; k <= 5; ++k) {
+            g_env().server_time = t72 + k * 2;
+            Exec_Reconcile(rr72);
+        }
+        MqlArray<DeferredBracket> d72b; Exec_GetDeferredBrackets(d72b);
+        bool kept_before_30s = (d72b.size() == 1 && d72b[0].failures == 0);
+        // After 31s wall-clock, unresolved deferral expires cleanly
+        g_env().server_time = t72 + 35;
+        Exec_Reconcile(rr72);
+        MqlArray<DeferredBracket> d72c; Exec_GetDeferredBrackets(d72c);
+        bool expired_after_30s = (d72c.size() == 0);
+
+        // Edge-triggered NAKED_POSITION_AUDIT on owned sl==0 without deferred bracket
+        CAuditLogSink sink72; Logger_SetSink(&sink72); Logger_Init("T72", true);
+        MockPos mp72; mp72.ticket = 7201; mp72.position_id = 7201; mp72.symbol = "EURUSD";
+        mp72.type = POSITION_TYPE_BUY; mp72.volume = 0.10; mp72.open_price = 1.10000;
+        mp72.sl = 0.0; mp72.tp = 1.10500; mp72.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp72);
+        Exec_Reconcile(rr72);
+        MarketSnapshot m72; Market_Snapshot("EURUSD", m72, g_env().server_time);
+        PMConfig pmc72; pmc72.Reset(); pmc72.trail.mode = PM_TRAIL_NONE;
+        PMStepResult res72;
+        PM_Step("EURUSD", TF_H1, m72, g_env().server_time, pmc72, res72);
+        PM_Step("EURUSD", TF_H1, m72, g_env().server_time + 1, pmc72, res72);
+        Logger_Deinit(); Logger_ClearSink();
+        ECheck(init_def && kept_before_30s && expired_after_30s && sink72.hits == 1,
+               "E2E-72: P0-3 unresolved defer expires by 30s clock (not failures) & NAKED_POSITION_AUDIT logs once");
+    }
+
+    // 73. P1-1 Regression: When SL is valid and TP is inside StopLevel, PM_RearmBrackets attaches SL immediately.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 50; g_env().freeze_level_pts = 0;
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        MockPos mp73; mp73.ticket = 7301; mp73.position_id = 7301; mp73.symbol = "EURUSD";
+        mp73.type = POSITION_TYPE_BUY; mp73.volume = 0.10; mp73.open_price = 1.10000;
+        mp73.sl = 0.0; mp73.tp = 0.0; mp73.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp73);
+        g_env().bid = 1.10000; g_env().ask = 1.10010;
+        // SL 100 pts away (valid > 50), TP 20 pts away (inside StopLevel 50 -> BRK_CHK_DEFER)
+        Exec_MarkBracketDeferred(7301, "EURUSD", 1.09900, 1.10020, 0.0, 0.0);
+        ReconcileReport rr73; Exec_Reconcile(rr73);
+        MarketSnapshot m73; Market_Snapshot("EURUSD", m73);
+        bool em73 = false;
+        RetInfo r73 = PM_RearmBrackets(g_oms_positions[0], m73, g_env().server_time + 5, 2, 0, em73);
+        ECheck(!em73 && r73.code == RC_SKIPPED && r73.msg == "BRACKET_REARM_PENDING" &&
+               MathAbs(g_env().positions[0].sl - 1.09900) < 1e-6 &&
+               MathAbs(g_env().positions[0].tp) < 1e-9 &&
+               MathAbs(g_oms_positions[0].sl - 1.09900) < 1e-6 &&
+               g_oms_positions[0].bracket_rearm_failures == 0,
+               "E2E-73: P1-1 valid SL attaches & syncs cache immediately while TP waits inside StopLevel");
+    }
+
+    // 74. P1-3 Regression: ExecReport populates volume_requested, partial_fill, and raw_retcode on DONE_PARTIAL.
+    {
+        struct CPartialFill74 : public CPlatformAdapterDecorator {
+            RetInfo SendOrder(const SendRequest& req, SendResult& out) override {
+                out.Reset();
+                MockPos mp; mp.ticket = g_env().next_ticket++; mp.position_id = mp.ticket;
+                mp.symbol = req.symbol; mp.type = POSITION_TYPE_BUY;
+                mp.volume = req.volume * 0.5; mp.open_price = req.price; mp.sl = req.sl; mp.tp = req.tp;
+                mp.magic = req.magic; mp.time = g_env().server_time;
+                g_env().positions.push_back(mp);
+                out.position_ticket = mp.ticket; out.order_ticket = mp.ticket;
+                out.volume_filled = mp.volume; out.price_filled = req.price;
+                out.partial_fill = true;
+                out.ret = RetMake(RC_OK, TRADE_RETCODE_DONE_PARTIAL, "DONE_PARTIAL");
+                return out.ret;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep74; ep74.Reset(); ep74.max_retries = 0; Exec_SetPolicy(ep74);
+        IPlatformAdapter *orig74 = g_platform_adapter;
+        CPartialFill74 dec74; dec74.SetInner(orig74); Platform_SetAdapter(GetPointer(dec74));
+        ExecRequest req74; req74.Reset();
+        req74.sig.symbol = "EURUSD"; req74.sig.side = ES_Long; req74.sig.order_kind = OK_Market;
+        req74.lots = 1.00; req74.sl = 1.09800; req74.tp = 1.10400; req74.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep74 = Exec_PlaceEntry(ep74, req74);
+        Platform_SetAdapter(orig74);
+        ECheck(rep74.ret.code == RC_OK && rep74.partial_fill &&
+               MathAbs(rep74.volume_requested - 1.00) < 1e-6 &&
+               MathAbs(rep74.volume_filled - 0.50) < 1e-6 &&
+               rep74.raw_retcode == TRADE_RETCODE_DONE_PARTIAL,
+               "E2E-74: P1-3 ExecReport records volume_requested, partial_fill, and raw_retcode on partial fill");
+    }
+
+    // 75. P1-4 Regression: Session flatten latch survives broker-closed window and executes on reopen.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        MockPos mp75; mp75.ticket = 7501; mp75.position_id = 7501; mp75.symbol = "EURUSD";
+        mp75.type = POSITION_TYPE_BUY; mp75.volume = 0.10; mp75.open_price = 1.10000;
+        mp75.sl = 1.09500; mp75.tp = 1.11000; mp75.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp75);
+        ReconcileReport rr75; Exec_Reconcile(rr75);
+        MarketSnapshot m75; Market_Snapshot("EURUSD", m75);
+        PMConfig pmc75; pmc75.Reset(); pmc75.flatten_on_session_end = true; pmc75.trail.mode = PM_TRAIL_NONE;
+        PMStepResult res75;
+        // Step 1: flatten window fires while broker session is closed -> latches without sending close
+        m75.flatten_window_active = true; m75.broker_session_open = false;
+        PM_Step("EURUSD", TF_H1, m75, g_env().server_time, pmc75, res75);
+        bool still_open_closed = (g_env().positions.size() == 1);
+        // Step 2: broker reopens and flatten window has passed -> latched flatten MUST still close position!
+        m75.flatten_window_active = false; m75.broker_session_open = true;
+        PM_Step("EURUSD", TF_H1, m75, g_env().server_time + 60, pmc75, res75);
+        bool closed_on_reopen = g_env().positions.empty();
+        ECheck(still_open_closed && closed_on_reopen,
+               "E2E-75: P1-4 session flatten latch survives broker-closed window and flattens on reopen");
+    }
+
+    // 76. P1-10 Regression: Missing symbol metadata on open position fails closed when portfolio_max_open_risk_pct > 0.
+    {
+        struct CMissingMeta76 : public CPlatformAdapterDecorator {
+            bool GetSymbolMeta(const string sym, SymbolMeta& out) override {
+                if (sym == "MYSTERY_SYM") return false;
+                return CPlatformAdapterDecorator::GetSymbolMeta(sym, out);
+            }
+        };
+        // Reuses shared CAlwaysLongEntry
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        datetime bt76 = 1735689600; SetCrossBars(bt76, true);
+        MockPos mp76; mp76.ticket = 7601; mp76.position_id = 7601; mp76.symbol = "MYSTERY_SYM";
+        mp76.type = POSITION_TYPE_BUY; mp76.volume = 1.0; mp76.open_price = 100.0;
+        mp76.sl = 90.0; mp76.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp76);
+        IPlatformAdapter *orig76 = g_platform_adapter;
+        CMissingMeta76 dec76; dec76.SetInner(orig76); Platform_SetAdapter(GetPointer(dec76));
+        Signals_ClearAll(); CAlwaysLongEntry sig76("ALWAYS_76"); Signals_RegisterEntry(&sig76);
+        KernelConfig kc76; kc76.Reset();
+        kc76.symbol = "EURUSD"; kc76.timeframe = TF_H1; kc76.persist_state = false;
+        kc76.portfolio_max_open_risk_pct = 5.0; kc76.portfolio_max_concurrent = 4;
+        Kernel_Init(kc76);
+        // Reconcile all symbols into cache so MYSTERY_SYM is present in existing[]
+        Exec_SetScope("", TSB_MAGIC_BASE, true);
+        Kernel_Tick();
+        int sends76 = g_env().send_calls;
+        Kernel_Deinit(0); Signals_ClearAll(); Platform_SetAdapter(orig76);
+        ECheck(sends76 == 0,
+               "E2E-76: P1-10 missing symbol metadata fails closed when portfolio_max_open_risk_pct > 0");
+    }
+
+    // 77. P1-11 Regression: Risk margin check rejects NaN/negative margin and re-checks at scaled final lots.
+    {
+        struct CMarginCheck77 : public CPlatformAdapterDecorator {
+            bool return_nan = false;
+            int checks = 0;
+            double last_checked_vol = 0.0;
+            bool CheckMargin(const string sym, const EntrySide side, const double vol, const double px, double& req) override {
+                checks++; last_checked_vol = vol;
+                if (return_nan) { req = std::numeric_limits<double>::quiet_NaN(); return true; }
+                // Non-linear tiered margin: 10000 per lot -> forces scale down from 0.50 to 0.25, then re-checks at 0.25
+                req = vol * 10000.0;
+                return true;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        IPlatformAdapter *orig77 = g_platform_adapter;
+        CMarginCheck77 dec77; dec77.SetInner(orig77); Platform_SetAdapter(GetPointer(dec77));
+        RiskContext rc77;
+        Risk_Bootstrap(rc77, 1.0, 1.5, 5.0, 25.0, DU_Points, 0.0, false, 0.0, 10000.0, 10000.0);
+        EntrySignal s77; s77.Reset(); s77.symbol = "EURUSD"; s77.side = ES_Long; s77.order_kind = OK_Market;
+        s77.entry_price = 1.10012; s77.sl_price = 1.09812; s77.tp_price = 1.10412; // 200 pts -> 0.50 lot raw
+        dec77.return_nan = true;
+        SizingDecision d77_nan = Risk_BuildOrder(rc77, s77);
+        bool nan_rej = (d77_nan.ret.code != RC_OK);
+        dec77.return_nan = false; dec77.checks = 0;
+        SizingDecision d77_ok = Risk_BuildOrder(rc77, s77);
+        Platform_SetAdapter(orig77);
+        ECheck(nan_rej && d77_ok.ret.code == RC_OK && dec77.checks >= 2 &&
+               MathAbs(dec77.last_checked_vol - d77_ok.lots) < 1e-6 && d77_ok.lots <= 0.25 + 1e-6,
+               "E2E-77: P1-11 Risk rejects NaN margin and re-verifies CheckMargin at scaled final lots");
+    }
+
+    // 78. P1-18 Regression: Trail-modify failures on protected position throttle retries & do not trip HF_ErrorStorm.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        StateConfig sc78; sc78.Reset(); sc78.error_storm_count = 2;
+        State_Init(sc78, 10000.0, g_env().server_time);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        MockPos mp78; mp78.ticket = 7801; mp78.position_id = 7801; mp78.symbol = "EURUSD";
+        mp78.type = POSITION_TYPE_BUY; mp78.volume = 0.10; mp78.open_price = 1.09500;
+        mp78.sl = 1.09400; mp78.tp = 1.12000; mp78.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp78);
+        g_env().bid = 1.10500; g_env().ask = 1.10510;
+        ReconcileReport rr78; Exec_Reconcile(rr78);
+        MarketSnapshot m78; Market_Snapshot("EURUSD", m78);
+        PMConfig pmc78; pmc78.Reset();
+        pmc78.trail.mode = PM_TRAIL_FIXED; pmc78.trail.fixed_pts = 100.0;
+        pmc78.trail.min_move_pts = 10; pmc78.trail.modify_throttle_sec = 30;
+        g_env().modify_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
+        PMStepResult res78;
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time, pmc78, res78);
+        int mods_t1 = g_env().modify_calls;
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 5, pmc78, res78); // throttled within 30s
+        int mods_t2 = g_env().modify_calls;
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 35, pmc78, res78); // 2nd failure after cooldown
+        int mods_t3 = g_env().modify_calls;
+        pmc78.trail.modify_throttle_sec = 0;
+        g_env().modify_retcode_queue = { TRADE_RETCODE_INVALID_STOPS, TRADE_RETCODE_INVALID_STOPS };
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 100, pmc78, res78);
+        int mods_z1 = g_env().modify_calls;
+        PM_Step("EURUSD", TF_H1, m78, g_env().server_time + 102, pmc78, res78); // min 5s failure backoff blocks
+        int mods_z2 = g_env().modify_calls;
+        ECheck(mods_t1 == 1 && mods_t2 == 1 && mods_t3 == 2 && mods_z1 == 3 && mods_z2 == 3 && !State_HasHealth((uint)HF_ErrorStorm),
+               "E2E-78: P1-18 protected trail-modify failures throttle retries (incl. throttle=0 5s backoff) without ErrorStorm");
+    }
+
+    // 79. Section 11 Regression: Same-bar retry cap (max 3) & IsSessionOpen failure defaults broker_session_open=true.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MarketSnapshot m79;
+        { CFaultAdapterDecorator dec79; dec79.fail_session = true; CScopedAdapter sc79(dec79); Market_Snapshot("EURUSD", m79); }
+        bool unknown_not_closed = m79.broker_session_open;
+
+        // Verify same-bar retry cap stops at 3 retries on persistent REQUOTE
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        datetime bt79 = 1735689600; SetCrossBars(bt79, true);
+        Signals_ClearAll(); CAlwaysLongEntry sig79("CAP_79"); Signals_RegisterEntry(&sig79);
+        KernelConfig kc79; kc79.Reset();
+        kc79.symbol = "EURUSD"; kc79.timeframe = TF_H1; kc79.persist_state = false; kc79.start_paused = false;
+        kc79.entry_on_new_bar_only = true; kc79.exec_pol.max_retries = 0;
+        kc79.state_cfg.error_storm_count = 100;
+        Kernel_Init(kc79);
+        g_env().send_retcode_queue = {
+            TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE,
+            TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE
+        };
+        for (int k = 0; k < 6; ++k) {
+            g_env().server_time = bt79 + 60 + k * 5;
+            Kernel_Tick();
+        }
+        int sends79 = g_env().send_calls; // 1 initial + 3 retries = 4 max!
+        Kernel_Deinit(0); Signals_ClearAll();
+        ECheck(unknown_not_closed && sends79 == 4,
+               "E2E-79: IsSessionOpen failure defaults open (unknown!=closed) & same-bar retry caps at 3");
+    }
+
+    // 80. P2 Quote Validation & TSB Math NaN/Inf Fuzzing Regression.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().bid = 1.10050; g_env().ask = 1.10010; // inverted ask < bid
+        MarketSnapshot m80a; Market_Snapshot("EURUSD", m80a);
+        bool inv_invalid = !m80a.data_valid;
+        g_env().bid = std::numeric_limits<double>::quiet_NaN(); g_env().ask = 1.10010;
+        MarketSnapshot m80b; Market_Snapshot("EURUSD", m80b);
+        bool nan_invalid = !m80b.data_valid;
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        double pinf = std::numeric_limits<double>::infinity();
+        bool math_ok = (!TSB::IsFinite(qnan) && !TSB::IsFinite(pinf) && TSB::IsFinite(1.25) &&
+                        TSB::FloorToStep(qnan, 0.01) == 0.0 &&
+                        TSB::RoundToStep(pinf, 0.01) == 0.0 &&
+                        TSB::NormalizePrice(qnan, 0.00001, 5) == 0.0 &&
+                        TSB::StepDigits(qnan) == 2);
+        ECheck(inv_invalid && nan_invalid && math_ok,
+               "E2E-80: Market_Snapshot rejects inverted/NaN quotes & TSB math safely handles NaN/Inf");
+    }
+
+    // 81. Shim Fidelity & ValidateInputs Full Boundary Matrix Regression.
+    {
+        MqlDateTime dt81;
+        TimeToStruct((datetime)1735689600, dt81); // 2025-01-01 00:00:00 UTC
+        bool doy_zero_based = (dt81.year == 2025 && dt81.mon == 1 && dt81.day == 1 && dt81.day_of_year == 0);
+
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos mp81; mp81.ticket = 8101; mp81.position_id = 8101; mp81.symbol = "EURUSD";
+        mp81.type = POSITION_TYPE_BUY; mp81.volume = 0.10; mp81.open_price = 1.10000;
+        mp81.sl = 0.0; mp81.tp = 0.0; mp81.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp81);
+        g_env().modify_retcode_queue = { TRADE_RETCODE_DONE };
+        RetInfo rm81 = Platform_ModifyPosition(8101, 1.09800, 1.10500);
+        bool forced_done_applies = (rm81.code == RC_OK &&
+                                    MathAbs(g_env().positions[0].sl - 1.09800) < 1e-6 &&
+                                    MathAbs(g_env().positions[0].tp - 1.10500) < 1e-6);
+
+        // ValidateInputs rejects bad EMA, bad margin %, bad AMP offset, bad AMP safety mult
+        int sav_fast = INP_EntryFastEMA, sav_slow = INP_EntrySlowEMA;
+        double sav_mrg = INP_RiskMaxMarginPct;
+        bool sav_amp = INP_AMPEnable; int sav_off = INP_AMPServerToCTOffsetMin; double sav_mult = INP_AMPMarginSafetyMult;
+        INP_EntryFastEMA = 50; INP_EntrySlowEMA = 20;
+        bool bad_ema = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_EntryFastEMA = sav_fast; INP_EntrySlowEMA = sav_slow;
+        INP_RiskMaxMarginPct = 120.0;
+        bool bad_mrg = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_RiskMaxMarginPct = sav_mrg;
+        INP_AMPEnable = true; INP_AMPServerToCTOffsetMin = 999;
+        bool bad_off = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_AMPServerToCTOffsetMin = 0; INP_AMPMarginSafetyMult = 0.5;
+        bool bad_mult = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_AMPEnable = sav_amp; INP_AMPServerToCTOffsetMin = sav_off; INP_AMPMarginSafetyMult = sav_mult;
+        double sav_r = INP_RiskPerTradePct, sav_rr = INP_MinRiskReward, sav_or = INP_PortfolioMaxOpenRiskPct;
+        INP_RiskPerTradePct = std::numeric_limits<double>::quiet_NaN();
+        bool bad_nan_risk = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_RiskPerTradePct = sav_r;
+        INP_MinRiskReward = -1.0;
+        bool bad_neg_rr = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_MinRiskReward = sav_rr;
+        INP_PortfolioMaxOpenRiskPct = -2.0;
+        bool bad_neg_or = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_PortfolioMaxOpenRiskPct = sav_or;
+        g_env().modify_retcode_queue = { TRADE_RETCODE_DONE };
+        RetInfo rm_missing = Platform_ModifyPosition(999999, 1.09800, 1.10500);
+        bool missing_mod_fails = (rm_missing.code != RC_OK);
+
+        bool sav_en_ema = INP_EntryEnableEMA, sav_ex_ema = INP_ExitEnableEMACross;
+        int sav_fe = INP_EntryFastEMA, sav_se = INP_EntrySlowEMA;
+        INP_EntryEnableEMA = false; INP_ExitEnableEMACross = true;
+        INP_EntryFastEMA = 20; INP_EntrySlowEMA = 10;
+        bool bad_exit_ema = (OnInit() == INIT_PARAMETERS_INCORRECT);
+        INP_EntryEnableEMA = sav_en_ema; INP_ExitEnableEMACross = sav_ex_ema;
+        INP_EntryFastEMA = sav_fe; INP_EntrySlowEMA = sav_se;
+
+        ECheck(doy_zero_based && forced_done_applies && missing_mod_fails && bad_exit_ema &&
+               bad_ema && bad_mrg && bad_off && bad_mult && bad_nan_risk && bad_neg_rr && bad_neg_or,
+               "E2E-81: shim 0-based day_of_year, forced DONE PositionModify & full ValidateInputs NaN/range matrix");
+    }
+
+    // 82. Review Fix Regression: LAST_ENTRY_BAR dirty-save without rev bump, missing CRC rejected as SLS_CORRUPT,
+    //     and FLATTEN_LATCH persisted across restart while broker_closed.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        CMemStateStore st82; StateStore_Set(&st82);
+        Kernel_ResetStateSaveCache();
+        StateConfig sc82; sc82.Reset();
+        State_Init(sc82, 10000.0, g_env().server_time);
+        PM_ClearState(); Exec_ClearCache();
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, 0, 0);
+        // Now change ONLY last_entry_bar (no State/PM/Defer rev bump) and call non-forced save
+        datetime bar82 = 1735689600;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, bar82, 0);
+        datetime out_le = 0, out_nr = 0;
+        StateLoadStatus ls_ok = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+        bool bar_persisted = (ls_ok == SLS_LOADED && out_le == bar82);
+
+        // Strip CRC= line -> must be rejected as SLS_CORRUPT
+        string skey82 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+        string raw82 = st82.kv[skey82];
+        size_t cpos = raw82.find("CRC=");
+        size_t epos = raw82.find("END=1");
+        if (cpos != string::npos && epos != string::npos && epos > cpos)
+            st82.kv[skey82] = raw82.substr(0, cpos) + raw82.substr(epos);
+        StateLoadStatus ls_nocrc = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+
+        // Persist FLATTEN_LATCH across restart
+        PM_RestoreFlattenLatch(true, XR_SessionEnd, "SESSION_CLOSED");
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, bar82, 0);
+        PM_ClearState();
+        StateLoadStatus ls_fl = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, out_le, out_nr);
+        bool fl_latched = false; ExitReason fl_r = XR_None; string fl_l = "";
+        PM_GetFlattenLatch(fl_latched, fl_r, fl_l);
+        StateStore_Clear();
+        ECheck(bar_persisted && ls_nocrc == SLS_CORRUPT && ls_fl == SLS_LOADED && fl_latched && fl_r == XR_SessionEnd,
+               "E2E-82: LAST_ENTRY_BAR dirty-saves, missing CRC returns SLS_CORRUPT, FLATTEN_LATCH persists across restart");
+    }
+
+    // 83. Review Fix Regression: Multi-position NAKED_POSITION_AUDIT logs once per ticket (no ping-pong spam),
+    //     and Exec_PlaceEntry halts after attempt 1 TIMEOUT without re-sending while preserving unknown_outcome=true.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true); PM_ClearState();
+        CAuditLogSink sink83; Logger_SetSink(&sink83); Logger_Init("T83", true);
+        MockPos p83a; p83a.ticket = 8301; p83a.position_id = 8301; p83a.symbol = "EURUSD";
+        p83a.type = POSITION_TYPE_BUY; p83a.volume = 0.10; p83a.open_price = 1.10000; p83a.sl = 0.0; p83a.magic = TSB_MAGIC_BASE + 1;
+        MockPos p83b = p83a; p83b.ticket = 8302; p83b.position_id = 8302;
+        g_env().positions.push_back(p83a); g_env().positions.push_back(p83b);
+        ReconcileReport rr83; Exec_Reconcile(rr83);
+        MarketSnapshot m83; Market_Snapshot("EURUSD", m83, g_env().server_time);
+        PMConfig pmc83; pmc83.Reset(); pmc83.trail.mode = PM_TRAIL_NONE;
+        PMStepResult res83;
+        for (int k = 0; k < 5; ++k) PM_Step("EURUSD", TF_H1, m83, g_env().server_time + k, pmc83, res83);
+        Logger_Deinit(); Logger_ClearSink();
+
+        // Attempt 1 TIMEOUT (10012): halts without a 2nd send and preserves unknown_outcome=true.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        ExecPolicy ep83; ep83.Reset(); ep83.max_retries = 2; ep83.max_spread_pts = 50.0; ep83.retry_backoff_ms = 0;
+        Exec_SetPolicy(ep83);
+        ExecRequest req83; req83.Reset(); req83.sig.symbol = "EURUSD"; req83.sig.side = ES_Long;
+        req83.sig.order_kind = OK_Market; req83.lots = 0.10; req83.sl = 1.09800; req83.tp = 1.10400; req83.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep83 = Exec_PlaceEntry(ep83, req83);
+        ECheck(sink83.hits == 2 && rep83.ret.code != RC_OK && rep83.unknown_outcome && g_env().send_calls == 1,
+               "E2E-83: multi-pos NAKED_POSITION_AUDIT logs once per ticket & TIMEOUT halts with unknown_outcome=true");
+    }
+
+    // 84. Review Fix Regression: Risk NaN/Inf fail-closed matrix (tick_size=+Inf, margin_free=NaN/+Inf,
+    //     open_risk tick_value_loss=NaN, and recheck_margin RPC failure -> RC_RETRYABLE).
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        double pinf = std::numeric_limits<double>::infinity();
+        RiskContext rc84;
+        Risk_Bootstrap(rc84, 1.0, 1.5, 5.0, 25.0, DU_Points, 0.0, false, 4.0, 10000.0, 10000.0);
+        EntrySignal s84; s84.Reset(); s84.symbol = "EURUSD"; s84.side = ES_Long; s84.order_kind = OK_Market;
+        s84.entry_price = 1.10012; s84.sl_price = 1.09812; s84.tp_price = 1.10412;
+
+        SymbolMeta m_inf; Platform_GetSymbolMeta("EURUSD", m_inf);
+        m_inf.tick_size = pinf;
+        SizingDecision d_inf = Risk_BuildOrderWithMeta(rc84, s84, m_inf); // falls back to meta.point -> 100/(200+4) floored = 0.49
+        RiskContext rc84_rt = rc84; rc84_rt.round_turn_cost_per_lot = qnan;
+        SizingDecision d_rt_nan = Risk_BuildOrderWithMeta(rc84_rt, s84, m_inf);
+        bool inf_ts_safe = (d_inf.ret.code == RC_OK && MathAbs(d_inf.lots - 0.49) < 1e-6 &&
+                            d_rt_nan.ret.code == RC_SKIPPED && d_rt_nan.ret.msg == "RISK_NON_FINITE");
+
+        rc84.margin_free = qnan;
+        SizingDecision d_m_nan = Risk_BuildOrder(rc84, s84);
+        rc84.margin_free = pinf;
+        SizingDecision d_m_inf = Risk_BuildOrder(rc84, s84);
+        bool margin_nan_inf_rej = (d_m_nan.ret.code == RC_SKIPPED && d_m_inf.ret.code == RC_SKIPPED);
+
+        SymbolMeta m_nan_tv = m_inf; m_nan_tv.tick_size = 0.00001; m_nan_tv.tick_value_loss = qnan; m_nan_tv.tick_value = qnan;
+        double bad_stop_risk = Risk_CalcStopRiskAmount(0.10, 1.10000, 1.09800, true, m_nan_tv, 0.0);
+        bool stop_risk_sentinel = (bad_stop_risk < 0.0);
+
+        struct CRecheckFail84 : public CPlatformAdapterDecorator {
+            int n = 0;
+            bool CheckMargin(const string, const EntrySide, const double, const double, double& out) override {
+                n++;
+                if (n == 1) { out = 5000.0; return true; } // triggers downscale
+                return false; // RPC failure on recheck -> must return RC_RETRYABLE
+            }
+        };
+        rc84.margin_free = 10000.0;
+        IPlatformAdapter* orig84 = g_platform_adapter;
+        CRecheckFail84 dec84; dec84.SetInner(orig84); Platform_SetAdapter(GetPointer(dec84));
+        SizingDecision d_rpc = Risk_BuildOrder(rc84, s84);
+        Platform_SetAdapter(orig84);
+        ECheck(inf_ts_safe && margin_nan_inf_rej && stop_risk_sentinel && d_rpc.ret.code == RC_RETRYABLE,
+               "E2E-84: Risk guards +Inf tick_size, NaN/+Inf margin_free, NaN open-risk sentinel & recheck RPC RC_RETRYABLE");
+    }
+
+    // 85. Review Fix Regression: Market_Snapshot NaN spread=0, TSB overflow/NaN math, and AMP ClosePosition post-close TP cancel retry.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        g_env().bid = qnan; g_env().ask = 1.10010;
+        MarketSnapshot m85; Market_Snapshot("EURUSD", m85);
+        bool snap_spread_zero = (!m85.data_valid && m85.spread_pts == 0.0 && m85.spread_units == 0.0);
+        bool math_overflow_ok = (TSB::FloorToStep(1e308, 1e-100) == 0.0 &&
+                                 TSB::RoundToStep(1e308, 1e-100) == 0.0 &&
+                                 TSB::Clamp(qnan, 1.0, 5.0) == 1.0);
+
+        // AMP ClosePosition: 1st TP cancel fails -> still closes position AND retries TP cancel after close
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        AMPFuturesConfig ac85; ac85.Reset(); ac85.enabled = true; ac85.use_resting_limit_tp = true;
+        AMP_Bind(ac85);
+        MockPos mp85; mp85.ticket = 8501; mp85.position_id = 8501; mp85.symbol = "MES";
+        mp85.type = POSITION_TYPE_BUY; mp85.volume = 1.0; mp85.open_price = 5000.00; mp85.sl = 4990.00; mp85.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp85);
+        MockOrd mo85; mo85.ticket = 8502; mo85.symbol = "MES"; mo85.type = ORDER_TYPE_SELL_LIMIT;
+        mo85.volume = 1.0; mo85.price_open = 5020.00; mo85.magic = TSB_MAGIC_BASE + 1; mo85.comment = "AMP_TP|8501";
+        g_env().orders.push_back(mo85);
+        g_env().cancel_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
+        RetInfo cl85 = Platform_ClosePosition(8501, 20);
+        bool amp_closed_and_retried = (cl85.code == RC_OK && g_env().positions.empty() && g_env().orders.empty() && g_env().cancel_calls == 2);
+        AMP_Unbind();
+        ECheck(snap_spread_zero && math_overflow_ok && amp_closed_and_retried,
+               "E2E-85: NaN quote spread=0, TSB overflow/NaN Clamp safe, AMP ClosePosition retries stuck TP cancel post-close");
+    }
+
+    // 86. Review Fix Regression: Multi-strategy same-bar retry cap counts retry passes (not per-signal),
+    //     and Exec_ClosePosition escalates PARTIAL_CLOSE_INCOMPLETE and recovers POSITION_ALREADY_CLOSED after partial close.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        SetCrossBars(g_env().server_time, true);
+        Signals_ClearAll();
+        CAlwaysLongEntry s1("M86_A"), s2("M86_B"), s3("M86_C");
+        Signals_RegisterEntry(&s1); Signals_RegisterEntry(&s2); Signals_RegisterEntry(&s3);
+        KernelConfig kc86; kc86.Reset();
+        kc86.symbol = "EURUSD"; kc86.timeframe = TF_H1; kc86.persist_state = false; kc86.start_paused = false;
+        kc86.entry_on_new_bar_only = true; kc86.portfolio_max_concurrent = 4; kc86.portfolio_max_per_symbol = 4;
+        kc86.portfolio_allow_hedging = true; kc86.exec_pol.max_retries = 0; kc86.state_cfg.error_storm_count = 100;
+        Kernel_Init(kc86);
+        g_env().send_retcode_queue = {
+            TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE,
+            TRADE_RETCODE_DONE,    TRADE_RETCODE_DONE,    TRADE_RETCODE_DONE
+        };
+        Kernel_Tick(); // Tick 1: all 3 REQUOTE -> queued on retry pass 0
+        int pos_t1 = (int)g_env().positions.size();
+        g_env().server_time += 5;
+        Kernel_Tick(); // Tick 2: retry pass 1 fills all 3!
+        int pos_t2 = (int)g_env().positions.size();
+        Kernel_Deinit(0); Signals_ClearAll();
+
+        // Exec_ClosePosition partial close remaining
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep86; ep86.Reset(); ep86.max_retries = 0; ep86.fill_poll_ms = 0;
+        Exec_SetPolicy(ep86);
+        MockPos mp86; mp86.ticket = 8601; mp86.position_id = 8601; mp86.symbol = "EURUSD";
+        mp86.type = POSITION_TYPE_BUY; mp86.volume = 1.00; mp86.open_price = 1.10000; mp86.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp86);
+        g_env().partial_close_once = true;
+        RetInfo cr86 = Exec_ClosePosition(8601, "EURUSD");
+        bool partial_rem = (cr86.code == RC_FATAL && cr86.msg == "PARTIAL_CLOSE_INCOMPLETE" &&
+                            g_env().positions.size() == 1 && MathAbs(g_env().positions[0].volume - 0.50) < 1e-6);
+        // Now verify partial close followed by POSITION_ALREADY_CLOSED on retry recovers as CLOSE_RECOVERED
+        g_env().positions.clear();
+        mp86.ticket = 8602; mp86.position_id = 8602; mp86.volume = 1.00;
+        g_env().positions.push_back(mp86);
+        ep86.max_retries = 1; ep86.retry_backoff_ms = 0; Exec_SetPolicy(ep86);
+        g_env().partial_close_once = true;
+        g_env().close_retcode_queue = { TRADE_RETCODE_DONE, TRADE_RETCODE_POSITION_CLOSED };
+        RetInfo cr86b = Exec_ClosePosition(8602, "EURUSD");
+        bool partial_rec = (cr86b.code == RC_OK && cr86b.msg == "CLOSE_RECOVERED");
+        ECheck(pos_t1 == 0 && pos_t2 == 3 && partial_rem && partial_rec,
+               "E2E-86: multi-strategy retry passes, PARTIAL_CLOSE_INCOMPLETE & partial-close CLOSE_RECOVERED");
+    }
+
+    // 87. P0 Regression: Connected equity <= 0.0 with balance > 0.0 still updates StateManager and triggers DD/Kill,
+    //     while disconnected equity == 0.0 is still ignored as an offline transient read.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        KernelConfig kc87; kc87.Reset(); kc87.symbol = "EURUSD"; kc87.timeframe = TF_H1;
+        kc87.persist_state = false; kc87.log_to_file = false;
+        kc87.state_cfg.max_daily_dd_pct = 10.0; kc87.state_cfg.kill_on_daily_dd = true;
+        kc87.state_cfg.max_total_dd_pct = 20.0; kc87.state_cfg.kill_on_total_dd = true;
+        g_env().balance = 10000.0; g_env().equity = 10000.0; g_env().margin_free = 10000.0;
+        g_env().connected = true;
+        Kernel_Init(kc87);
+        // Offline transient equity == 0.0 must NOT trip Kill.
+        g_env().connected = false; g_env().equity = 0.0; g_env().server_time += 5;
+        Kernel_Tick();
+        bool offline_ignored = (!State_IsKillActive());
+        // Connected blowup (equity <= 0.0 while balance > 0.0) MUST update StateManager and trip Kill.
+        g_env().connected = true; g_env().equity = -250.0; g_env().server_time += 5;
+        Kernel_Tick();
+        Telemetry tel87; State_Get(tel87);
+        bool blowup_killed = (State_IsKillActive() && tel87.daily_dd_pct >= 100.0);
+        Kernel_ClearKill("CLEANUP_87");
+        Kernel_Deinit(0);
+        // Also verify connected equity==0.0 WITH open exposure triggers DD/Kill
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().balance = 10000.0; g_env().equity = 10000.0; g_env().margin_free = 10000.0;
+        g_env().connected = true;
+        MockPos p87; p87.ticket = 8701; p87.position_id = 8701; p87.symbol = "EURUSD";
+        p87.type = POSITION_TYPE_BUY; p87.volume = 1.0; p87.open_price = 1.10000; p87.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(p87);
+        Kernel_Init(kc87);
+        g_env().equity = 0.0; g_env().server_time += 5;
+        Kernel_Tick();
+        bool zero_with_pos_killed = State_IsKillActive();
+        Kernel_ClearKill("CLEANUP_87B");
+        Kernel_Deinit(0);
+        ECheck(offline_ignored && blowup_killed && zero_with_pos_killed,
+               "E2E-87: connected equity<0 or equity==0 with open pos triggers DD/Kill while offline/flat eq==0 ignored");
+    }
+
+    // 88. P1 Regression: AMP SendOrder fallback with position_ticket==0 on multi-position hedging account
+    //     returns TPDeferred instead of hijacking Position A's resting Limit TP.
+    {
+        struct CAsyncZeroTicketDecorator : public CPlatformAdapterDecorator {
+            ulong fake_order_ticket = 0;
+            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+                out.Reset(); out.ret = RetOk("ASYNC_NO_POS_TICKET");
+                out.position_ticket = 0; out.order_ticket = fake_order_ticket;
+                return out.ret;
+            }
+        };
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25; g_env().tick_value = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        MockPos pa88; pa88.ticket = 8801; pa88.position_id = 8801; pa88.symbol = "MES";
+        pa88.type = POSITION_TYPE_BUY; pa88.volume = 1.0; pa88.open_price = 4995.00; pa88.magic = 900001;
+        MockPos pb88; pb88.ticket = 8802; pb88.position_id = 8802; pb88.symbol = "MES";
+        pb88.type = POSITION_TYPE_BUY; pb88.volume = 1.0; pb88.open_price = 5000.00; pb88.magic = 900001;
+        g_env().positions.push_back(pa88);
+        g_env().positions.push_back(pb88);
+        MockOrd tpA; tpA.ticket = 8810; tpA.symbol = "MES"; tpA.type = ORDER_TYPE_SELL_LIMIT;
+        tpA.volume = 1.0; tpA.price_open = 5020.00; tpA.magic = 900001; tpA.comment = "AMP_TP|8801";
+        g_env().orders.push_back(tpA);
+
+        AMPFuturesConfig ac88; ac88.Reset(); ac88.enabled = true; ac88.use_resting_limit_tp = true;
+        CAsyncZeroTicketDecorator inner88; inner88.SetInner(g_platform_adapter);
+        inner88.fake_order_ticket = 8899; // does not match 8801 or 8802
+        CPlatformAdapterAMP amp88; amp88.Configure(GetPointer(inner88), ac88);
+        SendRequest req88; req88.Reset(); req88.symbol = "MES"; req88.side = ES_Long; req88.kind = OK_Market;
+        req88.volume = 1.0; req88.price = 5000.25; req88.sl = 4990.00; req88.tp = 5030.00; req88.magic = 900001;
+        SendResult sr88;
+        RetInfo r88 = amp88.SendOrder(req88, sr88);
+        bool deferred_ok = (r88.code == RC_OK && sr88.bracket_deferred &&
+                            g_env().orders.size() == 1 && g_env().orders[0].ticket == 8810 &&
+                            MathAbs(g_env().orders[0].price_open - 5020.00) < 1e-6);
+        ECheck(deferred_ok,
+               "E2E-88: AMP SendOrder with pos_ticket==0 on hedging account defers TP instead of hijacking Position A");
+    }
+
+    // 89. P2 Regression: AMP GetOpenPositions suppresses TP re-placement during HF_ErrorStorm,
+    //     and AdapterMT5::GetSymbolMeta rejects NaN/+Inf symbol metadata.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25; g_env().tick_value = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        StateConfig sc89; sc89.Reset(); State_Init(sc89, 10000.0, g_env().server_time);
+        State_AddHealth(HF_ErrorStorm);
+        MockPos p89; p89.ticket = 8901; p89.position_id = 8901; p89.symbol = "MES";
+        p89.type = POSITION_TYPE_BUY; p89.volume = 1.0; p89.open_price = 5000.00; p89.magic = 900001;
+        g_env().positions.push_back(p89);
+        MockOrd tp89; tp89.ticket = 8910; tp89.symbol = "MES"; tp89.type = ORDER_TYPE_SELL_LIMIT;
+        tp89.volume = 2.0; tp89.price_open = 5020.00; tp89.magic = 900001; tp89.comment = "AMP_TP|8901";
+        g_env().orders.push_back(tp89);
+        AMPFuturesConfig ac89; ac89.Reset(); ac89.enabled = true; ac89.use_resting_limit_tp = true;
+        AMP_Bind(ac89);
+        MqlArray<PositionInfo> out89;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, out89);
+        bool errstorm_suppressed = (out89.size() == 1 && g_env().orders.empty());
+        AMP_Unbind();
+        State_ClearHealth(HF_ErrorStorm);
+
+        // AdapterMT5::GetSymbolMeta must reject NaN and +Inf metadata
+        SymbolMeta sm89;
+        g_env().tick_value = std::numeric_limits<double>::quiet_NaN();
+        bool reject_nan = !g_platform_adapter->GetSymbolMeta("MES", sm89);
+        g_env().tick_value = std::numeric_limits<double>::infinity();
+        bool reject_inf = !g_platform_adapter->GetSymbolMeta("MES", sm89);
+        g_env().tick_value = 1.25;
+        bool accept_ok = g_platform_adapter->GetSymbolMeta("MES", sm89);
+        ECheck(errstorm_suppressed && reject_nan && reject_inf && accept_ok,
+               "E2E-89: AMP suppresses TP replace during HF_ErrorStorm & AdapterMT5 rejects NaN/+Inf SymbolMeta");
+    }
+
+    // 90. Hardening & Opt Regression: Main.mq5 ValidateInputs guards (State DD, MarketMaxStaleSec, PMTrailATRPeriod)
+    //     and PM_Step shared exit bar prefetch across multiple open positions.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        const double qnan = std::numeric_limits<double>::quiet_NaN();
+        bool bad_ddd   = CheckInvalidInput(INP_StateMaxDailyDDPct, -1.0);
+        bool bad_tdd   = CheckInvalidInput(INP_StateMaxTotalDDPct, 150.0);
+        bool bad_stale = CheckInvalidInput(INP_MarketMaxStaleSec, -5);
+        auto orig_tm   = INP_PMTrailMode; INP_PMTrailMode = PM_TRAIL_ATR;
+        bool bad_atr   = CheckInvalidInput(INP_PMTrailATRPeriod, 0);
+        bool bad_tatr  = CheckInvalidInput(INP_PMTrailATRMult, 0.0);
+        INP_PMTrailMode = orig_tm;
+        bool bad_espr  = CheckInvalidInput(INP_ExecMaxSpreadPts, qnan);
+        bool bad_pspr  = CheckInvalidInput(INP_PMMaxSpreadForTrail, -1.0);
+        bool bad_satr  = CheckInvalidInput(INP_EntryStopATRMult, qnan);
+        bool bad_be    = CheckInvalidInput(INP_PMBETriggerR, -0.5);
+        bool valid_restored = (ValidateInputs() && bad_satr && bad_tatr && bad_be);
+
+        // Also verify PM_Step prefetches exit bars ONCE for 2 open positions on the same symbol
+        struct CCountBarsExit90 : public IExitSignalBlock {
+            int eval_calls = 0;
+            void Reset() override {}
+            string Name() override { return "COUNT_BARS_EXIT_90"; }
+            int RequiredBars() override { return 5; }
+            bool Evaluate(const PositionInfo&, const Timeframe, const MarketSnapshot&, const MqlArray<Bar> &bars, ExitAdvice &out) override {
+                eval_calls++;
+                out.Reset();
+                return (ArraySize(bars) >= 5 && false);
+            }
+        };
+        struct CCountCopyBarsAdp90 : public CPlatformAdapterDecorator {
+            int copy_bars_calls = 0;
+            int CopyBars(const string s, const Timeframe tf, const int cnt, MqlArray<Bar> &out) override {
+                copy_bars_calls++;
+                return CPlatformAdapterDecorator::CopyBars(s, tf, cnt, out);
+            }
+        };
+        datetime bt90 = 1735689600;
+        SetCrossBars(bt90, true);
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); Signals_ClearAll();
+        CCountBarsExit90 exit90;
+        Signals_RegisterExit(GetPointer(exit90));
+        MockPos p90a; p90a.ticket = 9001; p90a.position_id = 9001; p90a.symbol = "EURUSD";
+        p90a.type = POSITION_TYPE_BUY; p90a.volume = 0.1; p90a.open_price = 1.10000; p90a.sl = 1.09500; p90a.magic = TSB_MAGIC_BASE + 1;
+        MockPos p90b = p90a; p90b.ticket = 9002; p90b.position_id = 9002;
+        g_env().positions.push_back(p90a); g_env().positions.push_back(p90b);
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ReconcileReport rr90; Exec_Reconcile(rr90);
+        MarketSnapshot m90; Market_Snapshot("EURUSD", m90, bt90 + 10);
+        IPlatformAdapter *orig90 = g_platform_adapter;
+        CCountCopyBarsAdp90 cadp90; cadp90.SetInner(orig90);
+        Platform_SetAdapter(GetPointer(cadp90));
+        PMConfig pmc90; pmc90.Reset(); pmc90.trail.mode = PM_TRAIL_NONE;
+        PMStepResult res90;
+        PM_Step("EURUSD", TF_H1, m90, bt90 + 10, pmc90, res90);
+        Platform_SetAdapter(orig90);
+        Signals_ClearAll();
+        bool shared_bars_ok = (exit90.eval_calls == 2 && cadp90.copy_bars_calls == 1);
+        ECheck(bad_ddd && bad_tdd && bad_stale && bad_atr && bad_espr && bad_pspr && valid_restored && shared_bars_ok,
+               "E2E-90: Main.mq5 ValidateInputs (DD/stale/ATR/spread) & PM_Step single shared exit bar fetch");
+    }
+
+    // 91. Round 3: Per-leg entry bracket defer (valid SL attached, close TP deferred), NaN Exec guards & bad-quote rearm skip.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().point = 0.00001; g_env().tick_size = 0.00001;
+        g_env().stop_level_pts = 50; // 0.00050
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); State_Init(StateConfig());
+        ExecPolicy pol91; pol91.Reset(); pol91.max_retries = 0; pol91.fill_poll_ms = 0;
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol91);
+
+        // Long: SL=1.09900 (100 pts >= 50 OK), TP=1.10030 (20 pts < 50 DEFER) -> SL attached immediately, TP=0 & BRK_DEFERRED.
+        ExecRequest req91; req91.Reset();
+        req91.sig.symbol = "EURUSD"; req91.sig.side = ES_Long; req91.sig.order_kind = OK_Market;
+        req91.lots = 0.1; req91.sl = 1.09900; req91.tp = 1.10030; req91.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep91 = Exec_PlaceEntry(pol91, req91);
+        bool per_leg_ok = (rep91.ret.code == RC_OK && rep91.bracket_status == BRK_DEFERRED &&
+                           g_env().positions.size() == 1 &&
+                           MathAbs(g_env().positions[0].sl - 1.09900) < 1e-6 &&
+                           MathAbs(g_env().positions[0].tp) < 1e-9);
+
+        // NaN guards in Exec_PlaceEntry & Exec_AttachOrModify.
+        const double qnan91 = std::numeric_limits<double>::quiet_NaN();
+        ExecRequest req_nan = req91; req_nan.lots = qnan91;
+        ExecReport r_nan_lot = Exec_PlaceEntry(pol91, req_nan);
+        ExecRequest req_nansl = req91; req_nansl.sl = qnan91;
+        ExecReport r_nan_sl = Exec_PlaceEntry(pol91, req_nansl);
+        RetInfo r_mod_nan = Exec_AttachOrModify(g_env().positions[0].ticket, "EURUSD", qnan91, 1.10200);
+        bool nan_exec_ok = (r_nan_lot.ret.code == RC_FATAL && r_nan_sl.ret.code == RC_FATAL && r_mod_nan.code == RC_FATAL);
+
+        // Bad/zero quote in PM_RearmBrackets skips without counting failures or emergency-closing.
+        PositionInfo pos91; pos91.Reset();
+        pos91.ticket = g_env().positions[0].ticket; pos91.position_id = pos91.ticket;
+        pos91.symbol = "EURUSD"; pos91.is_long = true; pos91.sl = 1.09900; pos91.tp = 0.0;
+        pos91.bracket_deferred = true; pos91.desired_sl = 1.09900; pos91.desired_tp = 1.10030;
+        pos91.bracket_rearm_failures = 2;
+        MarketSnapshot bad_mkt; bad_mkt.Reset(); bad_mkt.data_valid = false; bad_mkt.bid = 0.0; bad_mkt.ask = 0.0;
+        bool ec91 = false;
+        RetInfo r_badq = PM_RearmBrackets(pos91, bad_mkt, 1735689700, 3, 0, ec91);
+        bool bad_quote_ok = (r_badq.code == RC_SKIPPED && r_badq.msg == "BRACKET_REARM_BAD_QUOTE" && !ec91 && g_env().positions.size() == 1);
+
+        ECheck(per_leg_ok && nan_exec_ok && bad_quote_ok,
+               "E2E-91: per-leg entry bracket defer (SL attached, TP deferred), NaN Exec guards & bad-quote rearm skip");
+    }
+
+    // 92. Round 3: SL-only rearm failure escalates to emergency close & Exec_MarkUnverifiedBracket appends multiple rows.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().point = 0.00001; g_env().tick_size = 0.00001;
+        g_env().stop_level_pts = 50; // SL valid (100 pts), TP deferred (20 pts)
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); State_Init(StateConfig());
+        ExecPolicy pol92; pol92.Reset(); pol92.max_retries = 0; pol92.fill_poll_ms = 0;
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol92);
+
+        MockPos mp92; mp92.ticket = 9201; mp92.position_id = 9201; mp92.symbol = "EURUSD";
+        mp92.type = POSITION_TYPE_BUY; mp92.volume = 0.1; mp92.open_price = 1.10010; mp92.sl = 0.0; mp92.tp = 0.0;
+        mp92.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp92);
+        ReconcileReport rr92; Exec_Reconcile(rr92);
+        Exec_MarkBracketDeferred(9201, "EURUSD", 1.09900, 1.10030);
+
+        struct CFailModAdp92 : public CPlatformAdapterDecorator {
+            RetInfo ModifyPosition(const ulong t, const double sl, const double tp) override {
+                return RetMake(RC_FATAL, 10016, "FORCED_SL_MOD_FAIL");
+            }
+        };
+        IPlatformAdapter *orig92 = g_platform_adapter;
+        CFailModAdp92 fadp92; fadp92.SetInner(orig92);
+        Platform_SetAdapter(GetPointer(fadp92));
+
+        MarketSnapshot m92; Market_Snapshot("EURUSD", m92, 1735689700);
+        MqlArray<PositionInfo> p92;
+        Exec_GetCachedPositions("EURUSD", p92);
+        bool ec92a = false, ec92b = false;
+        RetInfo r92a = PM_RearmBrackets(p92[0], m92, 1735689710, 2, 0, ec92a);
+        Exec_GetCachedPositions("EURUSD", p92);
+        RetInfo r92b = PM_RearmBrackets(p92[0], m92, 1735689720, 2, 0, ec92b);
+        Platform_SetAdapter(orig92);
+        bool sl_only_esc_ok = (r92a.code == RC_FATAL && !ec92a && ec92b && g_env().positions.empty());
+
+        // Exec_MarkUnverifiedBracket appends distinct unresolved rows instead of overwriting.
+        Exec_ClearCache();
+        Exec_MarkUnverifiedBracket("EURUSD", TSB_MAGIC_BASE + 1, true, 1.09900, 1.10200);
+        Exec_MarkUnverifiedBracket("EURUSD", TSB_MAGIC_BASE + 1, true, 1.09850, 1.10250);
+        MqlArray<DeferredBracket> defs92;
+        Exec_GetDeferredBrackets(defs92);
+        bool multi_unver_ok = (defs92.size() == 2 &&
+                               MathAbs(defs92[0].desired_sl - 1.09900) < 1e-6 &&
+                               MathAbs(defs92[1].desired_sl - 1.09850) < 1e-6);
+
+        ECheck(sl_only_esc_ok && multi_unver_ok,
+               "E2E-92: SL-only rearm failure escalates to emergency close & Exec_MarkUnverifiedBracket appends rows");
+    }
+
+    // 93. Round 3: BRK_FAILED ErrorStorm accumulation, empty/unreadable state file -> SLS_CORRUPT, IsOwnedMagic ULONG_MAX safety.
+    {
+        StateConfig sc93; sc93.Reset(); sc93.error_storm_count = 2;
+        State_Init(sc93);
+        State_RecordExec(RetOk("OK"), false);
+        const bool after1_ok = (g_state_telemetry.entries_sent == 1 &&
+                                g_state_telemetry.consecutive_errors == 1 &&
+                                !State_HasHealth((uint)HF_ErrorStorm));
+        State_RecordExec(RetOk("OK"), false);
+        const bool after2_ok = (g_state_telemetry.entries_sent == 2 &&
+                                g_state_telemetry.consecutive_errors == 2 &&
+                                State_HasHealth((uint)HF_ErrorStorm));
+
+        // StateStore_Load returning true with empty payload must yield SLS_CORRUPT (fail-closed).
+        CMemStateStore estore93; estore93.allow_save = false; estore93.force_load_empty_ok = true;
+        IStateStore *orig_st93 = g_state_store;
+        StateStore_Set(GetPointer(estore93));
+        datetime leb93 = 0, nrb93 = 0;
+        StateLoadStatus sls93 = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, 1735689700, leb93, nrb93, true);
+        StateStore_Set(orig_st93);
+        const bool corrupt_empty_ok = (sls93 == SLS_CORRUPT);
+
+        // IsOwnedMagic near ULONG_MAX must not wrap around.
+        const ulong near_max = std::numeric_limits<ulong>::max() - 10ULL;
+        const bool owned_wrap_ok = (TSB::IsOwnedMagic(near_max + 5ULL, near_max) &&
+                                    !TSB::IsOwnedMagic(1ULL, near_max));
+
+        ECheck(after1_ok && after2_ok && corrupt_empty_ok && owned_wrap_ok,
+               "E2E-93: BRK_FAILED ErrorStorm accumulation, empty state -> SLS_CORRUPT & IsOwnedMagic ULONG_MAX safety");
+    }
+
+    // 94. Round 3: AMP opposite-side pos_key defers TP, unfiltered snapshot skips orphan prune, AdapterMT5 rejects ES_None.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        PlatformMT5_Bind();
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+
+        // AdapterMT5 SendOrder rejects ES_None.
+        SendRequest bad_side; bad_side.Reset();
+        bad_side.symbol = "MES"; bad_side.side = ES_None; bad_side.kind = OK_Market; bad_side.volume = 1.0;
+        SendResult sr_bs;
+        RetInfo r_bs = Platform_SendOrder(bad_side, sr_bs);
+        bool side_guard_ok = (r_bs.code == RC_FATAL && r_bs.msg == "INVALID_SIDE");
+
+        // AMP opposite-side pos_key: inner SendOrder returns ticket 9401 which is actually a SHORT position, while req is LONG.
+        MockPos opp_pos; opp_pos.ticket = 9401; opp_pos.position_id = 9401; opp_pos.symbol = "MES";
+        opp_pos.type = POSITION_TYPE_SELL; opp_pos.volume = 1.0; opp_pos.open_price = 5000.0; opp_pos.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(opp_pos);
+
+        struct COppSendAdp94 : public CPlatformAdapterDecorator {
+            RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                out.Reset(); out.ret = RetOk("OK"); out.position_ticket = 9401; out.order_ticket = 9401; out.volume_filled = req.volume;
+                return out.ret;
+            }
+        };
+        IPlatformAdapter *orig94 = g_platform_adapter;
+        COppSendAdp94 oadp94; oadp94.SetInner(orig94);
+        Platform_SetAdapter(GetPointer(oadp94));
+        AMPFuturesConfig ampc94; ampc94.Reset(); ampc94.enabled = true; ampc94.use_resting_limit_tp = true;
+        AMP_Bind(ampc94);
+        SendRequest req94; req94.Reset();
+        req94.symbol = "MES"; req94.side = ES_Long; req94.kind = OK_Market; req94.volume = 1.0;
+        req94.price = 5000.25; req94.sl = 4990.0; req94.tp = 5020.0; req94.magic = TSB_MAGIC_BASE + 1;
+        SendResult sr94;
+        RetInfo r94 = Platform_SendOrder(req94, sr94);
+        bool opp_defer_ok = (r94.code == RC_OK && sr94.bracket_deferred && g_env().orders.empty());
+
+        // Unfiltered internal snapshot (magic_base=0, filter_magic=false) must NOT prune another magic base's orphan TP.
+        MockOrd foreign_tp; foreign_tp.ticket = 9402; foreign_tp.symbol = "MES";
+        foreign_tp.type = ORDER_TYPE_SELL_LIMIT; foreign_tp.volume = 1.0; foreign_tp.price_open = 5050.0;
+        foreign_tp.magic = TSB_MAGIC_BASE + 5000; foreign_tp.comment = "AMP_TP|777777";
+        g_env().orders.push_back(foreign_tp);
+        MqlArray<PositionInfo> unf_pos;
+        Platform_GetOpenPositions("MES", 0, false, unf_pos);
+        bool foreign_kept = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 9402);
+        AMP_Unbind();
+        Platform_SetAdapter(orig94);
+
+        ECheck(side_guard_ok && opp_defer_ok && foreign_kept,
+               "E2E-94: AMP opposite-side pos_key defers TP, unfiltered snapshot preserves foreign TP & AdapterMT5 rejects ES_None");
+    }
+
+    // 95. Round 3: Future-tick staleness, invalid meta cache reject, Risk/Portfolio NaN guards, EMACross bad-quote & Main ValidateInputs.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        Market_ClearCache();
+        MarketConfig mc95; mc95.Reset(); mc95.max_stale_sec = 60;
+        Market_Configure(mc95);
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().tick_time = 1735689800; // 100s in future vs server_now=1735689700
+        g_env().server_time = 1735689700;
+        MarketSnapshot m_fut;
+        bool fut_ok = (Market_Snapshot("EURUSD", m_fut, 1735689700) && !m_fut.data_valid);
+
+        // Invalid meta (max_lot < min_lot) rejected by Market_GetCachedMeta.
+        Market_ClearCache();
+        g_env().min_lot = 1.0; g_env().max_lot = 0.5;
+        SymbolMeta bad_meta;
+        bool bad_meta_rej = !Market_GetCachedMeta("EURUSD", 1735689700, bad_meta);
+        g_env().min_lot = 0.01; g_env().max_lot = 100.0;
+
+        // Risk & Portfolio NaN guards.
+        const double qnan95 = std::numeric_limits<double>::quiet_NaN();
+        SymbolMeta good_meta; Market_GetCachedMeta("EURUSD", 1735689700, good_meta);
+        RiskContext rc95; rc95.Reset(); rc95.equity = 10000.0; rc95.margin_free = 10000.0; rc95.risk_per_trade = 1.0;
+        rc95.min_rr = qnan95;
+        EntrySignal sig95; sig95.Reset(); sig95.symbol = "EURUSD"; sig95.side = ES_Long;
+        sig95.entry_price = 1.10010; sig95.sl_price = 1.09910; sig95.tp_price = 1.10210; sig95.strength_0_100 = 80;
+        SizingDecision sz95 = Risk_BuildOrderWithMeta(rc95, sig95, good_meta);
+        bool risk_nan_ok = (sz95.ret.code == RC_SKIPPED && sz95.ret.msg == "RISK_NON_FINITE");
+
+        PortfolioState ps95; ps95.Reset(); ps95.max_total_open_risk_pct = qnan95; ps95.account_equity = 10000.0;
+        MqlArray<OrderIntent> ints95(1), appr95;
+        ints95[0].Reset(); ints95[0].sig = sig95; ints95[0].sizing.ret = RetOk("OK"); ints95[0].sizing.lots = 0.1; ints95[0].sizing.risk_amount = 10.0;
+        MqlArray<PositionInfo> ex95; MqlArray<OrderInfo> pe95;
+        int sel95 = Portfolio_SelectIntents(ints95, ps95, ex95, pe95, appr95);
+        bool port_nan_ok = (sel95 == 0);
+
+        // EMACross with bad quote does NOT consume once_per_bar; subsequent valid tick emits signal.
+        datetime bt95 = 1735689600;
+        SetCrossBars(bt95, true);
+        MqlArray<Bar> bars95; Platform_CopyBars("EURUSD", TF_H1, 100, bars95);
+        CEntryEMACross ema95; EMACrossConfig ec95; ec95.Reset(); ec95.fast_ema = 5; ec95.slow_ema = 12; ec95.atr_period = 5; ec95.once_per_bar = true;
+        ema95.Configure(ec95);
+        MarketSnapshot m_inv95; m_inv95.Reset(); m_inv95.data_valid = false; m_inv95.bid = 0.0; m_inv95.ask = 0.0;
+        EntrySignal es95;
+        bool skip_bad_q = !ema95.Evaluate("EURUSD", TF_H1, m_inv95, bars95, es95);
+        MarketSnapshot m_ok95; m_ok95.Reset(); m_ok95.data_valid = true; m_ok95.bid = 1.10000; m_ok95.ask = 1.10010; m_ok95.meta = good_meta;
+        bool fire_valid_q = ema95.Evaluate("EURUSD", TF_H1, m_ok95, bars95, es95) && es95.side == ES_Long;
+        bool ema_quote_ok = (skip_bad_q && fire_valid_q);
+
+        // Main.mq5 ValidateInputs new guards.
+        ResetEnv("EURUSD");
+        INP_KernelUseTimer = true; INP_KernelTimerMs = 0;
+        bool bad_tmr = !ValidateInputs();
+        INP_KernelTimerMs = 1000;
+        INP_ExecFillPollMs = -1;
+        bool bad_fpoll = !ValidateInputs();
+        INP_ExecFillPollMs = 2000;
+    INP_ExecAllowDeferredSL = true;
+        INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true;
+        INP_AMPEntryCutoff = "15:45"; INP_AMPFlatten = "15:30";
+        bool bad_amp_cut = !ValidateInputs();
+        INP_AMPEntryCutoff = "15:30"; INP_AMPFlatten = "15:45";
+        bool restored95 = ValidateInputs();
+        INP_AMPEnable = false;
+
+        ECheck(fut_ok && bad_meta_rej && risk_nan_ok && port_nan_ok && ema_quote_ok &&
+               bad_tmr && bad_fpoll && bad_amp_cut && restored95,
+               "E2E-95: future-tick stale, invalid meta, Risk/Portfolio NaN, EMACross bad-quote & ValidateInputs");
+    }
+
+    // 96. Round 4 P0: Exec_PlaceEntry retry recomputes per-leg defer_sl/defer_tp + NaN geometry guard.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().point = 0.00001; g_env().tick_size = 0.00001;
+        g_env().stop_level_pts = 50; // 0.00050
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); State_Init(StateConfig());
+        ExecPolicy pol96; pol96.Reset(); pol96.max_retries = 1; pol96.retry_backoff_ms = 0; pol96.fill_poll_ms = 0;
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol96);
+
+        // Attempt 1: SL=1.09980 (20 pts < 50 -> defer_sl=true), TP=1.10200 (OK) -> returns RC_RETRYABLE and moves quote up.
+        // Attempt 2: bid=1.10100 -> SL=1.09980 (120 pts >= 50 -> BRK_CHK_OK) -> MUST reset defer_sl=false and send SL!
+        struct CRetryDeferAdp96 : public CPlatformAdapterDecorator {
+            int attempt = 0;
+            double sent_sl_2 = 0.0;
+            RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                attempt++;
+                if (attempt == 1) {
+                    g_env().bid = 1.10100; g_env().ask = 1.10110;
+                    out.Reset(); out.ret = RetMake(RC_RETRYABLE, 10004, "REQUOTE");
+                    return out.ret;
+                }
+                sent_sl_2 = req.sl;
+                return CPlatformAdapterDecorator::SendOrder(req, out);
+            }
+        };
+        IPlatformAdapter *orig96 = g_platform_adapter;
+        CRetryDeferAdp96 radp96; radp96.SetInner(orig96);
+        Platform_SetAdapter(GetPointer(radp96));
+
+        ExecRequest req96; req96.Reset();
+        req96.sig.symbol = "EURUSD"; req96.sig.side = ES_Long; req96.sig.order_kind = OK_Market;
+        req96.lots = 0.1; req96.sl = 1.09980; req96.tp = 1.10200; req96.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep96 = Exec_PlaceEntry(pol96, req96);
+        Platform_SetAdapter(orig96);
+
+        bool retry_defer_ok = (rep96.ret.code == RC_OK && radp96.attempt == 2 &&
+                               MathAbs(radp96.sent_sl_2 - 1.09980) < 1e-6 &&
+                               g_env().positions.size() == 1 &&
+                               MathAbs(g_env().positions[0].sl - 1.09980) < 1e-6 &&
+                               MathAbs(g_env().positions[0].tp - 1.10200) < 1e-6);
+
+        // NaN bid/ask/point in Exec_CheckBracketGeometry must return BRK_CHK_INVALID.
+        const double qnan96 = std::numeric_limits<double>::quiet_NaN();
+        MarketSnapshot mnan96; mnan96.Reset(); mnan96.meta.point = 0.00001; mnan96.bid = qnan96; mnan96.ask = 1.10010;
+        bool nan_geom_ok = (Exec_CheckBracketGeometry(true, 1.09900, 1.10200, mnan96) == BRK_CHK_INVALID);
+
+        ECheck(retry_defer_ok && nan_geom_ok,
+               "E2E-96: Exec_PlaceEntry retry recomputes defer_sl/defer_tp & Exec_CheckBracketGeometry rejects NaN");
+    }
+
+    // 97. Round 4 P2: Kernel_SaveStateImpl failure throttle (non-forced throttled 10s, forced bypasses, retries after 10s).
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        State_Init(StateConfig());
+        Kernel_ResetStateSaveCache();
+
+        CMemStateStore fstore97; fstore97.allow_save = false;
+        IStateStore *orig_st97 = g_state_store;
+        StateStore_Set(GetPointer(fstore97));
+
+        g_env().server_time = 1735690000;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // fails, calls=1
+        g_env().server_time = 1735690005;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // throttled, calls still 1
+        const bool throttled_ok = (fstore97.save_calls == 1);
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, true, 1735689600, 0);  // forced bypasses, calls=2
+        const bool forced_ok = (fstore97.save_calls == 2);
+        fstore97.allow_save = true;
+        g_env().server_time = 1735690016;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // >=10s elapsed, succeeds, calls=3
+        const bool recovered_ok = (fstore97.save_calls == 3);
+        StateStore_Set(orig_st97);
+
+        ECheck(throttled_ok && forced_ok && recovered_ok,
+               "E2E-97: Kernel_SaveStateImpl failure throttle skips <10s retries, allows forced saves & recovers");
+    }
+
+    // 98. Round 5 P1/P2: Async close settlement continues past partial decrease & honors 50ms step up to fill_poll_ms,
+    //     Exec_RestoreDeferredBrackets validates/dedups/caps@64, and AMPFuturesBlock preserves resting TP on transient tick fail.
+    {
+        // Part A: Async close partial decrease -> full close on poll 3 (must complete in 1 ClosePosition call, not break early).
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep98; ep98.Reset();
+        ep98.max_retries = 1; ep98.retry_backoff_ms = 10; ep98.fill_poll_ms = 5000;
+        Exec_SetPolicy(ep98);
+
+        MockPos mp98; mp98.ticket = 9801; mp98.position_id = 9801; mp98.symbol = "EURUSD";
+        mp98.type = POSITION_TYPE_BUY; mp98.volume = 1.00; mp98.open_price = 1.10000; mp98.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp98);
+
+        struct CAsyncCloseAdp98 : public CPlatformAdapterDecorator {
+            int close_calls = 0;
+            int poll_calls  = 0;
+            ulong fake_ms   = 1000;
+            RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                (void)ticket; (void)dev;
+                close_calls++;
+                // Async broker ack: position not yet removed; partial decrease appears on poll 1, gone on poll 3.
+                return RetOk("ASYNC_CLOSE_ACK");
+            }
+            int GetOpenPositions(const string sym, const ulong magic_base, const bool filter_magic,
+                                 MqlArray<PositionInfo> &out) override {
+                if (close_calls > 0) {
+                    poll_calls++;
+                    if (poll_calls == 1 && !g_env().positions.empty())
+                        g_env().positions[0].volume = 0.50; // partial fill leg 1
+                    else if (poll_calls >= 3)
+                        g_env().positions.clear();          // leg 2 settled to 0
+                }
+                return CPlatformAdapterDecorator::GetOpenPositions(sym, magic_base, filter_magic, out);
+            }
+            ulong GetTickCountMs() override { return fake_ms; }
+            void SleepMs(const uint ms) override { fake_ms += ms; }
+        };
+        IPlatformAdapter *orig98 = g_platform_adapter;
+        CAsyncCloseAdp98 ac98; ac98.SetInner(orig98);
+        Platform_SetAdapter(GetPointer(ac98));
+        RetInfo cr98 = Exec_ClosePosition(9801, "EURUSD");
+        Platform_SetAdapter(orig98);
+        bool async_close_ok = (cr98.code == RC_OK && ac98.close_calls == 1 && ac98.poll_calls == 3 &&
+                               ac98.fake_ms == 1100); // 2 sleeps x 50ms fixed step (not 10ms backoff)
+
+        // Part B: Exec_RestoreDeferredBrackets validates/dedups/caps at 64.
+        const double qnan98 = std::numeric_limits<double>::quiet_NaN();
+        MqlArray<DeferredBracket> in98;
+        auto push_def = [&](ulong tk, string sym, double dsl, double dtp, double sl0, double tp0) {
+            DeferredBracket d; d.Reset();
+            d.ticket = tk; d.symbol = sym; d.desired_sl = dsl; d.desired_tp = dtp;
+            d.sl_at_defer = sl0; d.tp_at_defer = tp0;
+            int sz = ArraySize(in98); ArrayResize(in98, sz + 1); in98[sz] = d;
+        };
+        push_def(1, "", 1.09, 1.11, 0.0, 0.0);         // invalid: empty symbol
+        push_def(2, "EURUSD", qnan98, 1.11, 0.0, 0.0); // invalid: NaN sl
+        push_def(3, "EURUSD", 1.09, -1.0, 0.0, 0.0);   // invalid: negative tp
+        push_def(4, "EURUSD", 0.0, 0.0, 0.0, 0.0);     // invalid: neither sl nor tp
+        push_def(0, "EURUSD", 1.09, 1.11, 0.0, 0.0);   // valid unresolved #1
+        push_def(0, "EURUSD", 1.08, 1.12, 0.0, 0.0);   // duplicate unresolved -> skipped
+        {
+            DeferredBracket bad_fail; bad_fail.Reset();
+            bad_fail.ticket = 99; bad_fail.symbol = "EURUSD"; bad_fail.desired_sl = 1.09; bad_fail.failures = -1;
+            int sz = ArraySize(in98); ArrayResize(in98, sz + 1); in98[sz] = bad_fail;
+        }
+        push_def(100, "EURUSD", 1.09, 1.11, 0.0, 0.0); // valid #2
+        push_def(100, "EURUSD", 1.08, 1.12, 0.0, 0.0); // duplicate ticket 100 -> skipped
+        for (int k = 101; k < 170; ++k)
+            push_def((ulong)k, "EURUSD", 1.09, 1.11, 0.0, 0.0); // total 71 valid, capped at 64
+        Exec_RestoreDeferredBrackets(in98);
+        MqlArray<DeferredBracket> out98;
+        int restored_n = Exec_GetDeferredBrackets(out98);
+        bool def_restore_ok = (restored_n == 64 && out98[0].ticket == 0 && out98[1].ticket == 0 &&
+                               out98[2].ticket == 100 && MathAbs(out98[2].desired_sl - 1.08) < 1e-9 &&
+                               out98[63].ticket == 161);
+
+        // Part C: AMPFuturesBlock with use_resting_limit_tp=true on transient GetTick fail:
+        //   - undersized TP (1.0 vs pos 2.0) is PRESERVED & projected onto out[0].tp
+        //   - oversized TP (3.0 vs pos 2.0) is CANCELLED to prevent netting reversal
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().point = 0.25; g_env().tick_size = 0.25; g_env().digits = 2;
+        g_env().positions.clear(); g_env().orders.clear();
+        MockPos mp_amp98; mp_amp98.ticket = 9810; mp_amp98.position_id = 9810; mp_amp98.symbol = "MES";
+        mp_amp98.type = POSITION_TYPE_BUY; mp_amp98.volume = 2.0; mp_amp98.open_price = 5000.00; mp_amp98.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp_amp98);
+        MockOrd mo_amp98; mo_amp98.ticket = 9811; mo_amp98.symbol = "MES"; mo_amp98.type = ORDER_TYPE_SELL_LIMIT;
+        mo_amp98.volume = 1.0; // undersized drifted volume (1.0 < 2.0)
+        mo_amp98.price_open = 5010.00; mo_amp98.magic = TSB_MAGIC_BASE + 1; mo_amp98.comment = "AMP_TP|9810";
+        g_env().orders.push_back(mo_amp98);
+
+        PlatformMT5_Bind();
+        IPlatformAdapter *raw98 = g_platform_adapter;
+        CFaultAdapterDecorator badtick98; badtick98.fail_tick = true; badtick98.SetInner(raw98);
+        Platform_SetAdapter(GetPointer(badtick98));
+        AMPFuturesConfig acfg98; acfg98.Reset(); acfg98.enabled = true; acfg98.use_resting_limit_tp = true;
+        AMP_Bind(acfg98);
+        MqlArray<PositionInfo> amp_pos98;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, amp_pos98);
+        bool amp_under_preserved = (badtick98.tick_calls > 0 && g_env().orders.size() == 1 &&
+                                    g_env().orders[0].ticket == 9811 &&
+                                    ArraySize(amp_pos98) == 1 && MathAbs(amp_pos98[0].tp - 5010.00) < 1e-6);
+        // Now make TP oversized (3.0 > 2.0): must cancel even when GetTick fails.
+        g_env().orders[0].volume = 3.0;
+        MqlArray<PositionInfo> amp_pos98b;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, amp_pos98b);
+        bool amp_over_cancelled = g_env().orders.empty();
+        AMP_Unbind();
+        Platform_SetAdapter(raw98);
+        bool amp_preserve_ok = (amp_under_preserved && amp_over_cancelled);
+
+        ECheck(async_close_ok, "E2E-98a: async close partial-decrease poll waits for full settlement");
+        ECheck(def_restore_ok, "E2E-98b: Exec_RestoreDeferredBrackets keep-last dedup, multi-unresolved & 64-cap");
+        ECheck(amp_preserve_ok, "E2E-98c: AMP tick-fail preserves undersized TP and cancels oversized TP");
+    }
+
+    // 99. Round 5 P2: AdapterMT5 TF_INVALID/CheckMargin/SendOrder guards, State_UpdateAccount(NaN),
+    //     Risk max_margin_usage_pct>100 & NaN override, and EMACross crossed-quote rejection.
+    {
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        const double qnan99 = std::numeric_limits<double>::quiet_NaN();
+
+        // AdapterMT5 TF_INVALID guards
+        MqlArray<Bar> b99;
+        bool tf_inv_ok = (Platform_CopyBars("EURUSD", TF_INVALID, 10, b99) == 0 &&
+                          Platform_GetBarTime("EURUSD", TF_INVALID, 0) == 0 &&
+                          Platform_GetBarsSince("EURUSD", TF_INVALID, 1735689600, 1735693200) == -1);
+
+        // AdapterMT5 CheckMargin & SendOrder guards
+        double mreq99a = 123.0, mreq99b = 123.0;
+        bool cm_nan_ok = (!Platform_CheckMargin("EURUSD", ES_Long, qnan99, 1.10, mreq99a) && mreq99a == 0.0 &&
+                          !Platform_CheckMargin("EURUSD", ES_Long, 0.1, qnan99, mreq99b) && mreq99b == 0.0);
+        SendRequest sr99; SendResult sres99;
+        sr99.Reset(); sres99.Reset(); sr99.symbol = ""; sr99.side = ES_Long; sr99.volume = 0.1;
+        bool so_sym_ok = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_REQUEST");
+        sr99.Reset(); sres99.Reset(); sr99.symbol = "EURUSD"; sr99.side = ES_Long; sr99.volume = qnan99;
+        bool so_vol_ok = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_REQUEST");
+        sr99.Reset(); sres99.Reset(); sr99.symbol = "EURUSD"; sr99.side = ES_Long; sr99.kind = OK_Limit; sr99.volume = 0.1; sr99.price = 0.0;
+        bool so_px_ok  = (Platform_SendOrder(sr99, sres99).code == RC_FATAL && sres99.ret.msg == "INVALID_PRICE");
+
+        // State_UpdateAccount(NaN) must not corrupt equity/DD telemetry or last_update_time
+        StateConfig sc99; sc99.Reset(); State_Init(sc99);
+        State_UpdateAccount(10000.0, 1735689600);
+        State_UpdateAccount(qnan99, 1735689660);
+        Telemetry t99 = g_state_telemetry;
+        bool state_nan_ok = (MathAbs(t99.day_start_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.peak_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.current_equity - 10000.0) < 1e-6 &&
+                             MathAbs(t99.daily_dd_pct) < 1e-6 && MathAbs(t99.total_dd_pct) < 1e-6 &&
+                             t99.health_mask == 0 && t99.last_update_time == 1735689600 && !t99.kill_active);
+
+        // Risk_BuildOrder & Risk_BuildIntents reject max_margin_usage_pct > 100 and NaN margin_budget_override
+        RiskContext rc99; rc99.Reset(); rc99.equity = 10000.0; rc99.margin_free = 10000.0;
+        rc99.risk_per_trade = 1.0; rc99.max_margin_usage_pct = 150.0;
+        EntrySignal sig99; sig99.Reset(); sig99.symbol = "EURUSD"; sig99.side = ES_Long;
+        sig99.entry_price = 1.10010; sig99.sl_price = 1.09910; sig99.tp_price = 1.10210; sig99.strength_0_100 = 80;
+        double mu99 = 99.0;
+        SizingDecision d99a = Risk_BuildOrder(rc99, sig99, mu99);
+        MqlArray<EntrySignal> sigs99(1); sigs99[0] = sig99;
+        MqlArray<OrderIntent> ints99;
+        int n_int99 = Risk_BuildIntents(rc99, sigs99, TSB_MAGIC_BASE, ints99);
+        rc99.max_margin_usage_pct = 50.0; mu99 = 99.0;
+        SizingDecision d99b = Risk_BuildOrder(rc99, sig99, mu99, qnan99);
+        bool risk_m_ok = (d99a.ret.code == RC_SKIPPED && d99a.ret.msg == "RISK_NON_FINITE" &&
+                          d99a.lots == 0.0 && d99a.risk_amount == 0.0 && n_int99 == 0 &&
+                          d99b.ret.code == RC_SKIPPED && d99b.ret.msg == "RISK_NON_FINITE" &&
+                          d99b.lots == 0.0 && d99b.risk_amount == 0.0 && mu99 == 0.0);
+
+        // EMACross crossed quote (ask < bid) rejected without consuming once_per_bar
+        datetime bt99 = 1735689600;
+        SetCrossBars(bt99, true);
+        MqlArray<Bar> bars99; Platform_CopyBars("EURUSD", TF_H1, 100, bars99);
+        SymbolMeta meta99; Market_GetCachedMeta("EURUSD", bt99, meta99);
+        CEntryEMACross ema99; EMACrossConfig ec99; ec99.Reset(); ec99.fast_ema = 5; ec99.slow_ema = 12; ec99.atr_period = 5; ec99.once_per_bar = true;
+        ema99.Configure(ec99);
+        MarketSnapshot m_cross99; m_cross99.Reset(); m_cross99.data_valid = true;
+        m_cross99.bid = 1.10020; m_cross99.ask = 1.10000; m_cross99.meta = meta99; // crossed: ask < bid
+        EntrySignal es99;
+        bool rej_cross99 = !ema99.Evaluate("EURUSD", TF_H1, m_cross99, bars99, es99);
+        MarketSnapshot m_good99 = m_cross99; m_good99.bid = 1.10000; m_good99.ask = 1.10010;
+        bool ok_after99  = ema99.Evaluate("EURUSD", TF_H1, m_good99, bars99, es99) && es99.side == ES_Long;
+
+        ECheck(tf_inv_ok, "E2E-99a: AdapterMT5 rejects TF_INVALID in bar queries");
+        ECheck(cm_nan_ok && so_sym_ok && so_vol_ok && so_px_ok, "E2E-99b: AdapterMT5 CheckMargin & SendOrder reject NaN/empty/zero-price");
+        ECheck(state_nan_ok, "E2E-99c: State_UpdateAccount ignores NaN equity without corrupting telemetry");
+        ECheck(risk_m_ok, "E2E-99d: Risk rejects max_margin_usage_pct>100 and NaN margin_budget_override");
+        ECheck(rej_cross99 && ok_after99, "E2E-99e: EMACross rejects crossed quote without consuming once_per_bar");
+    }
+
+    // 100. Round 6 Execution & PM hardening:
+    //   a) Exec_ClosePosition returns RC_RETRYABLE/CLOSE_DISCONNECTED when disconnected (never false-flat RC_OK)
+    //   b) Exec_MarkBracketDeferred preserves failures/last_rearm_time on scale-in; Restore rejects failures>1000
+    //   c) PM_RearmBrackets refuses to clear TP-surpassed naked pos (pos.sl<=0); Exec_AttachOrModify rejects sl<=0&&tp<=0
+    //   d) PM_RearmBrackets counts persistent SL-only RC_SKIPPED toward failure fuse
+    {
+        // 100a
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        PlatformMT5_Bind();
+        MockPos mp100; mp100.ticket = 10001; mp100.position_id = 10001; mp100.symbol = "EURUSD";
+        mp100.type = POSITION_TYPE_BUY; mp100.volume = 1.0; mp100.open_price = 1.10000; mp100.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp100);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy ep100; ep100.Reset(); ep100.max_retries = 0; ep100.fill_poll_ms = 200;
+        Exec_SetPolicy(ep100);
+        struct CDiscCloseAdp100 : public CPlatformAdapterDecorator {
+            bool IsConnected() override { return false; }
+            RetInfo ClosePosition(const ulong, const int) override { return RetOk("SENT"); }
+        };
+        IPlatformAdapter *raw100 = g_platform_adapter;
+        CDiscCloseAdp100 disc100; disc100.SetInner(raw100);
+        Platform_SetAdapter(GetPointer(disc100));
+        RetInfo rc100a = Exec_ClosePosition(10001, "EURUSD", 10);
+        Platform_SetAdapter(raw100);
+        ECheck(rc100a.code == RC_RETRYABLE && rc100a.msg == "CLOSE_DISCONNECTED",
+               "E2E-100a: Exec_ClosePosition never treats disconnected empty read as flat RC_OK");
+
+        // 100b
+        Exec_ClearCache();
+        MqlArray<DeferredBracket> in100; in100.resize(2);
+        in100[0].Reset(); in100[0].ticket = 10010; in100[0].symbol = "EURUSD"; in100[0].desired_sl = 1.0900; in100[0].failures = 2; in100[0].last_rearm_time = 1735689600;
+        in100[1].Reset(); in100[1].ticket = 10011; in100[1].symbol = "EURUSD"; in100[1].desired_sl = 1.0900; in100[1].failures = 5000; // >1000 rejected
+        Exec_RestoreDeferredBrackets(in100);
+        Exec_MarkBracketDeferred(10010, "EURUSD", 1.0920, 1.1100, 0.0, 0.0); // scale-in update
+        MqlArray<DeferredBracket> out100;
+        int n100 = Exec_GetDeferredBrackets(out100);
+        ECheck(n100 == 1 && out100[0].ticket == 10010 && MathAbs(out100[0].desired_sl - 1.0920) < 1e-9 &&
+               out100[0].failures == 2 && out100[0].last_rearm_time == 1735689600,
+               "E2E-100b: Exec_MarkBracketDeferred preserves failure budget & Restore rejects failures>1000");
+
+        // 100c
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5015.00; g_env().ask = 5015.25;
+        MockPos p_naked; p_naked.ticket = 10020; p_naked.position_id = 10020; p_naked.symbol = "MES";
+        p_naked.type = POSITION_TYPE_BUY; p_naked.volume = 1.0; p_naked.open_price = 5000.00; p_naked.sl = 0.0; p_naked.tp = 0.0; p_naked.magic = 900001;
+        g_env().positions.push_back(p_naked);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        Exec_MarkBracketDeferred(10020, "MES", 0.0, 5010.00, 0.0, 0.0);
+        ReconcileReport rr100; Exec_Reconcile(rr100);
+        MarketSnapshot m100; Market_Snapshot("MES", m100, g_env().server_time + 10);
+        bool em100 = false; PositionInfo pos100 = g_oms_positions[0];
+        PM_RearmBrackets(pos100, m100, g_env().server_time + 10, 1, 0, em100);
+        RetInfo no_sltp = Exec_AttachOrModify(10020, "MES", 0.0, 0.0);
+        ECheck(em100 && g_env().positions.empty() && no_sltp.code == RC_FATAL && no_sltp.msg == "INVALID_BRACKET_PRICE",
+               "E2E-100c: TP-surpassed naked pos triggers close & Exec_AttachOrModify rejects sl<=0&&tp<=0");
+
+        // 100d
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().stop_level_pts = 0;
+        MockPos p_sk; p_sk.ticket = 10030; p_sk.position_id = 10030; p_sk.symbol = "EURUSD";
+        p_sk.type = POSITION_TYPE_BUY; p_sk.volume = 0.1; p_sk.open_price = 1.10000; p_sk.sl = 0.0; p_sk.tp = 0.0; p_sk.magic = 900001;
+        g_env().positions.push_back(p_sk);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_MarkBracketDeferred(10030, "EURUSD", 1.09500, 1.10001, 0.0, 0.0); // TP inside StopLevel? no, set StopLevel=50 so TP fails StopLevel while SL is valid
+        g_env().stop_level_pts = 50;
+        Exec_Reconcile(rr100);
+        struct CSkipModAdp100 : public CPlatformAdapterDecorator {
+            RetInfo ModifyPosition(const ulong, const double, const double) override { RetInfo r; r.Reset(); r.code = RC_SKIPPED; r.msg = "BROKER_CUSTOM_SKIP"; return r; }
+        };
+        PlatformMT5_Bind();
+        IPlatformAdapter *raw100d = g_platform_adapter;
+        CSkipModAdp100 skip100; skip100.SetInner(raw100d);
+        Platform_SetAdapter(GetPointer(skip100));
+        MarketSnapshot m100d; Market_Snapshot("EURUSD", m100d, g_env().server_time + 10);
+        bool em100d = false; PositionInfo pos100d = g_oms_positions[0];
+        PM_RearmBrackets(pos100d, m100d, g_env().server_time + 10, 2, 0, em100d);
+        MqlArray<DeferredBracket> def100d; Exec_GetDeferredBrackets(def100d);
+        Platform_SetAdapter(raw100d);
+        ECheck(ArraySize(def100d) == 1 && def100d[0].failures == 1,
+               "E2E-100d: PM_RearmBrackets counts persistent SL-only RC_SKIPPED toward failure fuse");
+    }
+
+    // 101. Round 6 Kernel / Market / Risk / Portfolio / StateIO hardening:
+    //   a) Split session fail-open: IsSessionOpen fail -> broker_session_open=true (exits ok) & broker_session_known=false (entries blocked)
+    //   b) Risk rejects negative margin_budget_override != -1 & zero-margin glitch; Portfolio rejects sl_price<=0 under open-risk cap
+    //   c) Kernel_SaveStateImpl engages 10s throttle even when server_time == 0
+    {
+        // 101a
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        g_env().server_time += 120;
+        MarketSnapshot ms101;
+        { CFaultAdapterDecorator badses101; badses101.fail_session = true; CScopedAdapter sc101a(badses101);
+          Market_Snapshot("EURUSD", ms101, g_env().server_time + 60); }
+        ECheck(ms101.data_valid && ms101.broker_session_open && !ms101.broker_session_known,
+               "E2E-101a: IsSessionOpen failure keeps exits open (broker_session_open) while marking broker_session_known=false");
+
+        // 101b
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        RiskContext rc101; rc101.Reset(); rc101.equity = 10000.0; rc101.margin_free = 10000.0;
+        rc101.risk_per_trade = 1.0; rc101.max_margin_usage_pct = 50.0;
+        EntrySignal sig101; sig101.Reset(); sig101.symbol = "EURUSD"; sig101.side = ES_Long;
+        sig101.entry_price = 1.10010; sig101.sl_price = 1.09910; sig101.tp_price = 1.10210; sig101.strength_0_100 = 80;
+        double mu101 = 0.0;
+        SizingDecision d_neg = Risk_BuildOrder(rc101, sig101, mu101, -5.0);
+        SizingDecision d_zm;
+        { CFaultAdapterDecorator zm101; zm101.force_zero_margin = true; CScopedAdapter sc101b(zm101);
+          d_zm = Risk_BuildOrder(rc101, sig101, mu101, -1.0); }
+
+        PortfolioState ps101; ps101.Reset(); ps101.account_equity = 10000.0; ps101.max_total_open_risk_pct = 2.0; ps101.max_concurrent = 5;
+        MqlArray<PositionInfo> ex101; MqlArray<OrderInfo> pd101; MqlArray<OrderIntent> ints101(1); MqlArray<OrderIntent> app101;
+        ints101[0].Reset(); ints101[0].sig.symbol = "EURUSD"; ints101[0].sig.side = ES_Long; ints101[0].sig.strength_0_100 = 80;
+        ints101[0].sizing.ret = RetOk("OK"); ints101[0].sizing.lots = 0.1; ints101[0].sizing.sl_price = 0.0; ints101[0].sizing.risk_amount = 0.0;
+        int n_unprot = Portfolio_SelectIntents(ints101, ps101, ex101, pd101, app101);
+        ECheck(d_neg.ret.code == RC_SKIPPED && d_neg.ret.msg == "RISK_NON_FINITE" &&
+               d_zm.ret.code == RC_RETRYABLE && d_zm.ret.msg == "MARGIN_INVALID" && n_unprot == 0,
+               "E2E-101b: Risk rejects neg override & zero-margin glitch; Portfolio rejects sl_price<=0 under open-risk cap");
+
+        // 101c
+        ResetEnv("EURUSD");
+        CMemStateStore fs101; fs101.allow_save = false;
+        IStateStore *orig_st101 = g_state_store;
+        StateStore_Set(GetPointer(fs101));
+        Kernel_ResetStateSaveCache();
+        g_env().server_time = 0; // clock unavailable -> must use tick-ms fallback
+        g_env().tick_ms = 50000;
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0);
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0); // same tick_ms -> throttled
+        g_env().tick_ms = 61000; // +11s -> allowed
+        Kernel_SaveStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, 1735689600, 0);
+        StateStore_Set(orig_st101);
+        ECheck(fs101.save_calls == 2, "E2E-101c: Kernel_SaveStateImpl throttles retries even when server_time==0");
+    }
+
+    // 102. Round 6 MT5 / AMPFuturesBlock hardening:
+    //   a) AdapterMT5::SendOrder rejects OK_StopLimit & NaN/negative sl/tp
+    //   b) AMPFuturesBlock unfiltered snapshot (magic_base==0) preserves foreign TPs; oversized TP cancelled on !tick_ok auto-rearms on recovery
+    {
+        // 102a
+        ResetEnv("EURUSD");
+        PlatformMT5_Bind();
+        const double qnan102 = std::numeric_limits<double>::quiet_NaN();
+        SendRequest sr; SendResult sres;
+        sr.Reset(); sres.Reset(); sr.symbol = "EURUSD"; sr.side = ES_Long; sr.kind = OK_StopLimit; sr.volume = 0.1; sr.price = 1.10;
+        bool sl_type_rej = (Platform_SendOrder(sr, sres).code == RC_FATAL && sres.ret.msg == "UNSUPPORTED_ORDER_TYPE");
+        sr.Reset(); sres.Reset(); sr.symbol = "EURUSD"; sr.side = ES_Long; sr.kind = OK_Market; sr.volume = 0.1; sr.sl = qnan102;
+        bool sl_nan_rej  = (Platform_SendOrder(sr, sres).code == RC_FATAL && sres.ret.msg == "INVALID_BRACKET_PRICE");
+        sr.Reset(); sres.Reset(); sr.symbol = "EURUSD"; sr.side = ES_Long; sr.kind = OK_Market; sr.volume = 0.1; sr.tp = -1.0;
+        bool tp_neg_rej  = (Platform_SendOrder(sr, sres).code == RC_FATAL && sres.ret.msg == "INVALID_BRACKET_PRICE");
+        ECheck(sl_type_rej && sl_nan_rej && tp_neg_rej,
+               "E2E-102a: AdapterMT5::SendOrder rejects OK_StopLimit and NaN/negative sl/tp");
+
+        // 102b
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().point = 0.25; g_env().tick_size = 0.25; g_env().digits = 2;
+        MockPos mp; mp.ticket = 10210; mp.position_id = 10210; mp.symbol = "MES";
+        mp.type = POSITION_TYPE_BUY; mp.volume = 2.0; mp.open_price = 5000.00; mp.magic = 777001; // foreign magic
+        g_env().positions.push_back(mp);
+        MockOrd mo1; mo1.ticket = 10211; mo1.symbol = "MES"; mo1.type = ORDER_TYPE_SELL_LIMIT; mo1.volume = 2.0; mo1.price_open = 5010.00; mo1.magic = 777001; mo1.comment = "AMP_TP|10210";
+        MockOrd mo2 = mo1; mo2.ticket = 10212; mo2.price_open = 5012.00; // duplicate foreign TP
+        g_env().orders.push_back(mo1); g_env().orders.push_back(mo2);
+        PlatformMT5_Bind();
+        AMPFuturesConfig acfg; acfg.Reset(); acfg.enabled = true; acfg.use_resting_limit_tp = true;
+        AMP_Bind(acfg);
+        MqlArray<PositionInfo> p_unfilt;
+        Platform_GetOpenPositions("MES", 0, false, p_unfilt); // unfiltered -> MUST NOT cancel foreign duplicate TP
+        bool foreign_untouched = (g_env().orders.size() == 2);
+        AMP_Unbind();
+
+        // Oversized owned TP cancelled on !tick_ok -> auto-rearms once tick recovers
+        g_env().positions.clear(); g_env().orders.clear();
+        mp.magic = TSB_MAGIC_BASE + 1; mp.volume = 2.0; g_env().positions.push_back(mp);
+        mo1.magic = TSB_MAGIC_BASE + 1; mo1.volume = 3.0; mo1.price_open = 5010.00; g_env().orders.push_back(mo1);
+        PlatformMT5_Bind();
+        IPlatformAdapter *raw102 = g_platform_adapter;
+        CFaultAdapterDecorator tog102; tog102.fail_tick = true; tog102.SetInner(raw102);
+        Platform_SetAdapter(GetPointer(tog102));
+        AMP_Bind(acfg);
+        MqlArray<PositionInfo> p_rec1, p_rec2;
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, p_rec1);
+        bool cancelled_on_bad_tick = g_env().orders.empty();
+        tog102.fail_tick = false; // tick recovers -> pending TP must auto-rearm at volume 2.0, price 5010.00
+        Platform_GetOpenPositions("MES", TSB_MAGIC_BASE, true, p_rec2);
+        bool rearmed_on_good_tick = (g_env().orders.size() == 1 &&
+                                     MathAbs(g_env().orders[0].volume - 2.0) < 1e-6 &&
+                                     MathAbs(g_env().orders[0].price_open - 5010.00) < 1e-6);
+        AMP_Unbind();
+        Platform_SetAdapter(raw102);
+        ECheck(foreign_untouched && cancelled_on_bad_tick && rearmed_on_good_tick,
+               "E2E-102b: AMP unfiltered snapshot preserves foreign TPs & cancelled oversized TP auto-rearms on tick recovery");
+    }
+
+    // 103. Round 6 Main.mq5 ValidateInputs upper bounds, magic overflow & AMP resting-TP magic_base==0 guard.
+    {
+        ResetEnv("EURUSD");
+        bool ok_base   = ValidateInputs();
+        bool rej_timer = CheckInvalidInput(INP_KernelTimerMs, 120000);
+        bool rej_ret   = CheckInvalidInput(INP_ExecMaxRetries, 50);
+        bool rej_str   = CheckInvalidInput(INP_EntryStrengthThreshold, 150);
+        bool rej_mb    = CheckInvalidInput(INP_KernelMagicBase, (ulong)ULONG_MAX);
+        bool saved_amp = INP_AMPEnable, saved_rtp = INP_AMPUseRestingLimitTP, saved_filt = INP_KernelFilterMagic;
+        INP_AMPEnable = true; INP_AMPUseRestingLimitTP = true;
+        bool rej_amp_m0 = CheckInvalidInput(INP_KernelMagicBase, (ulong)0);
+        INP_AMPEnable = false; INP_AMPUseRestingLimitTP = false; INP_KernelFilterMagic = true;
+        bool rej_filt_m0 = CheckInvalidInput(INP_KernelMagicBase, (ulong)0);
+        INP_AMPEnable = saved_amp; INP_AMPUseRestingLimitTP = saved_rtp; INP_KernelFilterMagic = saved_filt;
+        ECheck(ok_base && rej_timer && rej_ret && rej_str && rej_mb && rej_amp_m0 && rej_filt_m0,
+               "E2E-103: ValidateInputs enforces upper bounds, magic overflow & filter/AMP magic_base>0");
+    }
+
+    // 104. Round 7 Structural LastReadOk(): connected broker read failure never causes false-flat in Reconcile, ClosePosition, or AMP pending TP prune.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        MockPos mp104; mp104.ticket = 10401; mp104.position_id = 10401; mp104.symbol = "EURUSD";
+        mp104.type = POSITION_TYPE_BUY; mp104.volume = 0.2; mp104.open_price = 1.10000; mp104.sl = 1.09500; mp104.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp104);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ReconcileReport r104_ok;
+        bool init_ok104 = Exec_Reconcile(r104_ok);
+
+        ReconcileReport r104_fail; bool rec_fail104 = false, cache_kept104 = false; RetInfo cl104;
+        { CFaultAdapterDecorator bad104; bad104.fail_pos_read = true; bad104.force_connected = true; bad104.force_close_ok = true;
+          CScopedAdapter sc104(bad104);
+          rec_fail104 = !Exec_Reconcile(r104_fail);
+          cache_kept104 = (Exec_PositionCount("EURUSD") == 1 && r104_fail.notes == "BROKER_READ_FAILED_CACHE_PRESERVED");
+          cl104 = Exec_ClosePosition(10401, "EURUSD", 10); }
+        ECheck(init_ok104 && rec_fail104 && cache_kept104 && cl104.code == RC_RETRYABLE,
+               "E2E-104: connected LastReadOk()==false preserves OMS cache and blocks false-flat close");
+    }
+
+    // 105. Round 7 AMPFuturesBlock: magic isolation on CancelTPOrdersForKeys/ModifyPosition & no same-call double-attempt.
+    {
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().point = 0.25; g_env().tick_size = 0.25; g_env().digits = 2;
+        MockPos p_own; p_own.ticket = 10501; p_own.position_id = 10501; p_own.symbol = "MES";
+        p_own.type = POSITION_TYPE_BUY; p_own.volume = 1.0; p_own.open_price = 5000.00; p_own.sl = 4990.00; p_own.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(p_own);
+        MockOrd o_own; o_own.ticket = 10511; o_own.symbol = "MES"; o_own.type = ORDER_TYPE_SELL_LIMIT; o_own.volume = 1.0; o_own.price_open = 5010.00; o_own.magic = TSB_MAGIC_BASE + 1; o_own.comment = "AMP_TP|10501";
+        MockOrd o_for; o_for.ticket = 10512; o_for.symbol = "MES"; o_for.type = ORDER_TYPE_SELL_LIMIT; o_for.volume = 1.0; o_for.price_open = 5015.00; o_for.magic = 888888; o_for.comment = "AMP_TP|10501";
+        g_env().orders.push_back(o_own); g_env().orders.push_back(o_for);
+
+        PlatformMT5_Bind();
+        AMPFuturesConfig acfg105; acfg105.Reset(); acfg105.enabled = true; acfg105.use_resting_limit_tp = true;
+        AMP_Bind(acfg105);
+        RetInfo mod105 = Platform_ModifyPosition(10501, 4992.00, 0.0); // cancel owned TP only
+        bool foreign_survived_mod = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 10512);
+        RetInfo cls105 = Platform_ClosePosition(10501, 10);
+        bool foreign_survived_cls = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 10512);
+        AMP_Unbind();
+        ECheck(mod105.code == RC_OK && cls105.code == RC_OK && foreign_survived_mod && foreign_survived_cls,
+               "E2E-105: AMP CancelTPOrdersForKeys & ModifyPosition isolate by owner_magic and never cancel foreign orders");
+    }
+
+    // 106. Round 7 Execution/PM/Portfolio: immediate naked TP-surpassed close, single-leg norm-to-zero guard, disconnected forced exit, Portfolio zero-risk/wrong-side/NaN-pending SL.
+    {
+        // Immediate naked TP-surpassed close with max_retries=5 (must close on 1st call, not wait 5 intervals)
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5015.00; g_env().ask = 5015.25;
+        MockPos p106; p106.ticket = 10601; p106.position_id = 10601; p106.symbol = "MES";
+        p106.type = POSITION_TYPE_BUY; p106.volume = 1.0; p106.open_price = 5000.00; p106.sl = 0.0; p106.tp = 0.0; p106.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(p106);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        Exec_MarkBracketDeferred(10601, "MES", 0.0, 5010.00, 0.0, 0.0);
+        ReconcileReport rr106; Exec_Reconcile(rr106);
+        MarketSnapshot m106; Market_Snapshot("MES", m106, g_env().server_time + 10);
+        bool em106 = false; PositionInfo pos106 = g_oms_positions[0];
+        PM_RearmBrackets(pos106, m106, g_env().server_time + 10, 5, 60, em106);
+        bool immediate_naked_close = (em106 && g_env().positions.empty());
+
+        // Single-leg normalize-to-zero rejected (sl=0.01 rounds to 0.0 on tick_size=0.25)
+        RetInfo leg_strip = Exec_AttachOrModify(10601, "MES", 0.01, 5020.00);
+        bool rej_leg_strip = (leg_strip.code == RC_FATAL && leg_strip.msg == "INVALID_BRACKET_PRICE");
+
+        // Disconnected PM_ExecuteForcedExit returns RC_RETRYABLE (never false RC_OK)
+        g_env().connected = 0;
+        RetInfo disc_fx = PM_ExecuteForcedExit("MES", XR_Kill, "TEST_DISC");
+        g_env().connected = 1;
+        bool rej_disc_fx = (disc_fx.code == RC_RETRYABLE && disc_fx.msg == "FORCED_EXIT_DISCONNECTED");
+
+        // Portfolio rejects zero-risk intent, wrong-side SL, and NaN pending SL under risk_cap_on
+        PortfolioState ps106; ps106.Reset(); ps106.account_equity = 10000.0; ps106.max_total_open_risk_pct = 2.0; ps106.max_concurrent = 5;
+        MqlArray<PositionInfo> ex106; MqlArray<OrderInfo> pd106; MqlArray<OrderIntent> ints106(2); MqlArray<OrderIntent> app106;
+        ints106[0].Reset(); ints106[0].sig.symbol = "EURUSD"; ints106[0].sig.side = ES_Long; ints106[0].sig.entry_price = 1.1000; ints106[0].sig.strength_0_100 = 80;
+        ints106[0].sizing.ret = RetOk("OK"); ints106[0].sizing.lots = 0.1; ints106[0].sizing.sl_price = 1.0950; ints106[0].sizing.risk_amount = 0.0; // zero risk
+        ints106[1].Reset(); ints106[1].sig.symbol = "EURUSD"; ints106[1].sig.side = ES_Long; ints106[1].sig.entry_price = 1.1000; ints106[1].sig.strength_0_100 = 80;
+        ints106[1].sizing.ret = RetOk("OK"); ints106[1].sizing.lots = 0.1; ints106[1].sizing.sl_price = 1.1050; ints106[1].sizing.risk_amount = 50.0; // wrong-side SL
+        int n_bad_int = Portfolio_SelectIntents(ints106, ps106, ex106, pd106, app106);
+
+        MqlArray<OrderInfo> pd_nan(1); pd_nan[0].Reset(); pd_nan[0].symbol = "EURUSD"; pd_nan[0].sl = std::numeric_limits<double>::quiet_NaN();
+        ints106[0].sizing.risk_amount = 50.0;
+        int n_nan_pd = Portfolio_SelectIntents(ints106, ps106, ex106, pd_nan, app106);
+
+        ECheck(immediate_naked_close && rej_leg_strip && rej_disc_fx && n_bad_int == 0 && n_nan_pd == 0,
+               "E2E-106: immediate naked TP close, single-leg norm guard, disconnected forced exit, & Portfolio SL/risk cap");
+    }
+
+    // 107. Round 7 Kernel/Adapter: ClearKill preserves corrupt quarantine by default, IsSessionOpen returns false when clock==0, SendOrder rejects NaN market price.
+    {
+        ResetEnv("EURUSD");
+        g_env().is_tester = 0;
+        CMemStateStore st107; StateStore_Set(&st107);
+        string skey107 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+        string bad107 = "VER=1\nPEAK_EQ=15000.000000\nCRC=99999\nEND=1\n";
+        st107.kv[skey107] = bad107;
+        KernelConfig kc107; kc107.Reset(); kc107.symbol = "EURUSD"; kc107.timeframe = TF_H1; kc107.persist_state = true;
+        Kernel_Init(kc107);
+        Kernel_ClearKill("PLAIN_CLEAR"); // default clear_quarantine=false -> must preserve corrupt file
+        bool kept_on_plain = (st107.kv[skey107] == bad107 && !State_IsKillActive());
+        Kernel_ClearKill("ACK_CLEAR", true); // explicit clear_quarantine=true -> overwrites with clean state
+        bool cleared_on_ack = (st107.kv[skey107] != bad107);
+        Kernel_Deinit(0);
+        StateStore_Clear();
+
+        PlatformMT5_Bind();
+        g_env().server_time = 0;
+        bool s_open107 = true;
+        bool s_known107 = Platform_IsSessionOpen("EURUSD", s_open107);
+        bool clock0_unknown = (!s_known107 && !s_open107);
+
+        SendRequest sr107; SendResult res107;
+        sr107.Reset(); res107.Reset(); sr107.symbol = "EURUSD"; sr107.side = ES_Long; sr107.kind = OK_Market; sr107.volume = 0.1;
+        sr107.price = std::numeric_limits<double>::quiet_NaN();
+        bool mkt_nan_rej = (Platform_SendOrder(sr107, res107).code == RC_FATAL && res107.ret.msg == "INVALID_PRICE");
+
+        ECheck(kept_on_plain && cleared_on_ack && clock0_unknown && mkt_nan_rej,
+               "E2E-107: ClearKill quarantine guard, clock==0 unknown session, & NaN market price rejection");
+    }
+
+    // 108. Round 7 Wave-1 Audit: Exec_PlaceEntry pre-read fail guard, PM_RearmBrackets failed-reconcile guard, AMP ModifyPosition/orphan-TP LastReadOk guards.
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy pol108; pol108.Reset();
+
+        IPlatformAdapter *raw108 = g_platform_adapter;
+        CFaultAdapterDecorator bad108; bad108.fail_pos_read = true; bad108.force_connected = true; bad108.SetInner(raw108);
+        Platform_SetAdapter(GetPointer(bad108));
+
+        // (a) Exec_PlaceEntry must return RC_RETRYABLE (PRE_POS_READ_FAILED) when pre-send GetOpenPositions fails.
+        ExecRequest er108; er108.Reset();
+        er108.sig.symbol = "EURUSD"; er108.sig.side = ES_Long; er108.sig.order_kind = OK_Market;
+        er108.lots = 0.1; er108.sl = 1.09500; er108.tp = 1.10500; er108.magic = TSB_MAGIC_BASE + 1;
+        ExecReport rep108 = Exec_PlaceEntry(pol108, er108);
+        bool pre_pos_guard = (rep108.ret.code == RC_RETRYABLE && rep108.ret.msg == "PRE_POS_READ_FAILED");
+
+        // (b) PM_RearmBrackets must NOT falsely report POSITION_ALREADY_CLOSED if Exec_Reconcile fails after RC_SKIPPED.
+        bad108.fail_pos_read = false;
+        MockPos mp108; mp108.ticket = 10801; mp108.position_id = 10801; mp108.symbol = "EURUSD";
+        mp108.type = POSITION_TYPE_BUY; mp108.volume = 0.1; mp108.open_price = 1.10000; mp108.sl = 0.0; mp108.tp = 0.0; mp108.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp108);
+        ReconcileReport rr108; Exec_Reconcile(rr108);
+        Exec_MarkBracketDeferred(10801, "EURUSD", 1.09500, 1.10500, 0.0, 0.0);
+        Exec_Reconcile(rr108);
+        MqlArray<PositionInfo> cp108; Exec_GetCachedPositions("EURUSD", cp108);
+        bad108.force_skip_mod = true;
+        bad108.fail_pos_read = true;
+        MarketSnapshot mkt108; Market_Snapshot("EURUSD", mkt108);
+        bool em108 = false;
+        RetInfo rearm108 = PM_RearmBrackets(cp108[0], mkt108, Platform_GetServerTime(), 0, 3, em108);
+        bool rearm_no_false_close = (rearm108.msg != "POSITION_ALREADY_CLOSED" && rearm108.code == RC_SKIPPED);
+
+        // (c) AMP ModifyPosition returns RC_RETRYABLE (AMP_POS_READ_FAILED) when FindPositionByKey fails due to !LastReadOk.
+        CPlatformAdapterAMP amp108;
+        AMPFuturesConfig acfg108; acfg108.Reset(); acfg108.enabled = true; acfg108.use_resting_limit_tp = true;
+        amp108.Configure(GetPointer(bad108), acfg108);
+        RetInfo amod108 = amp108.ModifyPosition(10801, 1.09500, 1.10500);
+        bool amp_mod_guard = (amod108.code == RC_RETRYABLE && amod108.msg == "AMP_POS_READ_FAILED");
+
+        // (d) AMP orphan TP cleanup must NOT cancel resting TP order when inner read fails transiently.
+        MockOrd mo108; mo108.ticket = 10891; mo108.symbol = "EURUSD"; mo108.type = ORDER_TYPE_SELL_LIMIT;
+        mo108.volume = 0.1; mo108.price_open = 1.10500; mo108.magic = TSB_MAGIC_BASE + 1; mo108.comment = "AMP_TP|10801";
+        g_env().orders.push_back(mo108);
+        MqlArray<PositionInfo> aout108;
+        amp108.GetOpenPositions("EURUSD", TSB_MAGIC_BASE, true, aout108);
+        bool amp_orphan_guard = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 10891);
+
+        Platform_SetAdapter(raw108);
+        ECheck(pre_pos_guard && rearm_no_false_close && amp_mod_guard && amp_orphan_guard,
+               "E2E-108: LastReadOk fail-closed guards in Exec_PlaceEntry, PM_RearmBrackets, & AMP Modify/Orphan-TP");
+    }
+
+    // 109. P0-01 & P0-02: Ambiguous TIMEOUT/CONNECTION NEVER re-submits a 2nd risk-adding order, recovers delayed visibility across polls, and pending recovery matches exact price+volume.
+    {
+        // (a) Unconfirmed TIMEOUT must send ONCE only (send_calls==1), never retry a 2nd SendOrder, and mark unknown_outcome=true.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT, TRADE_RETCODE_DONE };
+        ExecPolicy pol109; pol109.Reset(); pol109.max_retries = 3; pol109.retry_backoff_ms = 0; pol109.max_spread_pts = 50.0;
+        ExecRequest req109; req109.Reset();
+        req109.sig.symbol = "EURUSD"; req109.sig.side = ES_Long; req109.sig.order_kind = OK_Market;
+        req109.lots = 0.10; req109.sl = 1.09800; req109.tp = 1.10400; req109.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r109a = Exec_PlaceEntry(pol109, req109);
+        bool no_dup_send = (r109a.ret.code != RC_OK && r109a.unknown_outcome && g_env().send_calls == 1 && g_env().positions.size() == 0);
+
+        // (b) Delayed visibility after TIMEOUT: fill appears on 2nd GetOpenPositions poll -> recovers RC_OK with send_calls==1!
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        struct CDelayedFill109 : public CPlatformAdapterDecorator {
+            int pos_polls = 0;
+            bool injected = false;
+            int GetOpenPositions(const string sf, const ulong mb, const bool fm, MqlArray<PositionInfo> &out) override {
+                if (g_env().send_calls >= 1) {
+                    pos_polls++;
+                    if (pos_polls >= 2 && !injected) {
+                        injected = true;
+                        MockPos mp; mp.ticket = 10901; mp.position_id = 10901; mp.symbol = "EURUSD";
+                        mp.type = POSITION_TYPE_BUY; mp.volume = 0.10; mp.open_price = 1.10000;
+                        mp.sl = 1.09800; mp.tp = 1.10400; mp.magic = TSB_MAGIC_BASE + 1;
+                        g_env().positions.push_back(mp);
+                    }
+                }
+                return CPlatformAdapterDecorator::GetOpenPositions(sf, mb, fm, out);
+            }
+        };
+        IPlatformAdapter *raw109 = g_platform_adapter;
+        CDelayedFill109 df109; df109.SetInner(raw109);
+        Platform_SetAdapter(GetPointer(df109));
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        ExecReport r109b = Exec_PlaceEntry(pol109, req109);
+        Platform_SetAdapter(raw109);
+        bool delayed_rec = (r109b.ret.code == RC_OK && !r109b.unknown_outcome && g_env().send_calls == 1 && r109b.position_ticket == 10901);
+
+        // (c) P0-02: Pending order recovery ignores wrong-price/wrong-volume order and matches exact price+volume order.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        ExecRequest preq109; preq109.Reset();
+        preq109.sig.symbol = "EURUSD"; preq109.sig.side = ES_Long; preq109.sig.order_kind = OK_Limit;
+        preq109.price = 1.09500; preq109.lots = 0.10; preq109.sl = 1.09000; preq109.tp = 1.10500; preq109.magic = TSB_MAGIC_BASE + 1;
+        CPendTimeoutInjectDecorator wp109(10955, 0.25, 1.08000, TSB_MAGIC_BASE + 1); // wrong price & volume
+        ExecReport r109c;
+        { CScopedAdapter sc109c(wp109); r109c = Exec_PlaceEntry(pol109, preq109); }
+        bool pend_mismatch_rej = (r109c.ret.code != RC_OK && r109c.unknown_outcome && r109c.order_ticket == 0 && wp109.sends == 1);
+
+        // Positive exact-match pending recovery (volume=0.10, price=1.09500) succeeds with send_calls==1.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        CPendTimeoutInjectDecorator ep109(10956, 0.10, 1.09500, TSB_MAGIC_BASE + 1);
+        ExecReport r109d;
+        { CScopedAdapter sc109d(ep109); r109d = Exec_PlaceEntry(pol109, preq109); }
+        bool pend_exact_ok = (r109d.ret.code == RC_OK && !r109d.unknown_outcome && r109d.order_ticket == 10956 && ep109.sends == 1);
+
+        ECheck(no_dup_send && delayed_rec && pend_mismatch_rej && pend_exact_ok,
+               "E2E-109: P0-01 no duplicate send on TIMEOUT + delayed-fill recovery; P0-02 pending price+vol match");
+    }
+
+    // 110. P1-01 & P1-03: allow_deferred_sl=false rejects naked-SL entry; Kill allows strictly risk-reducing SL attach/tighten while blocking widening/non-reducing.
+    {
+        // (a) allow_deferred_sl=false rejects entry when SL is inside StopLevel.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().stop_level_pts = 50; // 50 pts = 0.00050
+        ExecPolicy pol110; pol110.Reset(); pol110.allow_deferred_sl = false; pol110.max_spread_pts = 50.0;
+        ExecRequest req110; req110.Reset();
+        req110.sig.symbol = "EURUSD"; req110.sig.side = ES_Long; req110.sig.order_kind = OK_Market;
+        req110.lots = 0.10; req110.sl = g_env().bid - 0.00010; req110.tp = g_env().ask + 0.00500; req110.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r110a = Exec_PlaceEntry(pol110, req110);
+        KernelConfig kc110_def; BuildKernelConfig(kc110_def);
+        INP_ExecAllowDeferredSL = false;
+        KernelConfig kc110_off; BuildKernelConfig(kc110_off);
+        INP_ExecAllowDeferredSL = true;
+        bool inp_wired = (kc110_def.exec_pol.allow_deferred_sl && !kc110_off.exec_pol.allow_deferred_sl);
+        bool sl_defer_blocked = (inp_wired && r110a.ret.code == RC_SKIPPED && r110a.ret.msg == "BRACKET_SL_DEFER_DISABLED" && g_env().send_calls == 0);
+
+        // (b) P1-03: During Kill, default Exec_AttachOrModify rejects; risk_reducing_only allows initial SL & SL tighten, blocks SL widen.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        MockPos mp110; mp110.ticket = 11001; mp110.position_id = 11001; mp110.symbol = "EURUSD";
+        mp110.type = POSITION_TYPE_BUY; mp110.volume = 0.10; mp110.open_price = 1.10000; mp110.sl = 0.0; mp110.tp = 1.10500; mp110.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp110);
+        State_SetKill(true, "TEST_KILL_110");
+        RetInfo k_def  = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10500);       // default -> blocked
+        RetInfo k_wsid = Exec_AttachOrModify(11001, "EURUSD", 1.10500, 1.10500, true); // wrong-side SL on naked -> blocked
+        RetInfo k_tpch = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10800, true); // altered TP during Kill -> blocked
+        RetInfo k_init = Exec_AttachOrModify(11001, "EURUSD", 1.09500, 1.10500, true); // naked -> SL attach allowed
+        RetInfo k_tigh = Exec_AttachOrModify(11001, "EURUSD", 1.09700, 1.10500, true); // tighter SL -> allowed
+        RetInfo k_wide = Exec_AttachOrModify(11001, "EURUSD", 1.09400, 1.10500, true); // wider SL -> blocked
+        State_SetKill(false, "CLEAR_110");
+        bool kill_sl_ok = (k_def.code == RC_KILL_ACTIVE && k_wsid.code == RC_KILL_ACTIVE &&
+                           k_tpch.code == RC_KILL_ACTIVE && k_init.code == RC_OK &&
+                           k_tigh.code == RC_OK && k_wide.code == RC_KILL_ACTIVE);
+
+        ECheck(sl_defer_blocked && kill_sl_ok,
+               "E2E-110: allow_deferred_sl=false blocks naked SL entry; Kill allows risk-reducing SL attach/tighten only");
+    }
+
+    // 111. P2-01/P2-02: non_blocking_poll=true avoids SleepMs on async fill/close/TIMEOUT and wires INP_ExecNonBlockingPoll.
+    {
+        // (a) Input wiring default=true and toggleable to false.
+        KernelConfig kc111_def; BuildKernelConfig(kc111_def);
+        INP_ExecNonBlockingPoll = false;
+        KernelConfig kc111_off; BuildKernelConfig(kc111_off);
+        INP_ExecNonBlockingPoll = true;
+        bool nb_inp_ok = (kc111_def.exec_pol.non_blocking_poll && !kc111_off.exec_pol.non_blocking_poll);
+
+        struct CNonBlockAdp111 : public CPlatformAdapterDecorator {
+            int  sleep_calls   = 0;
+            int  close_calls   = 0;
+            bool async_entry   = false;
+            bool async_close   = false;
+            void SleepMs(const uint) override { sleep_calls++; }
+            RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                if (async_entry) {
+                    out.Reset();
+                    out.order_ticket     = 11101;
+                    out.position_ticket  = 0;
+                    out.bracket_deferred = true;
+                    return RetOk("ORDER_PLACED_ASYNC");
+                }
+                return CPlatformAdapterDecorator::SendOrder(req, out);
+            }
+            RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                close_calls++;
+                if (async_close)
+                    return RetOk("ASYNC_CLOSE_ACK");
+                return CPlatformAdapterDecorator::ClosePosition(ticket, dev);
+            }
+        };
+
+        // (b) Async entry fill: 0 sleeps, BRK_FAILED -> Exec_Reconcile binds unverified bracket to delayed position.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ExecPolicy pol111; pol111.Reset();
+        pol111.non_blocking_poll = true; pol111.fill_poll_ms = 5000; pol111.retry_backoff_ms = 200; pol111.max_retries = 3;
+        Exec_SetPolicy(pol111);
+        ExecRequest req111; req111.Reset();
+        req111.sig.symbol = "EURUSD"; req111.sig.side = ES_Long; req111.sig.order_kind = OK_Market;
+        req111.lots = 0.10; req111.sl = 1.09500; req111.tp = 1.11000; req111.magic = TSB_MAGIC_BASE + 1;
+
+        CNonBlockAdp111 nb111; nb111.async_entry = true;
+        ExecReport r111b;
+        { CScopedAdapter sc111b(nb111); r111b = Exec_PlaceEntry(pol111, req111); }
+        MockPos mp111; mp111.ticket = 11101; mp111.position_id = 11101; mp111.symbol = "EURUSD";
+        mp111.type = POSITION_TYPE_BUY; mp111.volume = 0.10; mp111.open_price = 1.10010; mp111.sl = 0.0; mp111.tp = 0.0; mp111.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp111);
+        ReconcileReport rr111;
+        Exec_Reconcile(rr111);
+        bool async_entry_ok = (r111b.ret.code == RC_OK && r111b.bracket_status == BRK_FAILED &&
+                               nb111.sleep_calls == 0 && Exec_FindDeferredIndex(11101) >= 0);
+
+        // (c) Async close: 0 sleeps, 1 ClosePosition call, CLOSE_SETTLING_ASYNC does not increment ErrorStorm
+        //     and PM_ProcessStrategyExit suppresses duplicate close during settling window.
+        nb111.async_entry = false; nb111.async_close = true; nb111.sleep_calls = 0; nb111.close_calls = 0;
+        State_Init(StateConfig());
+        PM_ClearState();
+        PositionInfo pos111; pos111.Reset();
+        pos111.ticket = 11101; pos111.position_id = 11101; pos111.symbol = "EURUSD";
+        pos111.is_long = true; pos111.volume = 0.10; pos111.open_price = 1.10010; pos111.magic = TSB_MAGIC_BASE + 1;
+        ExitAdvice adv111; adv111.Reset(); adv111.reason = XR_Signal;
+        MarketSnapshot mkt111; Market_Snapshot("EURUSD", mkt111);
+        PMStepResult pmr111; pmr111.Reset();
+        RetInfo cr111_1, cr111_2;
+        {
+            CScopedAdapter sc111c(nb111);
+            cr111_1 = PM_ProcessStrategyExit(pos111, adv111, mkt111, false, pmr111);
+            cr111_2 = PM_ProcessStrategyExit(pos111, adv111, mkt111, false, pmr111);
+        }
+        bool async_close_ok = (cr111_1.code == RC_RETRYABLE && cr111_1.msg == "CLOSE_SETTLING_ASYNC" &&
+                               cr111_2.code == RC_SKIPPED && cr111_2.msg == "CLOSE_SETTLING_WAIT" &&
+                               nb111.close_calls == 1 && nb111.sleep_calls == 0 &&
+                               g_state_telemetry.consecutive_errors == 0);
+
+        // (d) Non-blocking mode: TIMEOUT/PRICE_OFF yield after 1 send, REQUOTE caps at 2 sends (0 sleeps, no spin).
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Bind();
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        Exec_SetPolicy(pol111);
+        g_env().send_retcode_queue = { TRADE_RETCODE_TIMEOUT };
+        nb111.async_entry = false; nb111.async_close = false; nb111.sleep_calls = 0;
+        ExecReport r111d;
+        { CScopedAdapter sc111d(nb111); r111d = Exec_PlaceEntry(pol111, req111); }
+        bool async_to_ok = (r111d.ret.code != RC_OK && r111d.unknown_outcome &&
+                            g_env().send_calls == 1 && nb111.sleep_calls == 0);
+
+        g_env().send_calls = 0;
+        g_env().send_retcode_queue = { TRADE_RETCODE_PRICE_OFF, TRADE_RETCODE_PRICE_OFF };
+        nb111.sleep_calls = 0;
+        ExecReport r111e;
+        { CScopedAdapter sc111e(nb111); r111e = Exec_PlaceEntry(pol111, req111); }
+        bool async_off_ok = (r111e.ret.code == RC_RETRYABLE && g_env().send_calls == 1 && nb111.sleep_calls == 0);
+
+        g_env().send_calls = 0;
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE, TRADE_RETCODE_REQUOTE };
+        nb111.sleep_calls = 0;
+        ExecReport r111f;
+        { CScopedAdapter sc111f(nb111); r111f = Exec_PlaceEntry(pol111, req111); }
+        bool async_req_ok = (async_off_ok && r111f.ret.code == RC_RETRYABLE && g_env().send_calls == 2 && nb111.sleep_calls == 0);
+
+        ExecPolicy pol_reset111; pol_reset111.Reset();
+        Exec_SetPolicy(pol_reset111);
+        PM_ClearState();
+
+        ECheck(nb_inp_ok && async_entry_ok && async_close_ok && async_to_ok && async_req_ok,
+               "E2E-111: P2-02 non_blocking_poll=true runs 0 sleeps/0 spins, exempts CLOSE_SETTLING_ASYNC from ErrorStorm & wires input");
     }
 }
 
@@ -3668,6 +5914,7 @@ static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
         if (cur.time >= g_env().expiration_time - 12 * 3600 && !g_env().positions.empty()) r.break_breaches++;
     }
 
+    if (asc.empty()) return r;
     const MqlRates& last = asc.back();
     sim_process_tick(last.close, last.close + 0.25, last.close, last.time + 900);
     PM_ExecuteForcedExit("MES", XR_SessionEnd, "EOT_FLATTEN");
@@ -3733,6 +5980,21 @@ int main() {
                     r.label.c_str(), r.bars, r.trades, r.wins, r.losses, wr, r.net_pnl, pf, r.max_dd_pct, r.trails, r.limit_tp_fills, r.break_breaches, r.orphan_tp_orders, r.errors);
         ECheck(r.ok_life, r.label + ": clean lifecycle, flattened EOT, 0 breaches/orphans");
         ECheck(r.ok_trades, r.label + ": exercised real entry/exit/OMS/TP pipeline");
+        // Per-fixture golden regression bands for all 11 backtests (no unguarded runs).
+        bool golden_ok = (r.bars >= 1000 && r.break_breaches == 0 && r.orphan_tp_orders == 0 && std::isfinite(r.net_pnl) && r.errors == 0);
+        if (r.label == "EURUSD M1  EMA21/55 ATR-Trail")       golden_ok = golden_ok && (r.trades >= 100 && r.trades <= 120 && r.trails >= 35);
+        else if (r.label == "EURUSD M1  CHAOS+RESTART")        golden_ok = golden_ok && (r.trades >= 185 && r.trades <= 220 && r.trails >= 70);
+        else if (r.label == "EURUSD M15 EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 80  && r.trades <= 100 && r.max_dd_pct < 25.0);
+        else if (r.label == "EURUSD H1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 85  && r.trades <= 105 && r.max_dd_pct < 30.0);
+        else if (r.label == "EURUSD H1  EMA12/26 BE+Reverse")  golden_ok = golden_ok && (r.trades >= 195 && r.trades <= 230 && r.max_dd_pct < 50.0);
+        else if (r.label == "EURUSD H4  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 30  && r.trades <= 42  && r.max_dd_pct < 25.0);
+        else if (r.label == "EURUSD D1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 16  && r.trades <= 26  && r.max_dd_pct < 15.0);
+        else if (r.label == "GBPUSD H1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 90  && r.trades <= 110 && r.max_dd_pct < 40.0);
+        else if (r.label == "USDJPY H1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 100 && r.trades <= 125 && r.max_dd_pct < 40.0);
+        else if (r.label == "MES M15 AMP+RestingTP")           golden_ok = golden_ok && (r.trades >= 10  && r.trades <= 13  && r.limit_tp_fills >= 9 && r.net_pnl > 1500.0 && r.max_dd_pct < 2.0);
+        else if (r.label == "MES M15 AMP CHAOS+RESTART")       golden_ok = golden_ok && (r.trades >= 26  && r.trades <= 34  && r.limit_tp_fills >= 25 && r.net_pnl > 1500.0 && r.max_dd_pct < 2.0);
+        else golden_ok = false;
+        ECheck(golden_ok, r.label + ": golden regression band");
     }
     std::printf("[BACKTEST]   TOTALS: %d bars processed, %d trades executed, %d trail/SL modifications\n",
                 total_bars, total_trades, total_trails);
@@ -3759,17 +6021,27 @@ def main():
             "Test_E2E_Integration",
             "Test_v42_Safety_MultiAsset_AMP",
         ]
+        total_passed = 0
         for s in scripts:
             p = ROOT / "SHATrade" / "Scripts" / f"{s}.mq5"
-            if not build_and_run(s, p, SCRIPT_MAIN, tmp):
+            passed_ok, cnt = build_and_run(s, p, SCRIPT_MAIN, tmp)
+            total_passed += cnt
+            if not passed_ok:
                 ok = False
 
         bt_harness = '#include <unistd.h>\n' + E2E_BACKTEST_HARNESS
-        if not build_and_run("Main_E2E_And_Backtest", ROOT / "SHATrade" / "Platform" / "MT5" / "Main.mq5", bt_harness, tmp):
+        passed_ok, cnt = build_and_run("Main_E2E_And_Backtest", ROOT / "SHATrade" / "Platform" / "MT5" / "Main.mq5", bt_harness, tmp)
+        total_passed += cnt
+        if not passed_ok:
             ok = False
 
+    MIN_EXPECTED_CHECKS = 329
+    if total_passed < MIN_EXPECTED_CHECKS:
+        print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
+        ok = False
+
     if ok:
-        print("\n=== ALL STATIC, PORTABILITY, UNIT, E2E & REALISTIC BACKTEST CHECKS PASSED ===")
+        print(f"\n=== ALL {total_passed} STATIC, PORTABILITY, UNIT, E2E & REALISTIC BACKTEST CHECKS PASSED ===")
         return 0
     print("\n=== ONE OR MORE CHECKS FAILED ===")
     return 1

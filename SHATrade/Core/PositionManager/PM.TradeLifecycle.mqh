@@ -53,7 +53,10 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0 || pos.open_price <= 0.0)
+   if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
+      !TSB::IsFinite(pos.open_price) || pos.open_price <= 0.0)
      {
       dec.skip_reason = PM_SKIP_INVALID_DATA;
       return(dec);
@@ -66,12 +69,19 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(cfg.modify_throttle_sec > 0 && now > 0 && track.last_modify_time > 0 &&
-      now >= track.last_modify_time &&
-      ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
+   if(now > 0 && track.last_modify_time > 0)
      {
-      dec.skip_reason = PM_SKIP_THROTTLE;
-      return(dec);
+      if(cfg.modify_throttle_sec > 0 && now >= track.last_modify_time &&
+         ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
+        {
+         dec.skip_reason = PM_SKIP_THROTTLE;
+         return(dec);
+        }
+      if(cfg.modify_throttle_sec <= 0 && (long)now < (long)track.last_modify_time)
+        {
+         dec.skip_reason = PM_SKIP_THROTTLE;
+         return(dec);
+        }
      }
 
    if(cfg.max_mod_per_min > 0 && now > 0 && track.mod_window_start > 0 &&
@@ -206,11 +216,12 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
 inline RetInfo PM_RearmEmergencyClose(const ulong ticket,
                                       const string sym,
                                       const int fails,
-                                      bool &emergency_closed)
+                                      bool &emergency_closed,
+                                      const string reason = "BRACKET_REARM_EXHAUSTED")
   {
    emergency_closed = true;
-   Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=BRACKET_REARM_EXHAUSTED",
-              sym, ticket, fails));
+   Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu fails=%d reason=%s",
+              sym, ticket, fails, reason));
    RetInfo close_ret = Exec_ClosePosition(ticket, sym);
    if(close_ret.code == RC_OK)
       State_RecordExit(0.0);
@@ -218,6 +229,51 @@ inline RetInfo PM_RearmEmergencyClose(const ulong ticket,
   }
 
 // Throttled deferred-bracket re-arming; StopLevel waits return RC_SKIPPED (never trip ErrorStorm).
+inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
+                                          const ulong pkey,
+                                          const string sym,
+                                          const bool tp_dropped_in_profit,
+                                          const double sl,
+                                          const datetime now,
+                                          const bool sl_only_mode,
+                                          double &applied_sl,
+                                          RetInfo &out_ret)
+  {
+   ReconcileReport rep;
+   if(!Exec_Reconcile(rep))
+      return(false);
+   PositionInfo live[];
+   const int nl = Exec_GetCachedPositions(sym, live);
+   bool still_open = false;
+   bool matched    = false;
+   for(int k = 0; k < nl; ++k)
+     {
+      if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
+        {
+         still_open = true;
+         if(sl_only_mode)
+           {
+            if(live[k].sl > 0.0)
+               applied_sl = live[k].sl;
+            matched = !live[k].bracket_deferred;
+           }
+         else
+           {
+            matched = (!live[k].bracket_deferred ||
+                       (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
+           }
+         break;
+        }
+     }
+   if(!still_open || matched)
+     {
+      Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
+      out_ret = RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED");
+      return(true);
+     }
+   return(false);
+  }
+
 inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                                 const MarketSnapshot &mkt,
                                 const datetime now,
@@ -241,6 +297,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
+   if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
+      mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
+      return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
+
    double sl = pos.desired_sl;
    double tp = pos.desired_tp;
    bool   tp_dropped_in_profit = false;
@@ -251,15 +311,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      {
       const bool sl_breached = (sl > 0.0 && ((pos.is_long && mkt.bid <= sl) || (!pos.is_long && mkt.ask >= sl)));
       if(sl_breached)
-        {
-         emergency_closed = true;
-         Kernel_Log("PM_EMERGENCY_EXIT", StringFormat("sym=%s ticket=%llu reason=BRACKET_SL_BREACHED",
-                    sym, ticket));
-         RetInfo close_ret = Exec_ClosePosition(ticket, sym);
-         if(close_ret.code == RC_OK)
-            State_RecordExit(0.0);
-         return(close_ret);
-        }
+         return(PM_RearmEmergencyClose(ticket, sym, pos.bracket_rearm_failures, emergency_closed, "BRACKET_SL_BREACHED"));
       // If only TP was surpassed in profit, attach SL-only to protect the winning position.
       if(sl > 0.0 && tp > 0.0)
         {
@@ -271,10 +323,14 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             bchk                 = sl_only_chk;
            }
         }
-      else if(sl <= 0.0 && tp > 0.0)
+      else if(sl <= 0.0 && tp > 0.0 && pos.sl > 0.0)
         {
          Exec_UpdateBracketRearmState(pkey, true, pos.sl, 0.0, now);
          return(RetOk("BRACKET_TP_SURPASSED"));
+        }
+      else if(sl <= 0.0 && tp > 0.0 && pos.sl <= 0.0)
+        {
+         return(PM_RearmEmergencyClose(ticket, sym, pos.bracket_rearm_failures, emergency_closed, "BRACKET_TP_SURPASSED_NAKED"));
         }
      }
 
@@ -291,37 +347,22 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 
       const double eff_sl = (sl > 0.0 ? sl : pos.sl);
       const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
-      RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, eff_tp);
+      const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
+      const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
+      RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, call_tp, is_sl_protect);
       if(mod.code == RC_OK)
         {
-         Exec_UpdateBracketRearmState(pkey, true, eff_sl, eff_tp, now);
+         Exec_UpdateBracketRearmState(pkey, true, eff_sl, call_tp, now);
          Kernel_Log("PM_REARM_BRACKETS", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                    sym, ticket, eff_sl, eff_tp));
+                    sym, ticket, eff_sl, call_tp));
          return(mod);
         }
       if(mod.code == RC_SKIPPED)
         {
-         ReconcileReport rep;
-         Exec_Reconcile(rep);
-         PositionInfo live[];
-         const int nl = Exec_GetCachedPositions(sym, live);
-         bool still_open = false;
-         bool matched    = false;
-         for(int k = 0; k < nl; ++k)
-           {
-            if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
-              {
-               still_open = true;
-               matched = (!live[k].bracket_deferred ||
-                          (tp_dropped_in_profit && sl > 0.0 && MathAbs(live[k].sl - sl) <= 1e-8 && live[k].tp <= 0.0));
-               break;
-              }
-           }
-         if(!still_open || matched)
-           {
-            Exec_UpdateBracketRearmState(pkey, true, 0.0, 0.0, now);
-            return(RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED"));
-           }
+         double dummy_sl = 0.0;
+         RetInfo confirmed;
+         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, sl, now, false, dummy_sl, confirmed))
+            return(confirmed);
         }
       if(mod.code == RC_KILL_ACTIVE)
          return(mod);
@@ -332,7 +373,51 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       return(mod);
      }
 
-   // StopLevel wait or invalid TP geometry: throttle retry and return RC_SKIPPED (not a broker error).
+   // P1-1: If SL alone is valid while TP is inside StopLevel, attach SL immediately to protect the position.
+   double applied_sl = pos.sl;
+   if(bchk == BRK_CHK_DEFER && sl > 0.0 && tp > 0.0 && pos.sl <= 0.0)
+     {
+      if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
+         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+        {
+         RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
+         if(sl_mod.code == RC_OK)
+           {
+            applied_sl = sl;
+            Exec_SyncCachedSL(pkey, sl);
+            Kernel_Log("PM_REARM_SL_ONLY", StringFormat("sym=%s ticket=%llu sl=%.5f", sym, ticket, sl));
+           }
+         else if(sl_mod.code == RC_KILL_ACTIVE)
+           {
+            return(sl_mod);
+           }
+         else if(sl_mod.code == RC_SKIPPED &&
+                 (sl_mod.last_error == 10025 || sl_mod.last_error == 10036 ||
+                  sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
+           {
+            RetInfo confirmed_sl;
+            if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, confirmed_sl))
+               return(confirmed_sl);
+           }
+         else
+           {
+            Kernel_Log("PM_REARM_SL_ONLY_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
+                       sym, ticket, TSB::RCToString(sl_mod.code), sl_mod.msg));
+            Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
+            if(next_failures >= limit)
+               return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
+            return(sl_mod);
+           }
+        }
+     }
+
+   // P1-1: Legal StopLevel waits (BRK_CHK_DEFER) are NOT broker failures and must not trip emergency market flatten.
+   if(bchk == BRK_CHK_DEFER)
+     {
+      Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, false);
+      return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
+     }
+
    Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
    if(next_failures >= limit)
       return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));

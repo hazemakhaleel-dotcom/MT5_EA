@@ -8,6 +8,7 @@
 #include <Trade/Trade.mqh>
 #include "../../Core/Platform/PlatformContract.mqh"
 #include "../../Core/Shared/TSB.util.mqh"
+#include "../../Core/Shared/TSB.math.mqh"
 #include "../../Core/Shared/TSB.logger.mqh"
 #include "../../Core/Shared/TSB.persistence.mqh"
 
@@ -44,16 +45,29 @@ inline Timeframe MT5_ToTimeframe(const ENUM_TIMEFRAMES tf)
   {
    switch(tf)
      {
-      case PERIOD_M1:  return(TF_M1);
-      case PERIOD_M5:  return(TF_M5);
-      case PERIOD_M15: return(TF_M15);
-      case PERIOD_M30: return(TF_M30);
-      case PERIOD_H1:  return(TF_H1);
-      case PERIOD_H4:  return(TF_H4);
-      case PERIOD_D1:  return(TF_D1);
-      case PERIOD_W1:  return(TF_W1);
-      case PERIOD_MN1: return(TF_MN1);
-      default:         return(TF_CURRENT);
+      case PERIOD_CURRENT: return(TF_CURRENT);
+      case PERIOD_M1:      return(TF_M1);
+      case PERIOD_M2:      return(TF_M2);
+      case PERIOD_M3:      return(TF_M3);
+      case PERIOD_M4:      return(TF_M4);
+      case PERIOD_M5:      return(TF_M5);
+      case PERIOD_M6:      return(TF_M6);
+      case PERIOD_M10:     return(TF_M10);
+      case PERIOD_M12:     return(TF_M12);
+      case PERIOD_M15:     return(TF_M15);
+      case PERIOD_M20:     return(TF_M20);
+      case PERIOD_M30:     return(TF_M30);
+      case PERIOD_H1:      return(TF_H1);
+      case PERIOD_H2:      return(TF_H2);
+      case PERIOD_H3:      return(TF_H3);
+      case PERIOD_H4:      return(TF_H4);
+      case PERIOD_H6:      return(TF_H6);
+      case PERIOD_H8:      return(TF_H8);
+      case PERIOD_H12:     return(TF_H12);
+      case PERIOD_D1:      return(TF_D1);
+      case PERIOD_W1:      return(TF_W1);
+      case PERIOD_MN1:     return(TF_MN1);
+      default:             return(TF_INVALID);
      }
   }
 
@@ -62,11 +76,23 @@ inline ENUM_TIMEFRAMES MT5_FromTimeframe(const Timeframe tf)
    switch(tf)
      {
       case TF_M1:  return(PERIOD_M1);
+      case TF_M2:  return(PERIOD_M2);
+      case TF_M3:  return(PERIOD_M3);
+      case TF_M4:  return(PERIOD_M4);
       case TF_M5:  return(PERIOD_M5);
+      case TF_M6:  return(PERIOD_M6);
+      case TF_M10: return(PERIOD_M10);
+      case TF_M12: return(PERIOD_M12);
       case TF_M15: return(PERIOD_M15);
+      case TF_M20: return(PERIOD_M20);
       case TF_M30: return(PERIOD_M30);
       case TF_H1:  return(PERIOD_H1);
+      case TF_H2:  return(PERIOD_H2);
+      case TF_H3:  return(PERIOD_H3);
       case TF_H4:  return(PERIOD_H4);
+      case TF_H6:  return(PERIOD_H6);
+      case TF_H8:  return(PERIOD_H8);
+      case TF_H12: return(PERIOD_H12);
       case TF_D1:  return(PERIOD_D1);
       case TF_W1:  return(PERIOD_W1);
       case TF_MN1: return(PERIOD_MN1);
@@ -333,6 +359,7 @@ private:
    string m_sess_sym;
    long   m_sess_min_key;
    bool   m_sess_open;
+   bool   m_last_read_ok;
 
    void ConvertRatesToBars(const MqlRates &raw[], const int count, Bar &bars[])
      {
@@ -361,6 +388,7 @@ public:
       m_sess_sym     = "";
       m_sess_min_key = -1;
       m_sess_open    = false;
+      m_last_read_ok = true;
      }
 
    bool GetSymbolMeta(const string symbol, SymbolMeta &out)
@@ -374,7 +402,7 @@ public:
          return(false);
 
       double point = 0.0;
-      if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || point <= 0.0)
+      if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || !TSB::IsFinite(point) || point <= 0.0)
          return(false);
 
       const ENUM_SYMBOL_TRADE_MODE trade_mode =
@@ -384,11 +412,11 @@ public:
       out.digits           = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
       out.point            = point;
       out.tick_size        = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-      if(out.tick_size <= 0.0)
+      if(!TSB::IsFinite(out.tick_size) || out.tick_size <= 0.0)
          out.tick_size = point;
       out.tick_value       = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
       out.tick_value_loss  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
-      if(out.tick_value_loss <= 0.0)
+      if(!TSB::IsFinite(out.tick_value_loss) || out.tick_value_loss <= 0.0)
          out.tick_value_loss = out.tick_value;
       out.contract_size    = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
       out.lot_step         = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
@@ -398,8 +426,13 @@ public:
       out.freeze_level_pts = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
       out.trading_allowed  = (trade_mode == SYMBOL_TRADE_MODE_FULL);
       out.expiration_time  = (datetime)SymbolInfoInteger(symbol, SYMBOL_EXPIRATION_TIME);
-      if(out.lot_step <= 0.0 || out.min_lot <= 0.0 || out.max_lot <= 0.0 ||
-         out.max_lot < out.min_lot || out.tick_value <= 0.0)
+      if(!TSB::IsFinite(out.lot_step) || out.lot_step <= 0.0 ||
+         !TSB::IsFinite(out.min_lot) || out.min_lot <= 0.0 ||
+         !TSB::IsFinite(out.max_lot) || out.max_lot <= 0.0 ||
+         out.max_lot < out.min_lot ||
+         !TSB::IsFinite(out.tick_value) || out.tick_value <= 0.0 ||
+         !TSB::IsFinite(out.tick_value_loss) || out.tick_value_loss <= 0.0 ||
+         !TSB::IsFinite(out.contract_size) || out.contract_size < 0.0)
          return(false);
       return(true);
      }
@@ -426,7 +459,8 @@ public:
       const ulong ping_ms = MT5_PingMs();
       out.latency_ms      = (ping_ms > call_ms ? ping_ms : call_ms);
 
-      if(!ok || tick.bid <= 0.0 || tick.ask <= 0.0 || tick.ask < tick.bid)
+      if(!ok || !TSB::IsFinite(tick.bid) || !TSB::IsFinite(tick.ask) ||
+         tick.bid <= 0.0 || tick.ask <= 0.0 || tick.ask < tick.bid)
          return(false);
 
       out.time  = tick.time;
@@ -440,7 +474,7 @@ public:
    int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
      {
       ArrayResize(bars, 0);
-      if(symbol == "" || count <= 0)
+      if(symbol == "" || tf == TF_INVALID || count <= 0)
          return(0);
 
       MqlRates raw[];
@@ -455,14 +489,14 @@ public:
 
    datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
      {
-      if(symbol == "" || shift < 0)
+      if(symbol == "" || tf == TF_INVALID || shift < 0)
          return(0);
       return(iTime(symbol, MT5_FromTimeframe(tf), shift));
      }
 
    int GetBarsSince(const string symbol, const Timeframe tf, const datetime from_time, const datetime to_time)
      {
-      if(symbol == "" || from_time <= 0 || to_time < from_time)
+      if(symbol == "" || tf == TF_INVALID || from_time <= 0 || to_time < from_time)
          return(-1);
       const ENUM_TIMEFRAMES mt5_tf = MT5_FromTimeframe(tf);
       const int from_shift = iBarShift(symbol, mt5_tf, from_time, false);
@@ -491,8 +525,8 @@ public:
          now = TimeCurrent();
       if(now <= 0)
         {
-         out_open = true;
-         return(true);
+         out_open = false;
+         return(false);
         }
 
       const long min_key = (long)now / 60;
@@ -608,11 +642,22 @@ public:
    bool CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required)
      {
       margin_required = 0.0;
-      if(symbol == "" || volume <= 0.0 || price <= 0.0 || (side != ES_Long && side != ES_Short))
+      if(symbol == "" || !TSB::IsFinite(volume) || !TSB::IsFinite(price) ||
+         volume <= 0.0 || price <= 0.0 || (side != ES_Long && side != ES_Short))
          return(false);
       const ENUM_ORDER_TYPE calc_type = (side == ES_Long ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
       ResetLastError();
-      return(OrderCalcMargin(calc_type, symbol, volume, price, margin_required));
+      if(!OrderCalcMargin(calc_type, symbol, volume, price, margin_required))
+        {
+         margin_required = 0.0;
+         return(false);
+        }
+      if(!TSB::IsFinite(margin_required) || margin_required < 0.0)
+        {
+         margin_required = 0.0;
+         return(false);
+        }
+      return(true);
      }
 
    datetime GetServerTime()
@@ -652,13 +697,38 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "TERMINAL_STOPPED");
          return(out.ret);
         }
+      if(req.side != ES_Long && req.side != ES_Short)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_SIDE");
+         return(out.ret);
+        }
+      if(req.symbol == "" || !TSB::IsFinite(req.volume) || req.volume <= 0.0)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_REQUEST");
+         return(out.ret);
+        }
+      if(req.kind != OK_Market && req.kind != OK_Limit && req.kind != OK_Stop)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "UNSUPPORTED_ORDER_TYPE");
+         return(out.ret);
+        }
+      if(!TSB::IsFinite(req.sl) || req.sl < 0.0 || !TSB::IsFinite(req.tp) || req.tp < 0.0)
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE");
+         return(out.ret);
+        }
+      const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
+      if(!TSB::IsFinite(req.price) || req.price < 0.0 || (is_pending && req.price <= 0.0))
+        {
+         out.ret = RetMake(RC_FATAL, 0, "INVALID_PRICE");
+         return(out.ret);
+        }
 
       m_trade.SetExpertMagicNumber(req.magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
 
       const ENUM_ORDER_TYPE mt5_type = MT5_ToOrderType(req.side, req.kind);
       const ENUM_ORDER_TYPE_FILLING pref_fill = MT5_FromFillPolicy(req.filling);
-      const bool is_pending = (req.kind == OK_Limit || req.kind == OK_Stop);
       const ENUM_SYMBOL_TRADE_EXECUTION exe_mode = (ENUM_SYMBOL_TRADE_EXECUTION)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_EXEMODE);
 
       ENUM_ORDER_TYPE_FILLING fill_candidates[];
@@ -750,6 +820,7 @@ public:
       if(!PositionSelectByTicket(ticket))
          return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
 
+      m_trade.SetExpertMagicNumber((ulong)PositionGetInteger(POSITION_MAGIC));
       ResetLastError();
       const bool sent = m_trade.PositionModify(ticket, sl, tp);
       const uint retcode = m_trade.ResultRetcode();
@@ -796,6 +867,8 @@ public:
 
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_CLOSE_LOCAL_FAIL"));
+      if(retcode == TRADE_RETCODE_POSITION_CLOSED)
+         return(RetMake(RC_SKIPPED, (int)retcode, "POSITION_ALREADY_CLOSED"));
 
       return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
      }
@@ -810,6 +883,7 @@ public:
       if(!OrderSelect(ticket))
          return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
 
+      m_trade.SetExpertMagicNumber((ulong)OrderGetInteger(ORDER_MAGIC));
       ResetLastError();
       const bool sent = m_trade.OrderDelete(ticket);
       const uint retcode = m_trade.ResultRetcode();
@@ -822,6 +896,14 @@ public:
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
+      m_last_read_ok = true;
+      if(!IsConnected())
+        {
+         m_last_read_ok = false;
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       const int total = PositionsTotal();
       if(total <= 0)
         {
@@ -836,7 +918,10 @@ public:
         {
          const ulong ticket = PositionGetTicket(i);
          if(ticket == 0)
+           {
+            m_last_read_ok = false;
             continue;
+           }
 
          const string sym = PositionGetString(POSITION_SYMBOL);
          if(symbol_filter != "" && sym != symbol_filter)
@@ -869,6 +954,14 @@ public:
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
+      m_last_read_ok = true;
+      if(!IsConnected())
+        {
+         m_last_read_ok = false;
+         if(ArraySize(out) != 0)
+            ArrayResize(out, 0);
+         return(0);
+        }
       const int total = OrdersTotal();
       if(total <= 0)
         {
@@ -883,7 +976,10 @@ public:
         {
          const ulong ticket = OrderGetTicket(i);
          if(ticket == 0)
+           {
+            m_last_read_ok = false;
             continue;
+           }
 
          const string sym = OrderGetString(ORDER_SYMBOL);
          if(symbol_filter != "" && sym != symbol_filter)
@@ -988,6 +1084,11 @@ public:
      {
       return(GetLastError());
      }
+
+   bool LastReadOk()
+     {
+      return(m_last_read_ok);
+     }
   };
 
 class CStateStoreMT5 : public IStateStore
@@ -1006,7 +1107,7 @@ public:
       const uint written = FileWriteString(h, payload);
       FileFlush(h);
       FileClose(h);
-      if(StringLen(payload) > 0 && written == 0)
+      if(StringLen(payload) > 0 && written < (uint)StringLen(payload))
         {
          FileDelete(tmp_path);
          return(false);
@@ -1024,7 +1125,7 @@ public:
          return(false);
       const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI);
       if(h == INVALID_HANDLE)
-         return(false);
+         return(true);
       string out = "";
       bool first = true;
       while(!FileIsEnding(h))
@@ -1044,7 +1145,10 @@ public:
      {
       if(key == "")
          return(false);
+      const string tmp_path = "state/" + key + ".tmp";
       const string dat_path = "state/" + key + ".dat";
+      if(FileIsExist(tmp_path))
+         FileDelete(tmp_path);
       if(!FileIsExist(dat_path))
          return(true);
       return(FileDelete(dat_path));

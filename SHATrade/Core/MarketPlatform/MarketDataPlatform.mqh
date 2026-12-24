@@ -56,6 +56,7 @@ static Timeframe          g_bar_cache_tf          = TF_CURRENT;
 static datetime           g_bar_cache_bar0_time   = 0;
 static bool               g_bar_cache_cycle_fresh = false;
 static Bar                g_bar_cache_bars[];
+static Bar                g_live_bar_buf[];
 static bool               g_cycle_mode_valid      = false;
 static AccountMarginMode  g_cycle_mode            = AM_Netting;
 static bool               g_cycle_bar0_valid      = false;
@@ -124,8 +125,11 @@ inline void Market_Configure(const MarketConfig &cfg)
          (g_sched_cutoff_m != g_sched_cutoff_end_m && Market_InMinuteRange(g_sched_brk_start_m, g_sched_cutoff_m, g_sched_cutoff_end_m)))
          g_sched_cutoff_end_m = g_sched_brk_start_m;
      }
-   g_sched_cutoff_valid = (!cfg.use_session_filter || g_sched_full_day ||
-                           Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m));
+   const bool cutoff_inside_break = (cfg.use_daily_break &&
+                                     Market_InMinuteRange(g_sched_cutoff_m, g_sched_brk_start_m, g_sched_brk_end_m));
+   g_sched_cutoff_valid = (!cutoff_inside_break &&
+                           (!cfg.use_session_filter || g_sched_full_day ||
+                            Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m)));
    g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
   }
 
@@ -171,6 +175,13 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    SymbolMeta fresh;
    if(!Platform_GetSymbolMeta(symbol, fresh))
       return(false);
+   if(!TSB::IsFinite(fresh.point) || fresh.point <= 0.0 ||
+      !TSB::IsFinite(fresh.lot_step) || fresh.lot_step <= 0.0 ||
+      !TSB::IsFinite(fresh.min_lot) || fresh.min_lot <= 0.0 ||
+      !TSB::IsFinite(fresh.max_lot) || (fresh.max_lot > 0.0 && (fresh.max_lot + 1e-12) < fresh.min_lot) ||
+      !TSB::IsFinite(fresh.tick_size) || fresh.tick_size < 0.0 ||
+      !TSB::IsFinite(fresh.tick_value) || fresh.tick_value < 0.0)
+      return(false);
 
    if(idx < 0)
      {
@@ -184,8 +195,9 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    return(true);
   }
 
-inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
+inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now, bool &out_known)
   {
+   out_known = true;
    const long minute_key = (now > 0 ? ((long)now / 60) : -1);
    const int n = ArraySize(g_session_cache);
    int idx = -1;
@@ -204,7 +216,11 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
 
    bool broker_open = false;
    if(!Platform_IsSessionOpen(symbol, broker_open))
-      return(false);
+     {
+      // Exits stay fail-open (unknown != broker_closed), while entries gate on broker_session_known.
+      out_known = false;
+      return(true);
+     }
 
    if(idx < 0)
      {
@@ -216,6 +232,12 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
    g_session_cache[idx].minute_key  = minute_key;
    g_session_cache[idx].broker_open = broker_open;
    return(broker_open);
+  }
+
+inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
+  {
+   bool known = true;
+   return(Market_GetBrokerSessionOpen(symbol, now, known));
   }
 
 inline datetime Market_AdjustedTime(const datetime now)
@@ -233,20 +255,6 @@ inline int Market_MinuteOfDay(const datetime ts)
    if(sod < 0)
       sod += 86400;
    return((int)(sod / 60));
-  }
-
-inline bool Market_InCustomSessionWindow(const datetime now)
-  {
-   if(!g_market_cfg.use_session_filter || now <= 0)
-      return(true);
-   return(Market_InMinuteRange(Market_MinuteOfDay(Market_AdjustedTime(now)), g_sched_start_m, g_sched_end_m));
-  }
-
-inline bool Market_InDailyBreak(const datetime now)
-  {
-   if(!g_market_cfg.use_daily_break || now <= 0)
-      return(false);
-   return(Market_InMinuteRange(Market_MinuteOfDay(Market_AdjustedTime(now)), g_sched_brk_start_m, g_sched_brk_end_m));
   }
 
 inline void Market_EvalSchedule(const datetime now,
@@ -351,8 +359,11 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
    out.ask          = tick.ask;
    out.last         = tick.last;
    out.latency_ms   = tick.latency_ms;
-   out.spread_pts   = TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point);
-   out.spread_units = (dist_unit > 0.0 ? (tick.ask - tick.bid) / dist_unit : out.spread_pts);
+   const bool finite_quote = (TSB::IsFinite(tick.bid) && TSB::IsFinite(tick.ask));
+   out.spread_pts   = (finite_quote && TSB::IsFinite(out.meta.point) && out.meta.point > 0.0
+                       ? TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point) : 0.0);
+   out.spread_units = (finite_quote && TSB::IsFinite(dist_unit) && dist_unit > 0.0
+                       ? ((tick.ask - tick.bid) / dist_unit) : out.spread_pts);
    if(g_cycle_cache_active && g_cycle_mode_valid)
      {
       out.account_mode = g_cycle_mode;
@@ -366,7 +377,7 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
          g_cycle_mode_valid = true;
         }
      }
-   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now);
+   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now, out.broker_session_known);
    Market_EvalSchedule(server_now, out.broker_session_open,
                        out.session_open, out.entry_window_open, out.flatten_window_active);
    Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);
@@ -381,12 +392,13 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
       else
         {
          const long age = (long)server_now - (long)tick.time;
-         if(age > (long)g_market_cfg.max_stale_sec)
+         if(age > (long)g_market_cfg.max_stale_sec || age < -(long)g_market_cfg.max_stale_sec)
             stale = true;
         }
      }
 
-   out.data_valid = (tick.valid && out.meta.point > 0.0 && !stale);
+   out.data_valid = (tick.valid && finite_quote && TSB::IsFinite(out.meta.point) &&
+                     tick.bid > 0.0 && tick.ask >= tick.bid && out.meta.point > 0.0 && !stale);
    return(true);
   }
 
@@ -442,10 +454,9 @@ inline bool Market_GetBars(const string symbol,
       g_bar_cache_bar0_time == cur_bar0 &&
       ArraySize(g_bar_cache_bars) >= bars_count)
      {
-      Bar live[];
-      if(Platform_CopyBars(symbol, tf, 1, live) && ArraySize(live) >= 1 && live[0].time == cur_bar0)
+      if(Platform_CopyBars(symbol, tf, 1, g_live_bar_buf) && ArraySize(g_live_bar_buf) >= 1 && g_live_bar_buf[0].time == cur_bar0)
         {
-         g_bar_cache_bars[0]     = live[0];
+         g_bar_cache_bars[0]     = g_live_bar_buf[0];
          g_bar_cache_cycle_fresh = g_cycle_cache_active;
          ArrayResize(out, bars_count);
          for(int i = 0; i < bars_count; ++i)

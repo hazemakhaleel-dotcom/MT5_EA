@@ -127,6 +127,29 @@ inline bool EMACross_EvalCross(const EMACrossConfig &cfg,
    return(true);
   }
 
+inline int EMACross_EvalStrengthAndStops(const EMACrossConfig &cfg,
+                                         const Bar &bars[],
+                                         const double fast1,
+                                         const double slow1,
+                                         int &strength_out,
+                                         double &stop_dist_out,
+                                         double &take_dist_out)
+  {
+   strength_out  = 0;
+   stop_dist_out = 0.0;
+   take_dist_out = 0.0;
+   const double atr1 = TSB::CalcATR(bars, cfg.atr_period, 1);
+   if(atr1 <= 0.0)
+      return(0);
+   const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
+   strength_out           = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
+   if(strength_out < cfg.min_strength)
+      return(-1);
+   stop_dist_out = atr1 * (cfg.stop_atr_mult > 0.0 ? cfg.stop_atr_mult : 2.0);
+   take_dist_out = atr1 * (cfg.take_atr_mult > 0.0 ? cfg.take_atr_mult : 3.0);
+   return(1);
+  }
+
 // Pure-bar EMA crossover entry block (zero indicator handles, zero MT5 types).
 class CEntryEMACross : public IEntrySignalBlock
   {
@@ -199,20 +222,20 @@ public:
          return(false);
         }
 
-      const double atr1 = TSB::CalcATR(bars, m_cfg.atr_period, 1);
-      if(atr1 <= 0.0)
-         return(false);
-
-      const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
-      const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
-      if(strength < m_cfg.min_strength)
+      int strength = 0;
+      double stop_dist = 0.0, take_dist = 0.0;
+      const int eval_rc = EMACross_EvalStrengthAndStops(m_cfg, bars, fast1, slow1, strength, stop_dist, take_dist);
+      if(eval_rc <= 0)
         {
-         m_cache.Mark(symbol, tf, 0, bar_time);
+         if(eval_rc < 0)
+            m_cache.Mark(symbol, tf, 0, bar_time);
          return(false);
         }
 
-      const double stop_dist = atr1 * (m_cfg.stop_atr_mult > 0.0 ? m_cfg.stop_atr_mult : 2.0);
-      const double take_dist = atr1 * (m_cfg.take_atr_mult > 0.0 ? m_cfg.take_atr_mult : 3.0);
+      // Do not consume once_per_bar on an invalid/zero/crossed quote; allow the next valid tick on this bar to fire.
+      if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
+         mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.ask < mkt.bid)
+         return(false);
 
       out_sig.symbol         = symbol;
       out_sig.strategy_tag   = "EMA_CROSS";
@@ -232,6 +255,18 @@ public:
          out_sig.entry_price = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
+        }
+
+      const bool geom_ok = (bull_cross
+                            ? (out_sig.sl_price < out_sig.entry_price && (take_dist <= 0.0 || out_sig.tp_price > out_sig.entry_price))
+                            : (out_sig.sl_price > out_sig.entry_price && (take_dist <= 0.0 || out_sig.tp_price < out_sig.entry_price)));
+      if(!TSB::IsFinite(out_sig.entry_price) || out_sig.entry_price <= 0.0 ||
+         !TSB::IsFinite(out_sig.sl_price) || out_sig.sl_price <= 0.0 ||
+         (take_dist > 0.0 && (!TSB::IsFinite(out_sig.tp_price) || out_sig.tp_price <= 0.0)) ||
+         !geom_ok)
+        {
+         out_sig.Reset();
+         return(false);
         }
 
       if(m_cfg.once_per_bar)
@@ -327,29 +362,20 @@ public:
       out_adv.exit_now     = true;
       out_adv.strategy_tag = "EMA_CROSS";
 
-      if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+      if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid ||
+         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) || mkt.bid <= 0.0 || mkt.ask <= 0.0)
         {
          out_adv.reason = XR_Signal;
          return(true);
         }
 
-      const double atr1 = TSB::CalcATR(bars, m_cfg.atr_period, 1);
-      if(atr1 <= 0.0)
+      int strength = 0;
+      double stop_dist = 0.0, take_dist = 0.0;
+      if(EMACross_EvalStrengthAndStops(m_cfg, bars, fast1, slow1, strength, stop_dist, take_dist) <= 0)
         {
          out_adv.reason = XR_Signal;
          return(true);
         }
-
-      const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
-      const int    strength  = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
-      if(strength < m_cfg.min_strength)
-        {
-         out_adv.reason = XR_Signal;
-         return(true);
-        }
-
-      const double stop_dist = atr1 * (m_cfg.stop_atr_mult > 0.0 ? m_cfg.stop_atr_mult : 2.0);
-      const double take_dist = atr1 * (m_cfg.take_atr_mult > 0.0 ? m_cfg.take_atr_mult : 3.0);
 
       out_adv.reason           = XR_Reverse;
       out_adv.reverse_side     = (bear_cross ? ES_Short : ES_Long);

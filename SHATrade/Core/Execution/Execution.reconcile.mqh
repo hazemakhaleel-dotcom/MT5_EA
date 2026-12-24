@@ -6,7 +6,10 @@
 #define EXECUTION_RECONCILE_MQH
 
 #include "Execution.types.mqh"
+#include "../Platform/PlatformContract.mqh"
 #include "../Shared/TSB.util.mqh"
+#include "../Shared/TSB.math.mqh"
+#include "../Shared/TSB.logger.mqh"
 
 static PositionInfo    g_oms_positions[];
 static OrderInfo       g_oms_orders[];
@@ -117,6 +120,7 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
    const int nd = ArraySize(g_oms_deferred);
    int write = 0;
    bool mutated = false;
+   const datetime now_t = Platform_GetServerTime();
    for(int i = 0; i < nd; ++i)
      {
       bool keep = false;
@@ -126,9 +130,18 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
         }
       else
         {
-         g_oms_deferred[i].failures++;
-         mutated = true;
-         keep = (g_oms_deferred[i].failures < 5);
+         g_oms_deferred[i].prune_ticks++;
+         if(g_oms_deferred[i].created_time <= 0 && now_t > 0)
+            g_oms_deferred[i].created_time = now_t;
+         if(g_oms_deferred[i].created_time > 0 && now_t > 0)
+            keep = (((long)now_t - (long)g_oms_deferred[i].created_time) < 30);
+         else
+            keep = (g_oms_deferred[i].prune_ticks < 60);
+         if(!keep)
+            Kernel_Log("DEFER_UNRESOLVED_EXPIRED",
+                       StringFormat("sym=%s magic=%llu long=%d",
+                                    g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
+                                    (g_oms_deferred[i].is_long ? 1 : 0)));
         }
       if(keep)
         {
@@ -192,13 +205,22 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    PositionInfo next[];
    ArrayResize(next, b_count);
 
+   int cached_idx[];
+   ArrayResize(cached_idx, b_count);
+   for(int b = 0; b < b_count; ++b)
+     {
+      const ulong pkey0 = TSB::PositionKey(broker[b]);
+      int ci = Exec_FindCachedPosIndex(cache, pkey0);
+      if(ci < 0 && broker[b].ticket != pkey0)
+         ci = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      cached_idx[b] = ci;
+     }
+
    for(int b = 0; b < b_count; ++b)
      {
       next[b] = broker[b];
       const ulong pkey = TSB::PositionKey(broker[b]);
-      int idx          = Exec_FindCachedPosIndex(cache, pkey);
-      if(idx < 0 && broker[b].ticket != pkey)
-         idx = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+      const int idx    = cached_idx[b];
 
       int def_idx = Exec_FindDeferredIndex(pkey);
       if(def_idx < 0 && broker[b].ticket != pkey)
@@ -229,15 +251,34 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
 
       double sl_at_defer = 0.0;
       double tp_at_defer = 0.0;
-      if(def_idx < 0 && (idx < 0 || (broker[b].sl <= 0.0 && broker[b].tp <= 0.0)))
+      if(def_idx < 0)
         {
-         const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
-         if(u_idx >= 0)
+         bool can_bind_unresolved = (idx < 0);
+         if(!can_bind_unresolved && broker[b].sl <= 0.0 && broker[b].tp <= 0.0)
            {
-            def_idx = u_idx;
-            g_oms_deferred[def_idx].ticket   = pkey;
-            g_oms_deferred[def_idx].failures = 0;
-            g_oms_deferred_rev++;
+            // Only bind to an already-cached naked position if no newly adopted broker row matches the same key.
+            can_bind_unresolved = true;
+            for(int nb = 0; nb < b_count; ++nb)
+              {
+               if(nb != b && cached_idx[nb] < 0 &&
+                  broker[nb].symbol == broker[b].symbol && broker[nb].magic == broker[b].magic &&
+                  broker[nb].is_long == broker[b].is_long)
+                 {
+                  can_bind_unresolved = false;
+                  break;
+                 }
+              }
+           }
+         if(can_bind_unresolved)
+           {
+            const int u_idx = Exec_FindUnresolvedDeferredIndex(broker[b].symbol, broker[b].magic, broker[b].is_long);
+            if(u_idx >= 0)
+              {
+               def_idx = u_idx;
+               g_oms_deferred[def_idx].ticket   = pkey;
+               g_oms_deferred[def_idx].failures = 0;
+               g_oms_deferred_rev++;
+              }
            }
         }
       if(def_idx >= 0)
@@ -408,6 +449,13 @@ inline bool Exec_HasCachedTicket(const ulong ticket)
    return(ticket > 0 && Exec_FindCachedPosIndex(g_oms_positions, ticket) >= 0);
   }
 
+inline void Exec_SyncCachedSL(const ulong pkey, const double sl)
+  {
+   const int idx = Exec_FindCachedPosIndex(g_oms_positions, pkey);
+   if(idx >= 0 && sl > 0.0)
+      g_oms_positions[idx].sl = sl;
+  }
+
 // Stores deferred bracket metadata separately so no zeroed skeleton row enters g_oms_positions.
 inline void Exec_MarkBracketDeferred(const ulong ticket,
                                      const string symbol,
@@ -420,20 +468,24 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       return;
 
    int def_idx = Exec_FindDeferredIndex(ticket);
-   if(def_idx < 0)
+   const bool is_new = (def_idx < 0);
+   if(is_new)
      {
       def_idx = ArraySize(g_oms_deferred);
       ArrayResize(g_oms_deferred, def_idx + 1);
       g_oms_deferred[def_idx].Reset();
       g_oms_deferred[def_idx].ticket = ticket;
      }
-   g_oms_deferred[def_idx].symbol          = symbol;
-   g_oms_deferred[def_idx].desired_sl      = desired_sl;
-   g_oms_deferred[def_idx].desired_tp      = desired_tp;
-   g_oms_deferred[def_idx].sl_at_defer     = sl_at_defer;
-   g_oms_deferred[def_idx].tp_at_defer     = tp_at_defer;
-   g_oms_deferred[def_idx].failures        = 0;
-   g_oms_deferred[def_idx].last_rearm_time = 0;
+   g_oms_deferred[def_idx].symbol      = symbol;
+   g_oms_deferred[def_idx].desired_sl  = desired_sl;
+   g_oms_deferred[def_idx].desired_tp  = desired_tp;
+   g_oms_deferred[def_idx].sl_at_defer = sl_at_defer;
+   g_oms_deferred[def_idx].tp_at_defer = tp_at_defer;
+   if(is_new)
+     {
+      g_oms_deferred[def_idx].failures        = 0;
+      g_oms_deferred[def_idx].last_rearm_time = 0;
+     }
    g_oms_deferred_rev++;
 
    const int idx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
@@ -442,8 +494,8 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       g_oms_positions[idx].bracket_deferred       = true;
       g_oms_positions[idx].desired_sl             = desired_sl;
       g_oms_positions[idx].desired_tp             = desired_tp;
-      g_oms_positions[idx].bracket_rearm_failures = 0;
-      g_oms_positions[idx].last_rearm_time        = 0;
+      g_oms_positions[idx].bracket_rearm_failures = g_oms_deferred[def_idx].failures;
+      g_oms_positions[idx].last_rearm_time        = g_oms_deferred[def_idx].last_rearm_time;
      }
   }
 
@@ -457,10 +509,20 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
    if(symbol == "" || (desired_sl <= 0.0 && desired_tp <= 0.0))
       return;
 
-   int def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
-   if(def_idx < 0)
+   int def_idx = ArraySize(g_oms_deferred);
+   if(def_idx >= 64)
      {
-      def_idx = ArraySize(g_oms_deferred);
+      // Cap deferred tracking table to prevent unbounded growth; reuse oldest unresolved slot if full.
+      def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
+      if(def_idx < 0)
+        {
+         Kernel_Log("DEFER_TABLE_FULL", StringFormat("sym=%s magic=%llu cap=64", symbol, magic));
+         return;
+        }
+      g_oms_deferred[def_idx].Reset();
+     }
+   else
+     {
       ArrayResize(g_oms_deferred, def_idx + 1);
       g_oms_deferred[def_idx].Reset();
      }
@@ -481,7 +543,8 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
                                          const bool succeeded,
                                          const double applied_sl,
                                          const double applied_tp,
-                                         const datetime attempt_time = 0)
+                                         const datetime attempt_time = 0,
+                                         const bool count_failure = true)
   {
    const int def_idx = Exec_FindDeferredIndex(ticket);
    const int idx     = Exec_FindCachedPosIndex(g_oms_positions, ticket);
@@ -507,14 +570,16 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
      {
       if(def_idx >= 0)
         {
-         g_oms_deferred[def_idx].failures++;
+         if(count_failure)
+            g_oms_deferred[def_idx].failures++;
          if(attempt_time > 0)
             g_oms_deferred[def_idx].last_rearm_time = attempt_time;
          g_oms_deferred_rev++;
         }
       if(idx >= 0)
         {
-         g_oms_positions[idx].bracket_rearm_failures++;
+         if(count_failure)
+            g_oms_positions[idx].bracket_rearm_failures++;
          if(attempt_time > 0)
             g_oms_positions[idx].last_rearm_time = attempt_time;
         }
@@ -532,10 +597,54 @@ inline int Exec_GetDeferredBrackets(DeferredBracket &out[])
 
 inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
   {
+   ArrayResize(g_oms_deferred, 0);
    const int n = ArraySize(in);
-   ArrayResize(g_oms_deferred, n);
+   int dropped = 0;
+   int deduped = 0;
+   int unresolved_kept = 0;
    for(int i = 0; i < n; ++i)
-      g_oms_deferred[i] = in[i];
+     {
+      const DeferredBracket d = in[i];
+      if(d.symbol == "" ||
+         !TSB::IsFinite(d.desired_sl) || !TSB::IsFinite(d.desired_tp) ||
+         !TSB::IsFinite(d.sl_at_defer) || !TSB::IsFinite(d.tp_at_defer) ||
+         d.desired_sl < 0.0 || d.desired_tp < 0.0 ||
+         d.sl_at_defer < 0.0 || d.tp_at_defer < 0.0 ||
+         (d.desired_sl <= 0.0 && d.desired_tp <= 0.0) ||
+         d.failures < 0 || d.failures > 1000 || d.prune_ticks < 0 || d.last_rearm_time < 0)
+        {
+         dropped++;
+         continue;
+        }
+      if(d.ticket > 0)
+        {
+         const int existing = Exec_FindDeferredIndex(d.ticket);
+         if(existing >= 0)
+           {
+            g_oms_deferred[existing] = d; // Keep-last: newer persisted state supersedes older row.
+            deduped++;
+            continue;
+           }
+        }
+      else if(unresolved_kept >= 16)
+        {
+         dropped++;
+         continue;
+        }
+      if(ArraySize(g_oms_deferred) >= 64)
+        {
+         dropped++;
+         continue;
+        }
+      if(d.ticket == 0)
+         unresolved_kept++;
+      const int sz = ArraySize(g_oms_deferred);
+      ArrayResize(g_oms_deferred, sz + 1, 16);
+      g_oms_deferred[sz] = d;
+     }
+   if(dropped > 0 || deduped > 0)
+      Kernel_Log("DEFER_RESTORE_SKIP", StringFormat("dropped=%d deduped=%d restored=%d", dropped, deduped, ArraySize(g_oms_deferred)));
+   g_oms_dirty = true;
    g_oms_deferred_rev++;
   }
 

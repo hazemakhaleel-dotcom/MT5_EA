@@ -67,7 +67,7 @@ template <typename T>
 inline int ArraySize(const MqlArray<T>& a) { return a.size(); }
 
 template <typename T>
-inline int ArrayResize(MqlArray<T>& a, int new_size) { return a.resize(new_size); }
+inline int ArrayResize(MqlArray<T>& a, int new_size, int /*reserve_size*/ = 0) { return a.resize(new_size); }
 
 template <typename T>
 inline bool ArraySetAsSeries(MqlArray<T>& a, bool flag) {
@@ -87,9 +87,11 @@ inline ENUM_POINTER_TYPE CheckPointer(const T* ptr) {
 
 // MQL5 enums
 enum ENUM_TIMEFRAMES {
-    PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M5 = 5, PERIOD_M15 = 15,
-    PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H4 = 240, PERIOD_D1 = 1440,
-    PERIOD_W1 = 10080, PERIOD_MN1 = 43200
+    PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M2 = 2, PERIOD_M3 = 3, PERIOD_M4 = 4,
+    PERIOD_M5 = 5, PERIOD_M6 = 6, PERIOD_M10 = 10, PERIOD_M12 = 12, PERIOD_M15 = 15,
+    PERIOD_M20 = 20, PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H2 = 120, PERIOD_H3 = 180,
+    PERIOD_H4 = 240, PERIOD_H6 = 360, PERIOD_H8 = 480, PERIOD_H12 = 720,
+    PERIOD_D1 = 1440, PERIOD_W1 = 10080, PERIOD_MN1 = 43200
 };
 enum ENUM_ORDER_TYPE {
     ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1, ORDER_TYPE_BUY_LIMIT = 2,
@@ -173,6 +175,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define DEAL_TYPE_BALANCE 2
 #define INIT_SUCCEEDED 0
 #define INIT_FAILED 1
+#define INIT_PARAMETERS_INCORRECT (-2)
 #define TIME_DATE 1
 #define TIME_SECONDS 2
 #define FILE_WRITE 1
@@ -217,7 +220,7 @@ struct MqlTick {
     ulong time_msc = 0;
 };
 struct MqlDateTime {
-    int year = 2026, mon = 1, day = 1, hour = 0, min = 0, sec = 0, day_of_week = 1, day_of_year = 1;
+    int year = 2026, mon = 1, day = 1, hour = 0, min = 0, sec = 0, day_of_week = 1, day_of_year = 0;
 };
 struct MqlTradeTransaction {
     ulong deal = 0, order = 0, position = 0;
@@ -300,9 +303,11 @@ inline auto mql_fmt_arg(const T& v) { return v; }
 
 template <typename... Args>
 inline string StringFormat(const char* fmt, const Args&... args) {
-    char buf[1024];
-    std::snprintf(buf, sizeof(buf), fmt, mql_fmt_arg(args)...);
-    return string(buf);
+    int needed = std::snprintf(nullptr, 0, fmt, mql_fmt_arg(args)...);
+    if (needed <= 0) return string();
+    string out(static_cast<size_t>(needed), '\0');
+    std::snprintf(&out[0], static_cast<size_t>(needed) + 1, fmt, mql_fmt_arg(args)...);
+    return out;
 }
 inline string StringFormat(const string& fmt) { return fmt; }
 template <typename... Args>
@@ -904,26 +909,30 @@ inline bool PositionSelectByTicket(ulong t) {
     }
     return false;
 }
+inline const MockPos* sim_sel_pos() {
+    int idx = g_env().sel_pos_idx;
+    return (idx >= 0 && idx < static_cast<int>(g_env().positions.size())) ? &g_env().positions[static_cast<size_t>(idx)] : nullptr;
+}
 inline long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER p) {
-    const auto& pos = g_env().positions[static_cast<size_t>(g_env().sel_pos_idx)];
-    if (p == POSITION_TICKET) return static_cast<long>(pos.ticket);
-    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos.position_id > 0 ? pos.position_id : pos.ticket);
-    if (p == POSITION_TYPE) return pos.type;
-    if (p == POSITION_TIME) return static_cast<long>(pos.time);
-    return static_cast<long>(pos.magic);
+    const MockPos* pos = sim_sel_pos(); if (!pos) return 0;
+    if (p == POSITION_TICKET) return static_cast<long>(pos->ticket);
+    if (p == POSITION_IDENTIFIER) return static_cast<long>(pos->position_id > 0 ? pos->position_id : pos->ticket);
+    if (p == POSITION_TYPE) return pos->type;
+    if (p == POSITION_TIME) return static_cast<long>(pos->time);
+    return static_cast<long>(pos->magic);
 }
 inline double PositionGetDouble(ENUM_POSITION_PROPERTY_DOUBLE p) {
-    const auto& pos = g_env().positions[static_cast<size_t>(g_env().sel_pos_idx)];
-    if (p == POSITION_VOLUME) return pos.volume;
-    if (p == POSITION_PRICE_OPEN) return pos.open_price;
-    if (p == POSITION_SL) return pos.sl;
-    if (p == POSITION_TP) return pos.tp;
-    if (p == POSITION_PROFIT) return pos.profit;
-    return pos.swap;
+    const MockPos* pos = sim_sel_pos(); if (!pos) return 0.0;
+    if (p == POSITION_VOLUME) return pos->volume;
+    if (p == POSITION_PRICE_OPEN) return pos->open_price;
+    if (p == POSITION_SL) return pos->sl;
+    if (p == POSITION_TP) return pos->tp;
+    if (p == POSITION_PROFIT) return pos->profit;
+    return pos->swap;
 }
 inline string PositionGetString(ENUM_POSITION_PROPERTY_STRING p) {
-    const auto& pos = g_env().positions[static_cast<size_t>(g_env().sel_pos_idx)];
-    return p == POSITION_SYMBOL ? pos.symbol : pos.comment;
+    const MockPos* pos = sim_sel_pos(); if (!pos) return "";
+    return p == POSITION_SYMBOL ? pos->symbol : pos->comment;
 }
 
 inline int OrdersTotal() { return static_cast<int>(g_env().orders.size()); }
@@ -941,23 +950,27 @@ inline bool OrderSelect(ulong ticket) {
     }
     return false;
 }
+inline const MockOrd* sim_sel_ord() {
+    int idx = g_env().sel_ord_idx;
+    return (idx >= 0 && idx < static_cast<int>(g_env().orders.size())) ? &g_env().orders[static_cast<size_t>(idx)] : nullptr;
+}
 inline long OrderGetInteger(ENUM_ORDER_PROPERTY_INTEGER p) {
-    const auto& o = g_env().orders[static_cast<size_t>(g_env().sel_ord_idx)];
-    if (p == ORDER_TYPE) return o.type;
-    if (p == ORDER_TIME_SETUP) return static_cast<long>(o.setup_time);
-    if (p == ORDER_TIME_EXPIRATION) return static_cast<long>(o.expiration);
-    return static_cast<long>(o.magic);
+    const MockOrd* o = sim_sel_ord(); if (!o) return 0;
+    if (p == ORDER_TYPE) return o->type;
+    if (p == ORDER_TIME_SETUP) return static_cast<long>(o->setup_time);
+    if (p == ORDER_TIME_EXPIRATION) return static_cast<long>(o->expiration);
+    return static_cast<long>(o->magic);
 }
 inline double OrderGetDouble(ENUM_ORDER_PROPERTY_DOUBLE p) {
-    const auto& o = g_env().orders[static_cast<size_t>(g_env().sel_ord_idx)];
-    if (p == ORDER_VOLUME_CURRENT) return o.volume;
-    if (p == ORDER_PRICE_OPEN) return o.price_open;
-    if (p == ORDER_SL) return o.sl;
-    return o.tp;
+    const MockOrd* o = sim_sel_ord(); if (!o) return 0.0;
+    if (p == ORDER_VOLUME_CURRENT) return o->volume;
+    if (p == ORDER_PRICE_OPEN) return o->price_open;
+    if (p == ORDER_SL) return o->sl;
+    return o->tp;
 }
 inline string OrderGetString(ENUM_ORDER_PROPERTY_STRING p) {
-    const auto& o = g_env().orders[static_cast<size_t>(g_env().sel_ord_idx)];
-    return p == ORDER_SYMBOL ? o.symbol : o.comment;
+    const MockOrd* o = sim_sel_ord(); if (!o) return "";
+    return p == ORDER_SYMBOL ? o->symbol : o->comment;
 }
 
 inline bool HistoryDealSelect(ulong ticket) {
@@ -982,26 +995,31 @@ inline ulong HistoryDealGetTicket(int i) {
     if (i < 0 || i >= HistoryDealsTotal()) return 0;
     return g_env().sel_history_deals[static_cast<size_t>(i)];
 }
+inline const MockDeal* sim_find_deal(ulong t) {
+    auto it = g_env().deals.find(t);
+    return (it != g_env().deals.end()) ? &it->second : nullptr;
+}
 inline long HistoryDealGetInteger(ulong t, ENUM_DEAL_PROPERTY_INTEGER p) {
-    const auto& d = g_env().deals.at(t);
-    if (p == DEAL_ORDER) return static_cast<long>(d.order);
-    if (p == DEAL_POSITION_ID) return static_cast<long>(d.position_id);
-    if (p == DEAL_ENTRY) return d.entry;
-    if (p == DEAL_TYPE) return d.type;
-    if (p == DEAL_MAGIC) return static_cast<long>(d.magic);
-    return static_cast<long>(d.time);
+    const MockDeal* d = sim_find_deal(t); if (!d) return 0;
+    if (p == DEAL_ORDER) return static_cast<long>(d->order);
+    if (p == DEAL_POSITION_ID) return static_cast<long>(d->position_id);
+    if (p == DEAL_ENTRY) return d->entry;
+    if (p == DEAL_TYPE) return d->type;
+    if (p == DEAL_MAGIC) return static_cast<long>(d->magic);
+    return static_cast<long>(d->time);
 }
 inline double HistoryDealGetDouble(ulong t, ENUM_DEAL_PROPERTY_DOUBLE p) {
-    const auto& d = g_env().deals.at(t);
-    if (p == DEAL_VOLUME) return d.volume;
-    if (p == DEAL_PRICE) return d.price;
-    if (p == DEAL_PROFIT) return d.profit;
-    if (p == DEAL_SWAP) return d.swap;
-    if (p == DEAL_COMMISSION) return d.commission;
-    return d.fee;
+    const MockDeal* d = sim_find_deal(t); if (!d) return 0.0;
+    if (p == DEAL_VOLUME) return d->volume;
+    if (p == DEAL_PRICE) return d->price;
+    if (p == DEAL_PROFIT) return d->profit;
+    if (p == DEAL_SWAP) return d->swap;
+    if (p == DEAL_COMMISSION) return d->commission;
+    return d->fee;
 }
 inline string HistoryDealGetString(ulong t, ENUM_DEAL_PROPERTY_STRING) {
-    return g_env().deals.at(t).symbol;
+    const MockDeal* d = sim_find_deal(t);
+    return d ? d->symbol : "";
 }
 
 inline double sim_calc_pnl(const MockPos& p, double close_px, double vol = -1.0) {
@@ -1358,16 +1376,35 @@ public:
         uint forced = pop_rc(g_env().modify_retcode_queue, 0);
         if (forced != 0) {
             m_ret = forced;
-            return (forced == TRADE_RETCODE_DONE);
+            if (forced == TRADE_RETCODE_DONE) {
+                bool found = false;
+                for (auto& p : g_env().positions) {
+                    if (p.ticket == ticket) { p.sl = sl; p.tp = tp; found = true; break; }
+                }
+                if (!found) { m_ret = TRADE_RETCODE_NO_CHANGES; return false; }
+                return true;
+            }
+            return false;
         }
         for (auto& p : g_env().positions) {
             if (p.ticket == ticket) {
                 if (g_env().enforce_stop_level_on_modify) {
                     double pt = sim_sym_point(p.symbol);
                     double min_d = static_cast<double>(std::max(0L, SymbolInfoInteger(p.symbol, SYMBOL_TRADE_STOPS_LEVEL))) * pt;
+                    double frz_d = static_cast<double>(std::max(0L, SymbolInfoInteger(p.symbol, SYMBOL_TRADE_FREEZE_LEVEL))) * pt;
                     double eps = pt * 1e-6;
                     bool is_long = (p.type == POSITION_TYPE_BUY);
                     double pbid = sim_sym_bid(p.symbol), pask = sim_sym_ask(p.symbol);
+                    if (frz_d > 0.0) {
+                        if (p.sl > 0.0) {
+                            double cur_sl_d = is_long ? (pbid - p.sl) : (p.sl - pask);
+                            if (cur_sl_d < frz_d - eps) { m_ret = TRADE_RETCODE_FROZEN; return false; }
+                        }
+                        if (p.tp > 0.0) {
+                            double cur_tp_d = is_long ? (p.tp - pbid) : (pask - p.tp);
+                            if (cur_tp_d < frz_d - eps) { m_ret = TRADE_RETCODE_FROZEN; return false; }
+                        }
+                    }
                     if (sl > 0.0) {
                         double d = is_long ? (pbid - sl) : (sl - pask);
                         if (d <= 0.0 || d + eps < min_d) { m_ret = TRADE_RETCODE_INVALID_STOPS; return false; }

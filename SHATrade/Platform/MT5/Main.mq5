@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.40"
-#property description "SHATrade v4.4 Multi-Asset Portable Modular EA"
+#property version     "4.50"
+#property description "SHATrade v4.5 Multi-Asset Portable Modular EA"
 
 #include "Main.mqh"
 
@@ -90,6 +90,8 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.exec_pol.max_retries      = INP_ExecMaxRetries;
    cfg.exec_pol.retry_backoff_ms = INP_ExecRetryBackoffMs;
    cfg.exec_pol.fill_poll_ms     = INP_ExecFillPollMs;
+   cfg.exec_pol.allow_deferred_sl = INP_ExecAllowDeferredSL;
+   cfg.exec_pol.non_blocking_poll = INP_ExecNonBlockingPoll;
 
    cfg.pm_cfg.trail.mode                = INP_PMTrailMode;
    cfg.pm_cfg.trail.trigger_price_mode  = INP_PMTriggerPriceMode;
@@ -131,8 +133,99 @@ void ConfigureDefaultPlugins()
    g_exit_max_hold.Configure(hold_cfg);
   }
 
+bool ValidateInputs()
+  {
+   if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskPerTradePct) || INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
+      return(false);
+   if(!TSB::IsFinite(INP_MinRiskReward) || INP_MinRiskReward < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskMinStopPts) || INP_RiskMinStopPts < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskMaxMarginPct) || INP_RiskMaxMarginPct < 0.0 || INP_RiskMaxMarginPct > 100.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskMaxVolumeCap) || INP_RiskMaxVolumeCap < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_RiskRoundTurnCost) || INP_RiskRoundTurnCost < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
+      return(false);
+   if(INP_KernelUseTimer && (INP_KernelTimerMs <= 0 || INP_KernelTimerMs > 60000))
+      return(false);
+   if(INP_ExecMaxRetries < 0 || INP_ExecMaxRetries > 10 ||
+      INP_ExecRetryBackoffMs < 0 || INP_ExecRetryBackoffMs > 5000 ||
+      INP_ExecMaxDeviationPts < 0 || INP_ExecMaxDeviationPts > 5000 ||
+      INP_ExecFillPollMs < 0 || INP_ExecFillPollMs > 15000)
+      return(false);
+   if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
+      return(false);
+   if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
+      return(false);
+   if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
+      return(false);
+   if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
+      return(false);
+   if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
+      return(false);
+   if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
+      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0)
+      return(false);
+   if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
+      INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
+      return(false);
+   if(!TSB::IsFinite(INP_ExecMaxSpreadPts) || INP_ExecMaxSpreadPts < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PMMaxSpreadForTrail) || INP_PMMaxSpreadForTrail < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_StateMaxDailyDDPct) || INP_StateMaxDailyDDPct < 0.0 || INP_StateMaxDailyDDPct > 100.0)
+      return(false);
+   if(!TSB::IsFinite(INP_StateMaxTotalDDPct) || INP_StateMaxTotalDDPct < 0.0 || INP_StateMaxTotalDDPct > 100.0)
+      return(false);
+   if(INP_MarketMaxStaleSec < 0)
+      return(false);
+   if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
+      return(false);
+   if(!TSB::IsFinite(INP_EntryStopATRMult) || INP_EntryStopATRMult < 0.0 ||
+      (INP_EntryEnableEMA && INP_EntryStopATRMult <= 0.0))
+      return(false);
+   if(!TSB::IsFinite(INP_EntryTakeATRMult) || INP_EntryTakeATRMult < 0.0)
+      return(false);
+   if(!TSB::IsFinite(INP_PMBETriggerR) || INP_PMBETriggerR < 0.0 ||
+      !TSB::IsFinite(INP_PMBEBufferPts) || INP_PMBEBufferPts < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailFixedPts) || INP_PMTrailFixedPts < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailATRMult) || INP_PMTrailATRMult < 0.0 ||
+      !TSB::IsFinite(INP_PMTrailPercent) || INP_PMTrailPercent < 0.0 ||
+      !TSB::IsFinite(INP_PMMinMovePoints) || INP_PMMinMovePoints < 0.0)
+      return(false);
+   if((INP_PMTrailMode == PM_TRAIL_FIXED && INP_PMTrailFixedPts <= 0.0) ||
+      (INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRMult <= 0.0) ||
+      (INP_PMTrailMode == PM_TRAIL_PERCENT && INP_PMTrailPercent <= 0.0))
+      return(false);
+   if((INP_EntryEnableEMA || INP_ExitEnableEMACross) && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
+      return(false);
+   if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||
+      !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 ||
+      !TSB::IsFinite(INP_AMPMinMarginPerCtr) || INP_AMPMinMarginPerCtr < 0.0))
+      return(false);
+   if(INP_AMPEnable && INP_AMPApplyMarginCutoff)
+     {
+      const int amp_cut = Market_ParseHHMM(INP_AMPEntryCutoff, -1);
+      const int amp_flt = Market_ParseHHMM(INP_AMPFlatten, -1);
+      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
+         return(false);
+     }
+   return(true);
+  }
+
 int OnInit()
   {
+   if(!ValidateInputs())
+     {
+      Print("SHATrade OnInit rejected: invalid input parameters");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
    PlatformMT5_Bind();
 
    KernelConfig cfg;
@@ -147,11 +240,21 @@ int OnInit()
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
-   Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base));
-   Signals_RegisterExit(GetPointer(g_exit_max_hold));
+   if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
+     {
+      AMP_Unbind();
+      return(INIT_FAILED);
+     }
+   if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
+     {
+      Signals_ClearAll();
+      AMP_Unbind();
+      return(INIT_FAILED);
+     }
 
    if(!Kernel_Init(cfg))
      {
+      Signals_ClearAll();
       AMP_Unbind();
       return(INIT_FAILED);
      }
