@@ -369,6 +369,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       return(bad_m);
      }
 
+   EntrySignal eff_sig = sig;
    if(sig.order_kind == OK_Market && TSB::IsFinite(sig.entry_price) && sig.entry_price > 0.0 &&
       TSB::IsFinite(sig.sl_price) && sig.sl_price > 0.0)
      {
@@ -377,15 +378,26 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          TSB::IsFinite(live_tick.bid) && TSB::IsFinite(live_tick.ask) &&
          live_tick.bid > 0.0 && live_tick.ask >= live_tick.bid)
         {
+         if(!TSB::IsFinite(meta.point) || meta.point <= 0.0)
+           {
+            SizingDecision bad_pt;
+            bad_pt.ret = RetMake(RC_FATAL, 0, "INVALID_POINT");
+            return(bad_pt);
+           }
          const double live_ref  = (sig.side == ES_Long ? live_tick.ask : live_tick.bid);
          const double stop_dist = MathAbs(sig.entry_price - sig.sl_price);
-         const double max_drift = MathMax(stop_dist * 0.15, (live_tick.ask - live_tick.bid) * 5.0 + meta.point * 20.0);
-         if(MathAbs(sig.entry_price - live_ref) > max_drift)
+         const double spread    = MathMax(0.0, live_tick.ask - live_tick.bid);
+         const double max_drift = MathMax(spread + meta.point * 2.0, MathMin(stop_dist * 0.25, spread * 1.5 + meta.point * 5.0));
+         const double drift     = MathAbs(sig.entry_price - live_ref);
+         const bool   crossed_sl = (sig.side == ES_Long ? (live_ref <= sig.sl_price) : (live_ref >= sig.sl_price));
+         if(crossed_sl || drift > max_drift)
            {
             SizingDecision stale_px;
             stale_px.ret = RetMake(RC_SKIPPED, 0, "ENTRY_PRICE_STALE");
             return(stale_px);
            }
+         if(drift > spread + meta.point * 1e-6)
+            eff_sig.entry_price = live_ref;
         }
       else
         {
@@ -395,7 +407,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         }
      }
 
-   SizingDecision decision = Risk_BuildOrderWithMeta(rc, sig, meta);
+   SizingDecision decision = Risk_BuildOrderWithMeta(rc, eff_sig, meta);
    if(decision.ret.code != RC_OK)
       return(decision);
    if(rc.max_margin_usage_pct > 0.0)
@@ -409,7 +421,7 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         }
 
       const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-      const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
+      const double norm_entry = TSB::NormalizePrice(eff_sig.entry_price, tick_size, meta.digits);
       const double pct_cap    = rc.margin_free * (rc.max_margin_usage_pct * 0.01);
       const double max_margin = (margin_budget_override >= 0.0
                                  ? MathMin(margin_budget_override, pct_cap)
@@ -543,7 +555,7 @@ inline int Risk_BuildIntents(const RiskContext &rc,
       out_intents[count].Reset();
       out_intents[count].sig     = signals[idx];
       out_intents[count].sizing  = sz;
-      out_intents[count].magic   = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
+      out_intents[count].magic   = (signals[idx].magic > 0 ? signals[idx].magic : TSB::MagicFor(signals[idx].strategy_tag, magic_base));
       out_intents[count].comment = "SHA|" + signals[idx].strategy_tag;
       count++;
      }

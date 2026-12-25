@@ -266,6 +266,7 @@ struct EntrySignal
    int       strength_0_100;
    int       ttl_sec;
    string    strategy_tag;
+   ulong     magic;
 
    EntrySignal()
      {
@@ -283,6 +284,7 @@ struct EntrySignal
       strength_0_100 = 0;
       ttl_sec        = 0;
       strategy_tag   = "";
+      magic          = 0;
      }
   };
 
@@ -296,6 +298,7 @@ struct ExitAdvice
    double     reverse_tp_dist;
    int        reverse_strength;
    string     strategy_tag;
+   ulong      magic;
 
    ExitAdvice()
      {
@@ -311,6 +314,7 @@ struct ExitAdvice
       reverse_tp_dist  = 0.0;
       reverse_strength = 0;
       strategy_tag     = "";
+      magic            = 0;
      }
   };
 
@@ -333,6 +337,8 @@ struct PositionInfo
    bool     bracket_deferred;
    double   desired_sl;
    double   desired_tp;
+   double   tp_at_defer;
+   datetime defer_created_time;
    int      bracket_rearm_failures;
    datetime last_rearm_time;
 
@@ -359,6 +365,8 @@ struct PositionInfo
       bracket_deferred       = false;
       desired_sl             = 0.0;
       desired_tp             = 0.0;
+      tp_at_defer            = 0.0;
+      defer_created_time     = 0;
       bracket_rearm_failures = 0;
       last_rearm_time        = 0;
      }

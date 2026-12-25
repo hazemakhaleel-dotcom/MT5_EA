@@ -1,5 +1,25 @@
 # Changelog
 
+## v4.6.2 (2026-12-24)
+
+### Full 54-Issue Audit Remediation (`V462-01`..`V462-54`)
+- **AMP Futures & AdapterMT5 Hardening (`AMPFuturesBlock.mqh`, `AdapterMT5.mqh`, `PlatformContract.mqh`, `MarketDataPlatform.mqh`, `Main.mq5`, `presets/AMP_CME_MES_Live.set`):**
+  - Enforced `reduce_only` with `parent_position_key` in BOTH `SYMBOL_TRADE_MODE_FULL` and restricted modes (`REDUCE_ONLY_NO_PARENT`).
+  - Propagated `AMP_TP_REVERSE_SUSPECT` on unconfirmed post-place cancels; wired `m_has_read_override` into `LastReadOk()`; cleared active TP on close and re-armed if close fails while position stays open; tracked `placed_day` to distinguish same-day manual TP cancels from next-day `ORDER_TIME_DAY` expiry; swept owned orphan resting TPs via `AMP_SweepOrphanRestingTPsIfDisabled` when AMP or resting TP is disabled; retried deferred deinit sweep on reconnect; warned when `m_active_tp` hits 64-slot cap.
+  - Added fail-safe `now <= 0` no-flatten early return and `Market_IsCutoffConfigValid()` validation in `ValidateInputs()`; added opt-in `PlatformMT5_SetAllow24hUndefinedSession(bool)` (fail-closed default preserved); filtered `GetPositionOpenMagic` to `DEAL_TYPE_BUY`/`DEAL_TYPE_SELL` (skipping balance/credit deals); logged `AMP_TZ_OFFSET_ACTIVE` and documented US/EU DST verification in `AMP_CME_MES_Live.set`.
+- **Execution, OMS & PositionManager Hardening (`Execution.*.mqh`, `ExecutionOMS.mqh`, `PM.*.mqh`, `PositionManager.mqh`, `TSB.types.mqh`):**
+  - Preserved `rep.healed = false` when unresolved deferred brackets exist (`rep.healed && rep.error_count == 0`) and surfaced `unres=%d` in `ReconcileReport.notes`; migrated all remaining Execution reads to `*Checked` getters; failed closed on ownership/order read errors and cold missing metadata (`META_UNAVAILABLE_FOR_NORM`), guarded cache-first fast path with `!g_oms_dirty`, and returned `ORDER_NOT_FOUND` in `Exec_CancelOrder`.
+  - Guarded hedging `order_ticket` fallback against `pre_tickets`; honored `norm_tp` in `eff_tp`; initialized `verified = false` and `trail_confirmed = false` (fail-closed); marked OMS dirty on ambiguous non-OK entry; checked `!unverified_async` before naked-market early return.
+  - Preserved `desired_tp` after SL-only re-arm confirm; added 300s+ wall-clock naked-defer fuse timeout on persistent `BAD_QUOTE`/`FROZEN`/`BRK_CHK_DEFER`; preserved externally modified broker TP via `tp_at_defer`; retained stuck unbracketed unresolved deferrals past 60 ticks (`DEFER_UNRESOLVED_STUCK`); evicted oldest TTL/reverse slots; recorded `State_RecordExit` only on confirmed close; inherited `magic` on `XR_Reverse`; reconciled before clearing multi-symbol flatten latches; used `continue` (not `break`) after per-position reconcile and re-resolved `post_t_idx`.
+- **Kernel, Persistence, Risk & State (`Kernel.*.mqh`, `RuntimeKernel.mqh`, `TSB.persistence.mqh`, `RiskManagement.mqh`, `StateManager.mqh`):**
+  - Added `HF_StateSaveFailed` and optional `block_on_high_latency` entry gates; respected `bar_no_reentry` on same-bar retry; re-gated fresh market/spread/equity/margin for `i >= 0` including `i == 0`.
+  - Added 4-arg `StateStore_MakeKey(..., instance_id)` for multi-chart isolation; persisted multi-symbol `FLATTEN_LATCH_SYM`; removed legacy keys after migration (`StateStore_Remove`); rejected missing mandatory schema fields or corrupted rows as `SLS_CORRUPT`; isolated epoch vs. tick-ms save-fail backoff clock domains.
+  - Tightened `Risk_BuildOrder` stale-price drift ceiling (`ENTRY_PRICE_STALE`) and sized off `live_ref` on beyond-spread drift; honored `signals[idx].magic`; added `State_RecordModifySuccess()` so PM modifies do not clear `consecutive_errors`.
+- **Test Shim, Negative E2E Tests & CI Gate (`tests/mql5_shim.hpp`, `tests/run_e2e_backtest.py`):**
+  - Added broker-TZ `ORDER_TIME_DAY` expiry (`sim_broker_tz_offset_min`), async `TRADE_RETCODE_PLACED` on modify/close/cancel, and opt-in `TRADE_RETCODE_NO_MONEY` / initial entry `TRADE_RETCODE_INVALID_STOPS` in `tests/mql5_shim.hpp`.
+  - Added E2E-125..138 negative-path regression suite (including Stage 4 regression tests for `reduce_only` magic ownership, AMP reconnect/orphan sweeps, `PM_Step` bad-quote naked-SL fuse, and SL-only `sl_at_defer` preservation) and locked `MIN_EXPECTED_CHECKS = 356` (zero slack).
+- **Operational Caution (Changing `INP_KernelMagicBase`):** Before changing `INP_KernelMagicBase` on a live AMP Futures account with resting Limit TPs, manually cancel or sweep existing resting `AMP_TP|*` orders under the old magic base (or disable AMP/resting TP first while still on the old magic base so `AMP_SweepOrphanRestingTPsIfDisabled` cleans them up), because orders tagged with the old magic base are intentionally treated as foreign after a magic-base change.
+
 ## v4.6.1 (2026-12-24)
 
 ### Regression & Verification Remediation

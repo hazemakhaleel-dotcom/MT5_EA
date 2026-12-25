@@ -29,6 +29,7 @@ INP_AMPEnable=true
 INP_AMPApplyMarginCutoff=true
 INP_AMPEntryCutoff=15:30
 INP_AMPFlatten=15:45
+; DST NOTE: -480 (EET->CST / EEST->CDT); update to -420 during US/EU DST transition weeks
 INP_AMPServerToCTOffsetMin=-480
 INP_AMPMarginSafetyMult=2.0
 INP_AMPMinMarginPerCtr=50.0

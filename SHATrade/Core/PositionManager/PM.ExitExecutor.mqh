@@ -54,7 +54,14 @@ inline void PM_QueuePendingReverse(const ulong pos_key, const string sym, const 
          slot = i;
      }
    if(slot < 0)
+     {
       slot = 0;
+      for(int i = 1; i < 8; ++i)
+        {
+         if(g_pm_pending_rev_time[i] < g_pm_pending_rev_time[slot])
+            slot = i;
+        }
+     }
    g_pm_pending_rev_key[slot]  = pos_key;
    g_pm_pending_rev_sym[slot]  = sym;
    g_pm_pending_rev_time[slot] = t;
@@ -106,7 +113,14 @@ inline void PM_MarkCloseSettling(const ulong pos_key, const ulong now_ms, const 
          slot = i;
      }
    if(slot < 0)
+     {
       slot = 0;
+      for(int i = 1; i < 16; ++i)
+        {
+         if(g_pm_settle_start_ms[i] < g_pm_settle_start_ms[slot])
+            slot = i;
+        }
+     }
    g_pm_settle_keys[slot]     = pos_key;
    g_pm_settle_start_ms[slot] = now_ms;
    g_pm_settle_win_ms[slot]   = win_ms;
@@ -168,6 +182,7 @@ inline bool PM_EmitReverseSignal(const string sym,
       res.reverse_signals[slot].tp_price       = tp_px;
       res.reverse_signals[slot].strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
       res.reverse_signals[slot].strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
+      res.reverse_signals[slot].magic          = adv.magic;
       res.reverse_count++;
       res.reverse_requested = true;
       return(true);
@@ -215,9 +230,12 @@ inline void PM_FlushPendingReverse(const string symbol,
         {
          PM_ClearCloseSettlingKey(g_pm_pending_rev_key[s]);
          PM_ClearPendingReverseAt(s);
-         State_RecordExit(0.0);
-         res.worked = true;
-         res.exits_executed++;
+         if(emitted)
+           {
+            State_RecordExit(0.0);
+            res.worked = true;
+            res.exits_executed++;
+           }
         }
      }
   }
@@ -313,7 +331,12 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
          const ulong settle_win = (ulong)MathMax(1000, g_exec_policy.fill_poll_ms);
          PM_MarkCloseSettling(pos_key, now_ms, settle_win);
          if(adv.reason == XR_Reverse)
-            PM_QueuePendingReverse(pos_key, pos.symbol, mkt.time, adv);
+           {
+            ExitAdvice rev_adv = adv;
+            if(rev_adv.magic == 0)
+               rev_adv.magic = pos.magic;
+            PM_QueuePendingReverse(pos_key, pos.symbol, mkt.time, rev_adv);
+           }
         }
       else if(close_ret.code != RC_SKIPPED)
          State_RecordError(close_ret);
@@ -333,7 +356,10 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
       Kernel_Log("PM_REVERSE", StringFormat("sym=%s closed=%llu rev_side=%d tag=%s",
                  pos.symbol, pos.ticket, (int)adv.reverse_side, adv.strategy_tag));
 
-      PM_EmitReverseSignal(pos.symbol, adv, mkt, allow_hedging, res);
+      ExitAdvice rev_adv = adv;
+      if(rev_adv.magic == 0)
+         rev_adv.magic = pos.magic;
+      PM_EmitReverseSignal(pos.symbol, rev_adv, mkt, allow_hedging, res);
      }
    else
      {

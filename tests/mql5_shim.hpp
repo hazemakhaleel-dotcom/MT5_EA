@@ -197,6 +197,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define TRADE_RETCODE_TIMEOUT 10012
 #define TRADE_RETCODE_INVALID_PRICE 10015
 #define TRADE_RETCODE_INVALID_STOPS 10016
+#define TRADE_RETCODE_NO_MONEY      10019
 #define TRADE_RETCODE_MARKET_CLOSED 10018
 #define TRADE_RETCODE_PRICE_CHANGED 10020
 #define TRADE_RETCODE_PRICE_OFF 10021
@@ -447,6 +448,12 @@ struct MockEnv {
     bool sim_mutate_netting_ticket = false;
     bool sim_mark_to_market = false;
     bool sim_async_placed_once = false;
+    bool sim_async_modify_once = false;
+    bool sim_async_close_once = false;
+    bool sim_async_cancel_once = false;
+    bool sim_enforce_margin = false;
+    bool sim_enforce_stop_level_on_entry = false;
+    int  sim_broker_tz_offset_min = 0;
     bool sim_limit_reject_wrong_side = false;
     int last_error = 0;
     uint next_retcode = TRADE_RETCODE_DONE;
@@ -460,6 +467,11 @@ struct MockEnv {
     std::vector<MqlRates> bars;
     std::vector<MockPos> positions;
     std::vector<MockPos> pending_async_fills;
+    struct PendingAsyncModify { ulong ticket; double sl; double tp; };
+    struct PendingAsyncClose  { ulong ticket; ulong magic; };
+    std::vector<PendingAsyncModify> pending_async_modifies;
+    std::vector<PendingAsyncClose>  pending_async_closes;
+    std::vector<ulong>              pending_async_cancels;
     std::vector<MockOrd> orders;
     std::map<ulong, MockDeal> deals;
     std::vector<ulong> sel_history_deals;
@@ -895,10 +907,45 @@ inline bool OrderCalcMargin(ENUM_ORDER_TYPE t, const string& sym, double vol, do
     return true;
 }
 
+inline void sim_close_position_at(size_t idx, double close_px, ulong close_magic);
+
 inline void sim_release_async_fills() {
     if (!g_env().pending_async_fills.empty()) {
         for (const auto& p : g_env().pending_async_fills) g_env().positions.push_back(p);
         g_env().pending_async_fills.clear();
+    }
+    if (!g_env().pending_async_modifies.empty()) {
+        auto mods = g_env().pending_async_modifies;
+        g_env().pending_async_modifies.clear();
+        for (const auto& m : mods) {
+            for (auto& pos : g_env().positions) {
+                if (pos.ticket == m.ticket) { pos.sl = m.sl; pos.tp = m.tp; break; }
+            }
+        }
+    }
+    if (!g_env().pending_async_closes.empty()) {
+        auto cls = g_env().pending_async_closes;
+        g_env().pending_async_closes.clear();
+        for (const auto& c : cls) {
+            for (size_t i = 0; i < g_env().positions.size(); ++i) {
+                if (g_env().positions[i].ticket == c.ticket) {
+                    const double cpx = (g_env().positions[i].type == POSITION_TYPE_BUY
+                                        ? (g_env().symbol_specs.count(g_env().positions[i].symbol) ? g_env().symbol_specs[g_env().positions[i].symbol].bid : g_env().bid)
+                                        : (g_env().symbol_specs.count(g_env().positions[i].symbol) ? g_env().symbol_specs[g_env().positions[i].symbol].ask : g_env().ask));
+                    sim_close_position_at(i, cpx, c.magic);
+                    break;
+                }
+            }
+        }
+    }
+    if (!g_env().pending_async_cancels.empty()) {
+        auto cnls = g_env().pending_async_cancels;
+        g_env().pending_async_cancels.clear();
+        for (ulong ot : cnls) {
+            for (auto it = g_env().orders.begin(); it != g_env().orders.end(); ++it) {
+                if (it->ticket == ot) { g_env().orders.erase(it); break; }
+            }
+        }
     }
 }
 
@@ -947,7 +994,7 @@ inline string PositionGetString(ENUM_POSITION_PROPERTY_STRING p) {
     return p == POSITION_SYMBOL ? pos->symbol : pos->comment;
 }
 
-inline int OrdersTotal() { return static_cast<int>(g_env().orders.size()); }
+inline int OrdersTotal() { sim_release_async_fills(); return static_cast<int>(g_env().orders.size()); }
 inline ulong OrderGetTicket(int i) {
     if (i < 0 || i >= OrdersTotal()) return 0;
     g_env().sel_ord_idx = i;
@@ -1190,7 +1237,8 @@ inline void sim_process_tick(double bid, double ask, double last, datetime t) {
     for (size_t i = 0; i < g_env().orders.size(); ) {
         MockOrd o = g_env().orders[i];
         const bool exp_spec = (o.time_type == ORDER_TIME_SPECIFIED && o.expiration > 0 && t > 0 && t >= o.expiration);
-        const bool exp_day  = (o.time_type == ORDER_TIME_DAY && o.setup_time > 0 && t > 0 && (t / 86400) > (o.setup_time / 86400));
+        const long tz_off   = static_cast<long>(g_env().sim_broker_tz_offset_min) * 60L;
+        const bool exp_day  = (o.time_type == ORDER_TIME_DAY && o.setup_time > 0 && t > 0 && ((t + tz_off) / 86400) > ((o.setup_time + tz_off) / 86400));
         if (exp_spec || exp_day) {
             g_env().orders.erase(g_env().orders.begin() + static_cast<long>(i));
             continue;
@@ -1303,6 +1351,29 @@ public:
             m_ret = TRADE_RETCODE_INVALID_FILL;
             return false;
         }
+        if (g_env().sim_enforce_margin) {
+            double req_m = 0.0;
+            double chk_px = (price > 0.0 ? price : (is_long ? sim_sym_ask(sym) : sim_sym_bid(sym)));
+            if (OrderCalcMargin(is_long ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sym, vol, chk_px, req_m) && req_m > g_env().margin_free + 1e-6) {
+                m_ret = TRADE_RETCODE_NO_MONEY;
+                return false;
+            }
+        }
+        if (g_env().sim_enforce_stop_level_on_entry && g_env().stop_level_pts > 0) {
+            const double min_d = static_cast<double>(g_env().stop_level_pts) * sim_sym_point(sym) - 1e-9;
+            const double bid = sim_sym_bid(sym), ask = sim_sym_ask(sym);
+            if (is_long) {
+                if ((sl > 0.0 && (bid - sl) < min_d) || (tp > 0.0 && (tp - bid) < min_d)) {
+                    m_ret = TRADE_RETCODE_INVALID_STOPS;
+                    return false;
+                }
+            } else {
+                if ((sl > 0.0 && (sl - ask) < min_d) || (tp > 0.0 && (ask - tp) < min_d)) {
+                    m_ret = TRADE_RETCODE_INVALID_STOPS;
+                    return false;
+                }
+            }
+        }
         if (g_env().sim_async_placed_once) {
             g_env().sim_async_placed_once = false;
             ulong t = g_env().next_ticket++;
@@ -1353,6 +1424,28 @@ public:
             m_ret = TRADE_RETCODE_INVALID_FILL;
             return false;
         }
+        if (g_env().sim_enforce_margin) {
+            double req_m = 0.0;
+            if (OrderCalcMargin(ot, s, v, p, req_m) && req_m > g_env().margin_free + 1e-6) {
+                m_ret = TRADE_RETCODE_NO_MONEY;
+                return false;
+            }
+        }
+        if (g_env().sim_enforce_stop_level_on_entry && g_env().stop_level_pts > 0) {
+            const double min_d = static_cast<double>(g_env().stop_level_pts) * sim_sym_point(s) - 1e-9;
+            const bool is_long_p = (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP);
+            if (is_long_p) {
+                if ((sl > 0.0 && (p - sl) < min_d) || (tp > 0.0 && (tp - p) < min_d)) {
+                    m_ret = TRADE_RETCODE_INVALID_STOPS;
+                    return false;
+                }
+            } else {
+                if ((sl > 0.0 && (sl - p) < min_d) || (tp > 0.0 && (p - tp) < min_d)) {
+                    m_ret = TRADE_RETCODE_INVALID_STOPS;
+                    return false;
+                }
+            }
+        }
         if (g_env().sim_limit_reject_wrong_side) {
             if (ot == ORDER_TYPE_BUY_LIMIT && p >= sim_sym_ask(s)) {
                 m_ret = TRADE_RETCODE_INVALID_PRICE;
@@ -1391,6 +1484,12 @@ public:
     bool PositionModify(ulong ticket, double sl, double tp) {
         m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().modify_calls++;
+        if (g_env().sim_async_modify_once) {
+            g_env().sim_async_modify_once = false;
+            g_env().pending_async_modifies.push_back({ticket, sl, tp});
+            m_ret = TRADE_RETCODE_PLACED;
+            return true;
+        }
         uint forced = pop_rc(g_env().modify_retcode_queue, 0);
         if (forced != 0) {
             m_ret = forced;
@@ -1446,6 +1545,12 @@ public:
             m_ret = TRADE_RETCODE_INVALID_FILL;
             return false;
         }
+        if (g_env().sim_async_close_once) {
+            g_env().sim_async_close_once = false;
+            g_env().pending_async_closes.push_back({ticket, m_magic});
+            m_ret = TRADE_RETCODE_PLACED;
+            return true;
+        }
         uint forced = pop_rc(g_env().close_retcode_queue, 0);
         if (forced != 0 && forced != TRADE_RETCODE_DONE) {
             m_ret = forced;
@@ -1490,6 +1595,12 @@ public:
     bool OrderDelete(ulong ticket) {
         m_ret = 0; m_order = 0; m_deal = 0; m_price = 0.0; m_vol = 0.0;
         g_env().cancel_calls++;
+        if (g_env().sim_async_cancel_once) {
+            g_env().sim_async_cancel_once = false;
+            g_env().pending_async_cancels.push_back(ticket);
+            m_ret = TRADE_RETCODE_PLACED;
+            return true;
+        }
         uint forced = pop_rc(g_env().cancel_retcode_queue, 0);
         if (forced != 0 && forced != TRADE_RETCODE_DONE) {
             m_ret = forced;

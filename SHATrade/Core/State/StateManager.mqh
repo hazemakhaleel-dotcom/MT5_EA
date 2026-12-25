@@ -273,6 +273,11 @@ inline void State_RecordSuccess()
    g_state_telemetry.consecutive_errors = 0;
   }
 
+// PM modify success does not reset entry/execution consecutive_errors toward HF_ErrorStorm.
+inline void State_RecordModifySuccess()
+  {
+  }
+
 // Explicit manual reset API for latched HF_ErrorStorm.
 inline void State_ResetErrorStorm()
   {

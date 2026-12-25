@@ -59,7 +59,7 @@ inline void Kernel_SaveState(const bool force = false)
    if(g_kernel_state_corrupt)
       return;
    Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
-                        force, g_kernel_last_entry_bar, g_kernel_no_reentry_bar);
+                        force, g_kernel_last_entry_bar, g_kernel_no_reentry_bar, g_kernel_cfg.instance_id);
   }
 
 inline StateLoadStatus Kernel_LoadState(const datetime now)
@@ -67,7 +67,7 @@ inline StateLoadStatus Kernel_LoadState(const datetime now)
    datetime loaded_entry = 0, loaded_no_reentry = 0;
    const StateLoadStatus st = Kernel_LoadStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
                                                    g_kernel_cfg.start_paused, g_kernel_cfg.start_kill, now,
-                                                   loaded_entry, loaded_no_reentry, g_kernel_cfg.filter_magic);
+                                                   loaded_entry, loaded_no_reentry, g_kernel_cfg.filter_magic, g_kernel_cfg.instance_id);
    if(st == SLS_LOADED)
      {
       if(loaded_entry > 0)
@@ -440,6 +440,10 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "ERROR_STORM";
    else if(State_HasHealth((uint)HF_ReconcileMismatch))
       block_reason = "RECON_MISMATCH";
+   else if(g_kernel_cfg.persist_state && State_HasHealth((uint)HF_StateSaveFailed))
+      block_reason = "STATE_SAVE_FAILED";
+   else if(g_kernel_cfg.block_on_high_latency && State_HasHealth((uint)HF_LatencyHigh))
+      block_reason = "LATENCY_HIGH";
 
    if(block_reason != "")
      {
@@ -469,7 +473,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    // P1-KN4: Never bypass missing bar_time or explicit non-reverse no_reentry_bar; reversals only bypass same-bar entry throttle.
    if(bar_time_missing)
       return(true);
-   if(bar_blocked && !(pm_res.reverse_requested && !bar_no_reentry) && !has_retry)
+   if(bar_blocked && !(pm_res.reverse_requested && !bar_no_reentry) && !(has_retry && !bar_no_reentry))
       return(true);
 
    // 6. Entry Pipeline: Signals -> Risk -> Portfolio -> Execution.
@@ -624,10 +628,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          State_AddHealth(HF_TradeDisabled);
       if(State_IsKillActive() || State_IsPaused() ||
          State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
-                         (uint)HF_Disconnected | (uint)HF_TradeDisabled))
+                         (uint)HF_Disconnected | (uint)HF_TradeDisabled) ||
+         (g_kernel_cfg.persist_state && State_HasHealth((uint)HF_StateSaveFailed)))
          break;
 
-      if(i > 0 || pm_res.reverse_requested)
+      // V462-42: Always re-gate fresh market/spread/equity/margin including i == 0.
+      if(i >= 0)
         {
          MarketSnapshot loop_mkt;
          if(!Market_Snapshot(sym, loop_mkt) || !loop_mkt.data_valid ||
@@ -687,7 +693,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
         }
       if(State_IsKillActive() || State_IsPaused() ||
          State_HasHealth((uint)HF_ErrorStorm | (uint)HF_DailyDDReached | (uint)HF_TotalDDReached |
-                         (uint)HF_Disconnected | (uint)HF_TradeDisabled))
+                         (uint)HF_Disconnected | (uint)HF_TradeDisabled) ||
+         (g_kernel_cfg.persist_state && State_HasHealth((uint)HF_StateSaveFailed)))
          break;
 
       ExecRequest req;

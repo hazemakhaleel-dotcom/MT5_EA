@@ -1,6 +1,6 @@
 # SHATrade — Block Interfaces (Single Source of Truth)
 
-**Version:** v4.6 • **Updated:** December 24, 2026
+**Version:** v4.6.2 • **Updated:** December 24, 2026
 
 ## Conventions
 
@@ -161,7 +161,7 @@ enum ExitReason {
 - `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `DistanceUnit(meta, mode)`, `CalcEMA(Bar[], period, shift)`, `CalcEMAPair(Bar[], period, &ema1, &ema2)`, `CalcATR(Bar[], period, shift)`
 - `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`)
 - Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink`, `Logger_ClearSink`, `Logger_SetTime`, `Logger_Init`, `Logger_Deinit`, `Kernel_Log`
-- Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_MakeKey(symbol, magic_base)`
+- Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_MakeKey(symbol, magic_base)`, `StateStore_MakeKey(symbol, magic_base, account_id)`, `StateStore_MakeKey(symbol, magic_base, account_id, instance_id)`
 
 ### Layer 1 — `Core/Platform/`
 **Files:** `PlatformContract.mqh` (inlines `SendRequest`, `SendResult`, `DealInfo`)  
@@ -226,4 +226,4 @@ enum ExitReason {
   - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (7 overrides; extracted `FindPositionByKey` & `MakeTPDeferred`, lazy `CanMutateSymbol` in `GetOpenPositions`, duplicate-TP dedup, flipped-side cancel-only, Kill/session guards, `OK_AMP_TP_DEFERRED`, `AMP_TP_UPDATED`, scoped orphan pruning), `AMP_Bind(amp)`, `AMP_Unbind()`
 - **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`93` non-group inputs, down from `105`: `6` `"HH:MM"` Market strings + `8` AMP inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
-- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.60`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)
+- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.62`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; validates general & AMP cutoffs; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind` + `AMP_SweepOrphanRestingTPsIfDisabled`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)

@@ -396,6 +396,7 @@ private:
    string m_sess_sym;
    long   m_sess_min_key;
    bool   m_sess_open;
+   bool   m_allow_24h_undefined_session;
    bool   m_last_read_ok;
 
    void ConvertRatesToBars(const MqlRates &raw[], const int count, Bar &bars[])
@@ -420,11 +421,19 @@ public:
       ResetCaches();
      }
 
+   void SetAllow24hUndefinedSession(const bool allow)
+     {
+      m_allow_24h_undefined_session = allow;
+      m_sess_sym = "";
+      m_sess_min_key = -1;
+     }
+
    void ResetCaches()
      {
       m_sess_sym     = "";
       m_sess_min_key = -1;
       m_sess_open    = false;
+      m_allow_24h_undefined_session = false;
       m_last_read_ok = true;
      }
 
@@ -588,6 +597,14 @@ public:
 
       if(!any_session_defined)
         {
+         if(m_allow_24h_undefined_session && mode == SYMBOL_TRADE_MODE_FULL)
+           {
+            m_sess_sym     = symbol;
+            m_sess_min_key = min_key;
+            m_sess_open    = true;
+            out_open       = true;
+            return(true);
+           }
          out_open = false;
          return(false);
         }
@@ -774,15 +791,15 @@ public:
       const bool restricted_mode = (trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ||
                                     (trade_mode == SYMBOL_TRADE_MODE_LONGONLY && req.side == ES_Short) ||
                                     (trade_mode == SYMBOL_TRADE_MODE_SHORTONLY && req.side == ES_Long));
-      if(restricted_mode)
+      if(restricted_mode && !req.reduce_only)
         {
-         if(!req.reduce_only)
-           {
-            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed,
-                                    (trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ? "SYMBOL_CLOSE_ONLY" : "SYMBOL_DIRECTION_RESTRICTED"));
-            return(out.ret);
-           }
-         // MT5 has no native server-side reduce-only flag: verify an open opposite-side position with sufficient volume before bypassing restricted trade modes.
+         out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed,
+                                 (trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ? "SYMBOL_CLOSE_ONLY" : "SYMBOL_DIRECTION_RESTRICTED"));
+         return(out.ret);
+        }
+      if(req.reduce_only)
+        {
+         // MT5 has no native server-side reduce-only flag: enforce parent/opposite-side position check in BOTH FULL and restricted modes.
          PositionInfo opp_check[];
          const int n_opp = GetOpenPositions(req.symbol, 0, false, opp_check);
          bool has_opp = false;
@@ -791,18 +808,30 @@ public:
             const bool need_long = (req.side == ES_Short);
             for(int oi = 0; oi < n_opp; ++oi)
               {
-               if(opp_check[oi].is_long == need_long &&
-                  opp_check[oi].volume + 1e-9 >= req.volume &&
-                  (req.magic == 0 || opp_check[oi].magic == req.magic))
+               if(opp_check[oi].is_long != need_long)
+                  continue;
+               if(opp_check[oi].volume + 1e-9 < req.volume)
+                  continue;
+               if(req.magic == 0 || opp_check[oi].magic != req.magic)
+                  continue;
+               if(req.parent_position_key > 0)
                  {
-                  has_opp = true;
-                  break;
+                  if(TSB::PositionKey(opp_check[oi]) != req.parent_position_key &&
+                     opp_check[oi].ticket != req.parent_position_key)
+                     continue;
                  }
+               has_opp = true;
+               break;
               }
+           }
+         if(!m_last_read_ok)
+           {
+            out.ret = RetMake(RC_RETRYABLE, (int)GetLastError(), "REDUCE_ONLY_READ_FAIL");
+            return(out.ret);
            }
          if(!has_opp)
            {
-            out.ret = RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "REDUCE_ONLY_NO_OPPOSITE_POS");
+            out.ret = RetMakeReason(RC_SKIPPED, 0, (restricted_mode ? RR_MarketClosed : RR_PositionClosed), "REDUCE_ONLY_NO_PARENT");
             return(out.ret);
            }
         }
@@ -1184,6 +1213,9 @@ public:
          const ulong deal_ticket = HistoryDealGetTicket(i);
          if(deal_ticket == 0)
             continue;
+         const long dtype = HistoryDealGetInteger(deal_ticket, DEAL_TYPE);
+         if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL)
+            continue;
          const ulong magic = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_MAGIC);
          const ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal_ticket, DEAL_ENTRY);
          if(!found_any)
@@ -1328,6 +1360,11 @@ public:
 static CPlatformAdapterMT5 g_mt5_adapter;
 static CLogSinkMT5         g_mt5_log_sink;
 static CStateStoreMT5      g_mt5_state_store;
+
+inline void PlatformMT5_SetAllow24hUndefinedSession(const bool allow)
+  {
+   g_mt5_adapter.SetAllow24hUndefinedSession(allow);
+  }
 
 inline void PlatformMT5_Bind()
   {

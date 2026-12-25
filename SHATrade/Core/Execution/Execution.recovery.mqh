@@ -59,8 +59,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
    if(!is_pending)
      {
       PositionInfo cur_pos[];
-      const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
-      if(!Platform_LastReadOk())
+      int cur_cnt = 0;
+      if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, cur_pos, cur_cnt))
          return(false);
       int    matched_idx   = -1;
       int    matched_count = 0;
@@ -114,8 +114,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
      }
 
    OrderInfo cur_ord[];
-   const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
-   if(!Platform_LastReadOk())
+   int cur_cnt = 0;
+   if(!Platform_GetOpenOrdersChecked(req.sig.symbol, 0, false, cur_ord, cur_cnt))
       return(false);
    const double px_tol = MathMax(1e-8, (tick_size > 0.0 ? tick_size * 0.5 : 1e-8));
    int matched_idx   = -1;
@@ -238,6 +238,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
         {
          for(int k = 0; k < found; ++k)
            {
+            if(mkt.account_mode == AM_Hedging &&
+               (Exec_TicketInList(pre_tickets, open_pos[k].ticket) || Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[k]))))
+               continue;
             if((open_pos[k].ticket == report.order_ticket || TSB::PositionKey(open_pos[k]) == report.order_ticket) &&
                open_pos[k].is_long == is_long &&
                (!g_exec_filter_magic || req.magic == 0 || open_pos[k].magic == req.magic))
@@ -306,15 +309,15 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                if(would_widen)
                   eff_sl = matched_sl;
               }
-            const double eff_tp = (State_IsKillActive() ? matched_tp : (matched_tp > 0.0 ? matched_tp : norm_tp));
+            const double eff_tp = (State_IsKillActive() ? matched_tp : (norm_tp > 0.0 ? norm_tp : matched_tp));
             const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
             if(mod.code == RC_OK)
               {
-               // P1-EX4: Confirm post-fill bracket via live readback before declaring attached.
+               // P1-EX4: Confirm post-fill bracket via live readback (fail-closed) before declaring attached.
                PositionInfo ver_pos[];
                int nver = 0;
                const bool ver_ok = Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, ver_pos, nver);
-               bool verified = true;
+               bool verified = false;
                if(ver_ok)
                  {
                   for(int vk = 0; vk < nver; ++vk)

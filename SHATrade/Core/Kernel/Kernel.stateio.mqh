@@ -21,7 +21,8 @@ static bool     g_kernel_saved_revs_valid      = false;
 static string   g_kernel_last_saved_core       = "";
 static double   g_kernel_last_saved_peak       = 0.0;
 static datetime g_kernel_last_save_time        = 0;
-static datetime g_kernel_last_save_fail_time   = 0;
+static ulong    g_kernel_last_save_fail_ts     = 0;
+static bool     g_kernel_last_save_fail_epoch  = false;
 static ulong    g_kernel_state_serialize_count = 0;
 
 inline void Kernel_ResetStateSaveCache()
@@ -35,7 +36,8 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_saved_core       = "";
    g_kernel_last_saved_peak       = 0.0;
    g_kernel_last_save_time        = 0;
-   g_kernel_last_save_fail_time   = 0;
+   g_kernel_last_save_fail_ts     = 0;
+   g_kernel_last_save_fail_epoch  = false;
    g_kernel_state_serialize_count = 0;
   }
 
@@ -89,12 +91,27 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
    payload += "KILL_REASON=" + Kernel_SafePersistText(st.kill_reason) + "\n";
    payload += StringFormat("PAUSED=%d\n", (st.paused ? 1 : 0));
    payload += "PAUSE_REASON=" + Kernel_SafePersistText(st.pause_reason) + "\n";
-   bool fl_latched = false;
-   ExitReason fl_reason = XR_SessionEnd;
-   string fl_label = "";
-   PM_GetFlattenLatch(fl_latched, fl_reason, fl_label);
-   if(fl_latched)
-      payload += StringFormat("FLATTEN_LATCH=1;%d;%s\n", (int)fl_reason, Kernel_SafePersistText(fl_label));
+   const int fl_cnt = PM_GetFlattenLatchCount();
+   if(fl_cnt > 0)
+     {
+      for(int fi = 0; fi < fl_cnt; ++fi)
+        {
+         string fsym = "", flab = "";
+         ExitReason freas = XR_SessionEnd;
+         if(PM_GetFlattenLatchAt(fi, fsym, freas, flab))
+            payload += StringFormat("FLATTEN_LATCH_SYM=%s;%d;%s\n",
+                                    Kernel_SafePersistText(fsym), (int)freas, Kernel_SafePersistText(flab));
+        }
+     }
+   else
+     {
+      bool fl_latched = false;
+      ExitReason fl_reason = XR_SessionEnd;
+      string fl_label = "";
+      PM_GetFlattenLatch(fl_latched, fl_reason, fl_label);
+      if(fl_latched)
+         payload += StringFormat("FLATTEN_LATCH=1;%d;%s\n", (int)fl_reason, Kernel_SafePersistText(fl_label));
+     }
 
    PMPositionTrack tracks[];
    const int nt = PM_ExportTracks(tracks);
@@ -151,7 +168,8 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const ulong magic_base,
                                  const bool force = false,
                                  const datetime last_entry_bar = 0,
-                                 const datetime no_reentry_bar = 0)
+                                 const datetime no_reentry_bar = 0,
+                                 const string instance_id = "")
   {
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return;
@@ -161,11 +179,14 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const ulong    cur_def_rev   = Exec_DeferredRev();
    const double   cur_peak      = State_PeakEquity();
    const datetime now           = Platform_GetServerTime();
-   const datetime fail_clock    = (now > 0 ? now : (datetime)((Platform_GetTickCountMs() / 1000) + 1));
+   const bool     use_epoch     = (now > 0);
+   const ulong    fail_now      = (use_epoch ? (ulong)now : Platform_GetTickCountMs());
+   const ulong    fail_window   = (use_epoch ? (ulong)10 : (ulong)10000);
 
-   if(!force && g_kernel_last_save_fail_time > 0 && fail_clock > 0 &&
-      ((long)fail_clock - (long)g_kernel_last_save_fail_time) >= 0 &&
-      ((long)fail_clock - (long)g_kernel_last_save_fail_time) < 10)
+   if(g_kernel_last_save_fail_ts > 0 && use_epoch != g_kernel_last_save_fail_epoch)
+      g_kernel_last_save_fail_ts = 0; // Clock domain switched; never compare epoch seconds against tick ms.
+   if(!force && g_kernel_last_save_fail_ts > 0 && fail_now >= g_kernel_last_save_fail_ts &&
+      (fail_now - g_kernel_last_save_fail_ts) < fail_window)
       return;
 
    if(!force && g_kernel_saved_revs_valid &&
@@ -200,21 +221,23 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const uint   crc         = Kernel_StateFNV1a(body_no_crc);
    const string payload     = body_no_crc + StringFormat("CRC=%u\nEND=1\n", crc);
    const string acct_id     = Platform_GetAccountIdentity();
-   const string key         = StateStore_MakeKey(symbol, magic_base, acct_id);
+   const string key         = StateStore_MakeKey(symbol, magic_base, acct_id, instance_id);
    if(StateStore_Save(key, payload))
      {
       State_ClearHealth(HF_StateSaveFailed);
       Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
-      g_kernel_last_saved_core     = core;
-      g_kernel_last_saved_peak     = st.peak_equity;
-      g_kernel_last_save_time      = now;
-      g_kernel_last_save_fail_time = 0;
+      g_kernel_last_saved_core   = core;
+      g_kernel_last_saved_peak   = st.peak_equity;
+      g_kernel_last_save_time       = now;
+      g_kernel_last_save_fail_ts    = 0;
+      g_kernel_last_save_fail_epoch = false;
      }
    else
      {
       State_AddHealth(HF_StateSaveFailed);
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
-      g_kernel_last_save_fail_time = fail_clock;
+      g_kernel_last_save_fail_ts    = (fail_now > 0 ? fail_now : 1);
+      g_kernel_last_save_fail_epoch = use_epoch;
      }
   }
 
@@ -226,29 +249,48 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
                                             const datetime now,
                                             datetime &out_last_entry_bar,
                                             datetime &out_no_reentry_bar,
-                                            const bool filter_magic = true)
+                                            const bool filter_magic = true,
+                                            const string instance_id = "")
   {
    out_last_entry_bar = 0;
    out_no_reentry_bar = 0;
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return(SLS_MISSING);
    const string acct_id = Platform_GetAccountIdentity();
-   const string key     = StateStore_MakeKey(symbol, magic_base, acct_id);
+   const string key     = StateStore_MakeKey(symbol, magic_base, acct_id, instance_id);
    string payload = "";
    if(!StateStore_Load(key, payload))
      {
-      if(acct_id != "")
+      bool migrated = false;
+      if(instance_id != "")
+        {
+         const string no_inst_key = StateStore_MakeKey(symbol, magic_base, acct_id);
+         if(no_inst_key != key && StateStore_Load(no_inst_key, payload) && payload != "")
+           {
+            if(StateStore_Save(key, payload))
+              {
+               if(!StateStore_Remove(no_inst_key))
+                  Kernel_Log("STATE_MIGRATE_CLEANUP_FAIL", StringFormat("legacy=%s", no_inst_key));
+               Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", no_inst_key, key));
+              }
+            migrated = true;
+           }
+        }
+      if(!migrated && acct_id != "")
         {
          const string legacy_key = StateStore_MakeKey(symbol, magic_base);
          if(legacy_key != key && StateStore_Load(legacy_key, payload) && payload != "")
            {
             if(StateStore_Save(key, payload))
+              {
+               if(!StateStore_Remove(legacy_key))
+                  Kernel_Log("STATE_MIGRATE_CLEANUP_FAIL", StringFormat("legacy=%s", legacy_key));
                Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", legacy_key, key));
+              }
+            migrated = true;
            }
-         else
-            return(SLS_MISSING);
         }
-      else
+      if(!migrated)
          return(SLS_MISSING);
      }
    if(payload == "")
@@ -273,6 +315,11 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    bool     has_end        = false;
    bool     end_is_last    = false;
    bool     has_crc        = false;
+   bool     has_day_key    = false;
+   bool     has_day_eq     = false;
+   bool     has_peak_eq    = false;
+   bool     has_kill       = false;
+   bool     has_paused     = false;
    uint     expected_crc   = 0;
    string   crc_body       = "";
    datetime   last_entry_bar = 0;
@@ -280,6 +327,10 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    bool       fl_latched     = false;
    ExitReason fl_reason      = XR_SessionEnd;
    string     fl_label       = "";
+   string     fl_syms[];
+   ExitReason fl_reasons[];
+   string     fl_labels[];
+   int        fl_sym_cnt     = 0;
 
    PMPositionTrack tracks[];
    int track_cnt = 0;
@@ -309,16 +360,32 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       else if(k == "END")              { has_end = (v == "1"); end_is_last = has_end; }
       else if(k == "LAST_ENTRY_BAR")     last_entry_bar = (datetime)StringToInteger(v);
       else if(k == "NO_REENTRY_BAR")     no_reentry_bar = (datetime)StringToInteger(v);
-      else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
-      else if(k == "DAY_START_EQ")       day_start_eq   = StringToDouble(v);
-      else if(k == "PEAK_EQ")            peak_eq        = StringToDouble(v);
+      else if(k == "DAY_KEY")            { day_key        = StringToInteger(v); has_day_key = true; }
+      else if(k == "DAY_START_EQ")       { day_start_eq   = StringToDouble(v); has_day_eq = true; }
+      else if(k == "PEAK_EQ")            { peak_eq        = StringToDouble(v); has_peak_eq = true; }
       else if(k == "DAILY_DD_LATCH")     daily_dd_latch = (StringToInteger(v) != 0);
       else if(k == "TOTAL_DD_LATCH")     total_dd_latch = (StringToInteger(v) != 0);
       else if(k == "ERROR_STORM_LATCH")  err_storm      = (StringToInteger(v) != 0);
-      else if(k == "KILL_ACTIVE")        kill_active    = (StringToInteger(v) != 0);
+      else if(k == "KILL_ACTIVE")        { kill_active    = (StringToInteger(v) != 0); has_kill = true; }
       else if(k == "KILL_REASON")        kill_reason    = v;
-      else if(k == "PAUSED")             paused         = (StringToInteger(v) != 0);
+      else if(k == "PAUSED")             { paused         = (StringToInteger(v) != 0); has_paused = true; }
       else if(k == "PAUSE_REASON")       pause_reason   = v;
+      else if(k == "FLATTEN_LATCH_SYM")
+        {
+         string f[];
+         if(StringSplit(v, ';', f) >= 3 && f[0] != "")
+           {
+            ArrayResize(fl_syms, fl_sym_cnt + 1);
+            ArrayResize(fl_reasons, fl_sym_cnt + 1);
+            ArrayResize(fl_labels, fl_sym_cnt + 1);
+            fl_syms[fl_sym_cnt]    = f[0];
+            fl_reasons[fl_sym_cnt] = (ExitReason)StringToInteger(f[1]);
+            fl_labels[fl_sym_cnt]  = f[2];
+            fl_sym_cnt++;
+           }
+         else
+            skipped_rows++;
+        }
       else if(k == "FLATTEN_LATCH")
         {
          string f[];
@@ -328,6 +395,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             fl_reason  = (ExitReason)StringToInteger(f[1]);
             fl_label   = f[2];
            }
+         else
+            skipped_rows++;
         }
       else if(k == "TRACK")
         {
@@ -351,6 +420,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             tracks[track_cnt].be_applied          = (StringToInteger(f[5]) != 0);
             track_cnt++;
            }
+         else
+            skipped_rows++;
         }
       else if(k == "DEFER")
         {
@@ -394,6 +465,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             defs[def_cnt].created_time    = now;
             def_cnt++;
            }
+         else
+            skipped_rows++;
         }
      }
 
@@ -401,6 +474,12 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       return(SLS_CORRUPT);
    if(!has_crc || Kernel_StateFNV1a(crc_body) != expected_crc)
       return(SLS_CORRUPT);
+   if(!has_day_key || !has_day_eq || !has_peak_eq || !has_kill || !has_paused || skipped_rows > 0)
+     {
+      Kernel_Log("STATE_CORRUPT_SCHEMA", StringFormat("sym=%s dk=%d de=%d pe=%d k=%d p=%d skipped=%d",
+                 symbol, (has_day_key?1:0), (has_day_eq?1:0), (has_peak_eq?1:0), (has_kill?1:0), (has_paused?1:0), skipped_rows));
+      return(SLS_CORRUPT);
+     }
 
    // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.
    if(paused && pause_reason == "INPUT_START_PAUSED" && !start_paused)
@@ -419,7 +498,13 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
                           kill_active, kill_reason, paused, pause_reason, now);
    if(track_cnt > 0)
       PM_RestoreTracks(tracks);
-   if(fl_latched)
+   if(fl_sym_cnt > 0)
+     {
+      PM_RestoreFlattenLatch(false, XR_SessionEnd, "");
+      for(int fi = 0; fi < fl_sym_cnt; ++fi)
+         PM_RestoreFlattenLatchFor(fl_syms[fi], fl_reasons[fi], fl_labels[fi]);
+     }
+   else if(fl_latched)
       PM_RestoreFlattenLatch(fl_latched, fl_reason, fl_label);
    if(def_cnt > 0)
       Exec_RestoreDeferredBrackets(defs);
@@ -433,11 +518,9 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    g_kernel_last_save_time   = now;
    Kernel_CommitSavedRevs(State_PersistRev(), PM_TracksRev(), Exec_DeferredRev(), last_entry_bar, no_reentry_bar);
 
-   if(skipped_rows > 0)
-      Kernel_Log("STATE_RESTORE_PARTIAL", StringFormat("sym=%s skipped_rows=%d", symbol, skipped_rows));
-   Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d skipped=%d",
+   Kernel_Log("STATE_RESTORED", StringFormat("sym=%s magic=%llu day_eq=%.2f peak=%.2f kill=%d paused=%d tracks=%d defers=%d",
               symbol, magic_base, st_after.day_start_equity, st_after.peak_equity,
-              (st_after.kill_active ? 1 : 0), (st_after.paused ? 1 : 0), track_cnt, def_cnt, skipped_rows));
+              (st_after.kill_active ? 1 : 0), (st_after.paused ? 1 : 0), track_cnt, def_cnt));
    return(SLS_LOADED);
   }
 

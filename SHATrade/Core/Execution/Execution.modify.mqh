@@ -52,8 +52,8 @@ inline bool Exec_IsStrictlyRiskReducingSL(const ulong ticket,
    if(ticket == 0 || !TSB::IsFinite(norm_sl) || norm_sl <= 0.0 || !TSB::IsFinite(norm_tp) || norm_tp < 0.0)
       return(false);
    PositionInfo live[];
-   const int nl = Platform_GetOpenPositions(symbol, 0, false, live);
-   if(!Platform_LastReadOk())
+   int nl = 0;
+   if(!Platform_GetOpenPositionsChecked(symbol, 0, false, live, nl))
       return(false);
    bool   found   = false;
    bool   is_long = false;
@@ -104,12 +104,26 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    double norm_sl = sl;
    double norm_tp = tp;
    SymbolMeta meta;
-   if(symbol != "" && Market_GetCachedMeta(symbol, Platform_GetServerTime(), meta))
+   bool have_meta = (symbol != "" && Market_GetCachedMeta(symbol, Platform_GetServerTime(), meta));
+   if(!have_meta && symbol != "")
+     {
+      MarketSnapshot snap_m;
+      if(Market_Snapshot(symbol, snap_m) && snap_m.meta.point > 0.0)
+        {
+         meta      = snap_m.meta;
+         have_meta = true;
+        }
+     }
+   if(have_meta)
      {
       if(sl > 0.0)
          norm_sl = TSB::NormalizePrice(sl, meta.tick_size, meta.digits);
       if(tp > 0.0)
          norm_tp = TSB::NormalizePrice(tp, meta.tick_size, meta.digits);
+     }
+   else if(symbol != "")
+     {
+      return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "META_UNAVAILABLE_FOR_NORM"));
      }
    if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
@@ -118,7 +132,7 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
      {
       // Fast path: verify ownership against OMS cache first to avoid full unfiltered broker scan on every trail modify.
       bool verified_owner = false;
-      const int cidx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+      const int cidx = (!g_oms_dirty ? Exec_FindCachedPosIndex(g_oms_positions, ticket) : -1);
       if(cidx >= 0)
         {
          if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(g_oms_positions[cidx].magic, g_exec_magic_base)) ||
@@ -213,24 +227,31 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          PositionInfo all_pos[];
          int nall = 0;
          const bool all_ok = Platform_GetOpenPositionsChecked("", 0, false, all_pos, nall);
-         if(all_ok)
+         if(!all_ok)
+            return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "OWNERSHIP_CHECK_READ_FAILED"));
+         for(int k = 0; k < nall; ++k)
            {
-            for(int k = 0; k < nall; ++k)
+            if(all_pos[k].ticket == ticket || TSB::PositionKey(all_pos[k]) == ticket)
               {
-               if(all_pos[k].ticket == ticket || TSB::PositionKey(all_pos[k]) == ticket)
-                 {
-                  if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(all_pos[k].magic, g_exec_magic_base)) ||
-                     (symbol != "" && all_pos[k].symbol != symbol))
-                     return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
-                  live_ticket   = all_pos[k].ticket;
-                  pos_key       = TSB::PositionKey(all_pos[k]);
-                  orig_is_long  = all_pos[k].is_long;
-                  has_orig_side = true;
-                  break;
-                 }
+               if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(all_pos[k].magic, g_exec_magic_base)) ||
+                  (symbol != "" && all_pos[k].symbol != symbol))
+                  return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+               live_ticket   = all_pos[k].ticket;
+               pos_key       = TSB::PositionKey(all_pos[k]);
+               orig_is_long  = all_pos[k].is_long;
+               has_orig_side = true;
+               break;
               }
            }
         }
+     }
+   else if(g_exec_filter_magic || symbol != "")
+     {
+      const int cidx_err = (!g_oms_dirty ? Exec_FindCachedPosIndex(g_oms_positions, ticket) : -1);
+      if(cidx_err < 0 ||
+         (g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(g_oms_positions[cidx_err].magic, g_exec_magic_base)) ||
+         (symbol != "" && g_oms_positions[cidx_err].symbol != symbol))
+         return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "OWNERSHIP_CHECK_READ_FAILED"));
      }
    if(!has_orig_side)
      {
@@ -398,18 +419,21 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
          OrderInfo chk_ord[];
          int no = 0;
          const bool ord_ok = Platform_GetOpenOrdersChecked("", 0, false, chk_ord, no);
-         if(ord_ok)
+         if(!ord_ok)
+            return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "ORDER_OWNERSHIP_CHECK_READ_FAILED"));
+         bool found_ord = false;
+         for(int k = 0; k < no; ++k)
            {
-            for(int k = 0; k < no; ++k)
+            if(chk_ord[k].ticket == ticket)
               {
-               if(chk_ord[k].ticket == ticket)
-                 {
-                  if(!TSB::IsOwnedMagic(chk_ord[k].magic, g_exec_magic_base))
-                     return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
-                  break;
-                 }
+               if(!TSB::IsOwnedMagic(chk_ord[k].magic, g_exec_magic_base))
+                  return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
+               found_ord = true;
+               break;
               }
            }
+         if(!found_ord)
+            return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
         }
      }
 
@@ -457,11 +481,11 @@ inline bool Exec_Reconcile(ReconcileReport &out,
    g_oms_logged_disconnect = false;
 
    PositionInfo broker_pos[];
-   Platform_GetOpenPositions(symbol_filter, magic_base, filter_magic, broker_pos);
-   const bool pos_read_ok = Platform_LastReadOk();
+   int n_bpos = 0;
+   const bool pos_read_ok = Platform_GetOpenPositionsChecked(symbol_filter, magic_base, filter_magic, broker_pos, n_bpos);
    OrderInfo broker_ord[];
-   Platform_GetOpenOrders(symbol_filter, magic_base, filter_magic, broker_ord);
-   const bool ord_read_ok = Platform_LastReadOk();
+   int n_bord = 0;
+   const bool ord_read_ok = Platform_GetOpenOrdersChecked(symbol_filter, magic_base, filter_magic, broker_ord, n_bord);
    if(!pos_read_ok || !ord_read_ok)
      {
       out.open_positions = ArraySize(g_oms_positions);
@@ -488,9 +512,9 @@ inline bool Exec_Reconcile(ReconcileReport &out,
    const bool was_dirty = g_oms_dirty;
    Exec_ReconcileDiff(g_oms_positions, broker_pos, out);
    Exec_ReconcileOrdersDiff(g_oms_orders, broker_ord, out);
-   out.notes = StringFormat("pos=%d ord=%d adopted=%d purged=%d synced=%d",
+   out.notes = StringFormat("pos=%d ord=%d adopted=%d purged=%d synced=%d unres=%d",
                             out.open_positions, out.open_orders,
-                            out.adopted, out.purged, out.sltp_synced);
+                            out.adopted, out.purged, out.sltp_synced, Exec_UnresolvedDeferredCount());
    g_oms_dirty = false;
 
    State_RecordReconcile(out.mismatches, out.healed);

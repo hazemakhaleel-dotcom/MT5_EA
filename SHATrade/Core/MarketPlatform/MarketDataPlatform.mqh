@@ -130,7 +130,15 @@ inline void Market_Configure(const MarketConfig &cfg)
    g_sched_cutoff_valid = (!cutoff_inside_break &&
                            (!cfg.use_session_filter || g_sched_full_day ||
                             Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m)));
+   if(cfg.use_entry_cutoff && !g_sched_cutoff_valid)
+      Kernel_Log("MARKET_CUTOFF_INVALID", StringFormat("cutoff_min=%d start=%d end=%d brk=%d..%d",
+                 g_sched_cutoff_m, g_sched_start_m, g_sched_end_m, g_sched_brk_start_m, g_sched_brk_end_m));
    g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
+  }
+
+inline bool Market_IsCutoffConfigValid()
+  {
+   return(!g_market_cfg.use_entry_cutoff || g_sched_cutoff_valid);
   }
 
 inline void Market_ClearCache()
@@ -263,6 +271,14 @@ inline void Market_EvalSchedule(const datetime now,
                                 bool &out_entry_open,
                                 bool &out_flatten_active)
   {
+   if(now <= 0)
+     {
+      // Fail-closed for new entries, fail-safe (never flatten) on missing server clock.
+      out_session_open   = false;
+      out_entry_open     = false;
+      out_flatten_active = false;
+      return;
+     }
    const datetime adj     = Market_AdjustedTime(now);
    const int      mod_min = Market_MinuteOfDay(adj);
    const int      dow     = (adj > 0 ? TSB::DayOfWeek(adj) : -1);

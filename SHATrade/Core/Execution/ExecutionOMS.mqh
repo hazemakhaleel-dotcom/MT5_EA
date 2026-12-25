@@ -124,8 +124,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
    PositionInfo pre_open[];
-   const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
-   if(!Platform_LastReadOk())
+   int pre_count = 0;
+   if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, pre_open, pre_count))
      {
       report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_POS_READ_FAILED");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_POS_READ_FAILED", req.sig.symbol));
@@ -164,8 +164,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    if(is_pending)
      {
       OrderInfo pre_ord[];
-      const int pre_ord_count = Platform_GetOpenOrders(req.sig.symbol, 0, false, pre_ord);
-      if(!Platform_LastReadOk())
+      int pre_ord_count = 0;
+      if(!Platform_GetOpenOrdersChecked(req.sig.symbol, 0, false, pre_ord, pre_ord_count))
         {
          report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_ORD_READ_FAILED");
          Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_ORD_READ_FAILED", req.sig.symbol));
@@ -303,6 +303,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(had_ambiguous_send)
         {
          report.unknown_outcome = true;
+         Exec_MarkDirty();
          if(!is_pending && has_bracket)
             Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
         }
@@ -329,14 +330,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
 
-   if(is_pending || (!has_bracket && !last_res.bracket_deferred))
+   const bool unverified_async = (last_res.accepted_async &&
+                                  (report.position_ticket == 0 || report.volume_filled <= 0.0));
+   if(is_pending || (!has_bracket && !last_res.bracket_deferred && !unverified_async))
      {
       report.bracket_status = BRK_NONE;
       return(report);
      }
-
-   const bool unverified_async = (last_res.accepted_async &&
-                                  (report.position_ticket == 0 || report.volume_filled <= 0.0));
    if(!defer_bracket && !last_res.bracket_deferred && !unverified_async)
      {
       report.bracket_status = BRK_OK;

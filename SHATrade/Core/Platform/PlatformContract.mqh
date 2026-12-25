@@ -26,6 +26,7 @@ struct SendRequest
    datetime   expiration;
    bool       day_expiration;
    bool       reduce_only;
+   ulong      parent_position_key;
 
    SendRequest()
      {
@@ -48,7 +49,8 @@ struct SendRequest
       auto_filling = true;
       expiration     = 0;
       day_expiration = false;
-      reduce_only    = false;
+      reduce_only         = false;
+      parent_position_key = 0;
      }
   };
 

@@ -20,6 +20,8 @@ struct KernelConfig
    int              timer_ms;
    bool             log_to_file;
    bool             persist_state;
+   string           instance_id;
+   bool             block_on_high_latency;
    bool             start_paused;
    bool             start_kill;
    ulong            magic_base;
@@ -57,6 +59,8 @@ struct KernelConfig
       timer_ms                        = 500;
       log_to_file                     = false;
       persist_state                   = false;
+      instance_id                     = "";
+      block_on_high_latency           = false;
       start_paused                    = false;
       start_kill                      = false;
       magic_base                      = 900000;

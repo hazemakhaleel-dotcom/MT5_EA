@@ -125,6 +125,28 @@ inline void PM_GetFlattenLatch(bool &latched, ExitReason &reason, string &label)
    label   = g_pm_flatten_label;
   }
 
+inline int PM_GetFlattenLatchCount()
+  {
+   return(ArraySize(g_pm_fl_syms));
+  }
+
+inline bool PM_GetFlattenLatchAt(const int idx, string &sym, ExitReason &reason, string &label)
+  {
+   if(idx < 0 || idx >= ArraySize(g_pm_fl_syms))
+      return(false);
+   sym    = g_pm_fl_syms[idx];
+   reason = g_pm_fl_reasons[idx];
+   label  = g_pm_fl_labels[idx];
+   return(true);
+  }
+
+inline void PM_RestoreFlattenLatchFor(const string sym, const ExitReason reason, const string label)
+  {
+   if(sym == "")
+      return;
+   PM_SetFlattenLatchFor(sym, reason, label);
+  }
+
 inline void PM_RestoreFlattenLatch(const bool latched, const ExitReason reason, const string label)
   {
    ArrayResize(g_pm_fl_syms, 0);
@@ -474,20 +496,22 @@ inline bool PM_Step(const string symbol,
       PM_PruneTracks();
       return(true);
      }
+   ExitReason sym_fl_reason = XR_SessionEnd;
+   string     sym_fl_label  = "";
+   bool       sym_latched   = PM_IsFlattenLatchedFor(symbol, sym_fl_reason, sym_fl_label);
    bool has_exposure = Exec_HasOpenExposure(symbol);
+   bool fl_recon_ok  = true;
    if(!has_exposure && !broker_closed &&
-      ((cfg.flatten_on_session_end && mkt.flatten_window_active) ||
+      (sym_latched ||
+       (cfg.flatten_on_session_end && mkt.flatten_window_active) ||
        mkt.expiry_flatten_active ||
        State_HasHealth((uint)HF_ErrorStorm)))
      {
       ReconcileReport fl_rep;
-      Exec_Reconcile(fl_rep);
+      fl_recon_ok  = Exec_Reconcile(fl_rep);
       has_exposure = Exec_HasOpenExposure(symbol);
      }
-   ExitReason sym_fl_reason = XR_SessionEnd;
-   string     sym_fl_label  = "";
-   bool       sym_latched   = PM_IsFlattenLatchedFor(symbol, sym_fl_reason, sym_fl_label);
-   if(!has_exposure && sym_latched)
+   if(!has_exposure && sym_latched && fl_recon_ok && !broker_closed)
      {
       PM_ClearFlattenLatchFor(symbol);
       sym_latched = false;
@@ -534,11 +558,34 @@ inline bool PM_Step(const string symbol,
       Exec_Reconcile(rep);
      }
 
-   // Skip quote-dependent position actions on invalid/stale snapshots to avoid false re-arm/exit decisions.
+   // Skip quote-dependent position actions on invalid/stale snapshots, EXCEPT naked deferred-SL wall-clock fuse checks.
    if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
       !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
       !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
+      PositionInfo bad_pos[];
+      const int bnp = Exec_GetCachedPositions(symbol, bad_pos);
+      for(int bi = 0; bi < bnp; ++bi)
+        {
+         if(bad_pos[bi].bracket_deferred && bad_pos[bi].sl <= 0.0 && !broker_closed)
+           {
+            bool em_closed = false;
+            const RetInfo em_ret = PM_RearmBrackets(bad_pos[bi], mkt, clock_now,
+                                                    cfg.max_bracket_retries,
+                                                    cfg.rearm_interval_sec,
+                                                    em_closed);
+            if(em_closed)
+              {
+               res.worked = true;
+               if(em_ret.code == RC_OK)
+                  res.exits_executed++;
+               else if(em_ret.code != RC_SKIPPED && em_ret.msg != "CLOSE_SETTLING_ASYNC")
+                  State_RecordError(em_ret);
+               ReconcileReport rep;
+               Exec_Reconcile(rep);
+              }
+           }
+        }
       PM_PruneTracks();
       return(res.worked);
      }
@@ -600,7 +647,9 @@ inline bool PM_Step(const string symbol,
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);
-            break;
+            if(State_IsKillActive())
+               break;
+            continue;
            }
          if(rearm_ret.code == RC_OK)
            {
@@ -646,9 +695,10 @@ inline bool PM_Step(const string symbol,
          RetInfo mod_ret = Exec_AttachOrModify(positions[i].ticket, positions[i].symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
+            const ulong pkey_t = TSB::PositionKey(positions[i]);
             ReconcileReport rep;
             const bool recon_ok = Exec_Reconcile(rep);
-            bool trail_confirmed = true;
+            bool trail_confirmed = false;
             if(recon_ok)
               {
                PositionInfo post_pos[];
@@ -656,21 +706,22 @@ inline bool PM_Step(const string symbol,
                for(int pp = 0; pp < npost; ++pp)
                  {
                   if(post_pos[pp].ticket == positions[i].ticket ||
-                     TSB::PositionKey(post_pos[pp]) == TSB::PositionKey(positions[i]))
+                     TSB::PositionKey(post_pos[pp]) == pkey_t)
                     {
                      trail_confirmed = (post_pos[pp].sl > 0.0 && MathAbs(post_pos[pp].sl - dec.new_sl) <= 1e-4);
                      break;
                     }
                  }
               }
+            const int post_t_idx = PM_GetOrCreateTrackIndex(positions[i]);
             if(trail_confirmed)
               {
-               g_pm_tracks[t_idx].last_skip_reason = PM_SKIP_NONE;
-               PM_RecordModify(g_pm_tracks[t_idx], clock_now, dec.is_be_move);
+               g_pm_tracks[post_t_idx].last_skip_reason = PM_SKIP_NONE;
+               PM_RecordModify(g_pm_tracks[post_t_idx], clock_now, dec.is_be_move);
                g_pm_tracks_rev++;
                res.trails_executed++;
                res.worked = true;
-               State_RecordSuccess();
+               State_RecordModifySuccess();
                Kernel_Log("PM_TRAIL_MOVE", StringFormat("sym=%s ticket=%llu old_sl=%.5f new_sl=%.5f",
                           positions[i].symbol, positions[i].ticket, positions[i].sl, dec.new_sl));
               }
@@ -679,7 +730,7 @@ inline bool PM_Step(const string symbol,
                Kernel_Log("PM_TRAIL_UNCONFIRMED", StringFormat("sym=%s ticket=%llu expected_sl=%.5f",
                           positions[i].symbol, positions[i].ticket, dec.new_sl));
               }
-            break;
+            continue;
            }
          else if(mod_ret.code != RC_SKIPPED && mod_ret.code != RC_KILL_ACTIVE)
            {

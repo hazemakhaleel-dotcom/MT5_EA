@@ -273,7 +273,34 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
      }
    if(!still_open || matched)
      {
-      Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
+      bool keep_tp_deferred = false;
+      if(still_open && sl_only_mode)
+        {
+         const int didx_sl = Exec_FindDeferredIndex(pkey, ticket);
+         if(didx_sl >= 0 && g_oms_deferred[didx_sl].desired_tp > 0.0)
+           {
+            bool has_live_tp = false;
+            for(int k2 = 0; k2 < nl; ++k2)
+              {
+               if(live[k2].ticket == ticket || TSB::PositionKey(live[k2]) == pkey)
+                 {
+                  has_live_tp = (live[k2].tp > 0.0);
+                  break;
+                 }
+              }
+            if(!has_live_tp)
+               keep_tp_deferred = true;
+           }
+        }
+      if(keep_tp_deferred)
+        {
+         Exec_SyncCachedSL(pkey, (applied_sl > 0.0 ? applied_sl : sl));
+         const int didx_u = Exec_FindDeferredIndex(pkey, ticket);
+         if(didx_u >= 0)
+            g_oms_deferred[didx_u].sl_at_defer = (applied_sl > 0.0 ? applied_sl : sl);
+        }
+      else
+         Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
       out_ret = RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED");
       return(true);
      }
@@ -303,9 +330,17 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
+   const long max_wait_sec = (long)MathMax(300, limit * MathMax(10, rearm_interval_sec) * 10);
+   const bool naked_wait_expired = (pos.sl <= 0.0 && pos.defer_created_time > 0 && now > pos.defer_created_time &&
+                                    ((long)now - (long)pos.defer_created_time) >= max_wait_sec);
    if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
       mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
+     {
+      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, false);
+      if(naked_wait_expired)
+         return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_BAD_QUOTE_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
+     }
 
    double sl = pos.desired_sl;
    double tp = pos.desired_tp;
@@ -349,7 +384,12 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
 
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+        {
+         Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, false);
+         if(naked_wait_expired)
+            return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_FROZEN_TIMEOUT"));
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
+        }
 
       double eff_sl = (sl > 0.0 ? sl : pos.sl);
       // P1-EX3: Never widen an existing protective SL during deferred re-arm (e.g. manual tighten).
@@ -359,8 +399,9 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          if(would_widen)
             eff_sl = pos.sl;
         }
-      // P1-EX3: Preserve an existing manual/broker TP unless TP was explicitly dropped in profit.
-      const double eff_tp = (tp_dropped_in_profit ? 0.0 : (pos.tp > 0.0 ? pos.tp : tp));
+      // P1-EX3 / V462-23: Preserve externally modified broker TP, otherwise apply desired_tp.
+      const bool tp_ext_changed = (pos.tp > 0.0 && MathAbs(pos.tp - pos.tp_at_defer) > 1e-5);
+      const double eff_tp = (tp_dropped_in_profit ? 0.0 : (tp_ext_changed ? pos.tp : (tp > 0.0 ? tp : pos.tp)));
       const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
       const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
       RetInfo mod = Exec_AttachOrModify(ticket, sym, eff_sl, call_tp, is_sl_protect);
@@ -407,6 +448,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
            {
+            const int didx_pre = Exec_FindDeferredIndex(pkey, ticket);
+            const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
+            if(didx_pre >= 0 && g_oms_deferred[didx_pre].desired_tp > 0.0)
+               g_oms_deferred[didx_pre].sl_at_defer = TSB::NormalizePrice(sl, mkt.meta.tick_size, mkt.meta.digits);
             RetInfo sl_ver;
             if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, sl_ver))
               {
@@ -415,6 +460,9 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
               }
             else
               {
+               const int didx_post = Exec_FindDeferredIndex(pkey, ticket);
+               if(didx_post >= 0)
+                  g_oms_deferred[didx_post].sl_at_defer = prev_sl_at_defer;
                Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
                if(next_failures >= limit)
                   return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_SL_ONLY_UNCONFIRMED"));
@@ -449,6 +497,8 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    if(bchk == BRK_CHK_DEFER)
      {
       Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, false);
+      if(naked_wait_expired && applied_sl <= 0.0)
+         return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_DEFER_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
      }
 
@@ -496,7 +546,14 @@ inline void PM_RecordTTLCancelBackoff(const ulong ticket, const datetime now, co
          slot = i;
      }
    if(slot < 0)
+     {
       slot = 0;
+      for(int i = 1; i < 16; ++i)
+        {
+         if(g_pm_ttl_fail_until[i] < g_pm_ttl_fail_until[slot])
+            slot = i;
+        }
+     }
    g_pm_ttl_fail_ord[slot]   = ticket;
    g_pm_ttl_fail_until[slot] = now + sec;
   }

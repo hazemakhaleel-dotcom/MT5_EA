@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.60"
-#property description "SHATrade v4.6 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.62"
+#property description "SHATrade v4.6.2 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -229,6 +229,21 @@ bool ValidateInputs()
       if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
          return(false);
      }
+   if(INP_MarketUseEntryCutoff && !INP_AMPEnable)
+     {
+      MarketConfig tmp_mcfg;
+      tmp_mcfg.use_session_filter    = INP_MarketUseSessionFilter;
+      tmp_mcfg.session_start_min     = Market_ParseHHMM(INP_MarketSessionStart, 0);
+      tmp_mcfg.session_end_min       = Market_ParseHHMM(INP_MarketSessionEnd, 1440, true);
+      tmp_mcfg.use_daily_break       = INP_MarketUseDailyBreak;
+      tmp_mcfg.daily_break_start_min = Market_ParseHHMM(INP_MarketBreakStart, 960);
+      tmp_mcfg.daily_break_end_min   = Market_ParseHHMM(INP_MarketBreakEnd, 1020, true);
+      tmp_mcfg.use_entry_cutoff      = INP_MarketUseEntryCutoff;
+      tmp_mcfg.entry_cutoff_min      = Market_ParseHHMM(INP_MarketEntryCutoff, 0);
+      Market_Configure(tmp_mcfg);
+      if(!Market_IsCutoffConfigValid())
+         return(false);
+     }
    return(true);
   }
 
@@ -250,6 +265,14 @@ int OnInit()
       BuildAMPConfig(amp);
       AMP_ApplyConfig(cfg, amp);
       AMP_Bind(amp);
+      if(!amp.use_resting_limit_tp)
+         AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base));
+      Kernel_Log("AMP_TZ_OFFSET_ACTIVE", StringFormat("offset_min=%d cutoff=%s flatten=%s dst_note=verify_US_EU_DST",
+                 amp.server_to_ct_offset_min, INP_AMPEntryCutoff, INP_AMPFlatten));
+     }
+   else
+     {
+      AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base));
      }
    ConfigureDefaultPlugins();
 

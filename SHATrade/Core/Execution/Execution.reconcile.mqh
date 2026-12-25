@@ -21,6 +21,15 @@ static string          g_exec_symbol_filter    = "";
 static ulong           g_exec_magic_base       = TSB_MAGIC_BASE;
 static bool            g_exec_filter_magic     = true;
 
+inline int Exec_UnresolvedDeferredCount()
+  {
+   int cnt = 0;
+   for(int d = 0; d < ArraySize(g_oms_deferred); ++d)
+      if(g_oms_deferred[d].ticket == 0)
+         cnt++;
+   return(cnt);
+  }
+
 inline ulong Exec_DeferredRev()
   {
    return(g_oms_deferred_rev);
@@ -77,12 +86,13 @@ inline int Exec_FindBrokerOrderIndex(const OrderInfo &orders[], const ulong tick
    return(-1);
   }
 
-inline int Exec_FindDeferredIndex(const ulong ticket)
+inline int Exec_FindDeferredIndex(const ulong ticket, const ulong position_id = 0)
   {
    const int n = ArraySize(g_oms_deferred);
    for(int i = 0; i < n; ++i)
      {
-      if(g_oms_deferred[i].ticket == ticket)
+      if((ticket > 0 && g_oms_deferred[i].ticket == ticket) ||
+         (position_id > 0 && g_oms_deferred[i].ticket == position_id))
          return(i);
      }
    return(-1);
@@ -149,10 +159,37 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
          else
             keep = (g_oms_deferred[i].prune_ticks < 60);
          if(!keep)
-            Kernel_Log("DEFER_UNRESOLVED_EXPIRED",
-                       StringFormat("sym=%s magic=%llu long=%d",
-                                    g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
-                                    (g_oms_deferred[i].is_long ? 1 : 0)));
+           {
+            bool has_unbracketed_match = false;
+            const int nb = ArraySize(broker);
+            for(int b = 0; b < nb; ++b)
+              {
+               if(broker[b].symbol == g_oms_deferred[i].symbol &&
+                  broker[b].magic == g_oms_deferred[i].magic &&
+                  broker[b].is_long == g_oms_deferred[i].is_long &&
+                  (broker[b].sl <= 0.0 || (g_oms_deferred[i].desired_tp > 0.0 && broker[b].tp <= 0.0)))
+                 {
+                  has_unbracketed_match = true;
+                  break;
+                 }
+              }
+            if(has_unbracketed_match)
+              {
+               keep = true;
+               if(g_oms_deferred[i].prune_ticks % 10 == 0)
+                  Kernel_Log("DEFER_UNRESOLVED_STUCK",
+                             StringFormat("sym=%s magic=%llu long=%d ticks=%d",
+                                          g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
+                                          (g_oms_deferred[i].is_long ? 1 : 0), g_oms_deferred[i].prune_ticks));
+              }
+            else
+              {
+               Kernel_Log("DEFER_UNRESOLVED_EXPIRED",
+                          StringFormat("sym=%s magic=%llu long=%d",
+                                       g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
+                                       (g_oms_deferred[i].is_long ? 1 : 0)));
+              }
+           }
         }
       if(keep)
         {
@@ -297,6 +334,8 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
          next[b].bracket_deferred       = true;
          next[b].desired_sl             = g_oms_deferred[def_idx].desired_sl;
          next[b].desired_tp             = g_oms_deferred[def_idx].desired_tp;
+         next[b].tp_at_defer            = g_oms_deferred[def_idx].tp_at_defer;
+         next[b].defer_created_time     = g_oms_deferred[def_idx].created_time;
          next[b].bracket_rearm_failures = g_oms_deferred[def_idx].failures;
          next[b].last_rearm_time        = g_oms_deferred[def_idx].last_rearm_time;
          sl_at_defer                    = g_oms_deferred[def_idx].sl_at_defer;
@@ -307,10 +346,12 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
          next[b].bracket_deferred       = true;
          next[b].desired_sl             = cache[idx].desired_sl;
          next[b].desired_tp             = cache[idx].desired_tp;
+         next[b].tp_at_defer            = cache[idx].tp_at_defer;
+         next[b].defer_created_time     = cache[idx].defer_created_time;
          next[b].bracket_rearm_failures = cache[idx].bracket_rearm_failures;
          next[b].last_rearm_time        = cache[idx].last_rearm_time;
          sl_at_defer                    = cache[idx].sl;
-         tp_at_defer                    = cache[idx].tp;
+         tp_at_defer                    = (cache[idx].tp_at_defer > 0.0 ? cache[idx].tp_at_defer : cache[idx].tp);
         }
 
       if(next[b].bracket_deferred &&
@@ -384,7 +425,7 @@ inline void Exec_ReconcileOrdersDiff(OrderInfo &cache[],
       cache[i] = broker[i];
 
    rep.open_orders = b_count;
-   rep.healed      = (rep.error_count == 0);
+   rep.healed      = (rep.healed && rep.error_count == 0);
   }
 
 inline int Exec_GetCachedPositions(const string symbol_filter, PositionInfo &out[])
@@ -516,14 +557,18 @@ inline void Exec_MarkBracketDeferred(const ulong ticket,
       g_oms_deferred[def_idx].failures        = 0;
       g_oms_deferred[def_idx].last_rearm_time = 0;
      }
+   if(g_oms_deferred[def_idx].created_time <= 0)
+      g_oms_deferred[def_idx].created_time = Platform_GetServerTime();
    g_oms_deferred_rev++;
 
    const int idx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
    if(idx >= 0)
      {
       g_oms_positions[idx].bracket_deferred       = true;
-      g_oms_positions[idx].desired_sl             = desired_sl;
-      g_oms_positions[idx].desired_tp             = desired_tp;
+      g_oms_positions[idx].desired_sl             = g_oms_deferred[def_idx].desired_sl;
+      g_oms_positions[idx].desired_tp             = g_oms_deferred[def_idx].desired_tp;
+      g_oms_positions[idx].tp_at_defer            = g_oms_deferred[def_idx].tp_at_defer;
+      g_oms_positions[idx].defer_created_time     = g_oms_deferred[def_idx].created_time;
       g_oms_positions[idx].bracket_rearm_failures = g_oms_deferred[def_idx].failures;
       g_oms_positions[idx].last_rearm_time        = g_oms_deferred[def_idx].last_rearm_time;
      }
@@ -565,6 +610,7 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
    g_oms_deferred[def_idx].sl_at_defer     = 0.0;
    g_oms_deferred[def_idx].tp_at_defer     = 0.0;
    g_oms_deferred[def_idx].failures        = 0;
+   g_oms_deferred[def_idx].created_time    = Platform_GetServerTime();
    g_oms_deferred[def_idx].last_rearm_time = 0;
    g_oms_deferred_rev++;
   }
