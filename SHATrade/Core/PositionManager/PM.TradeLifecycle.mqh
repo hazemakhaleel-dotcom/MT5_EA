@@ -93,7 +93,8 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+   // V464-18: Trailing modifies SL only; unchanged TP should not freeze-block tightening SL.
+   if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt, false))
      {
       dec.skip_reason = PM_SKIP_FREEZE;
       return(dec);
@@ -340,7 +341,8 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
       mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
-      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, true);
+      const bool count_clockless = (pos.defer_created_time <= 0 || now <= pos.defer_created_time);
+      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, count_clockless);
       if(naked_wait_expired)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_BAD_QUOTE_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
@@ -447,7 +449,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    if(bchk == BRK_CHK_DEFER && sl > 0.0 && tp > 0.0 && pos.sl <= 0.0)
      {
       if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
-         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt, false))
         {
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)

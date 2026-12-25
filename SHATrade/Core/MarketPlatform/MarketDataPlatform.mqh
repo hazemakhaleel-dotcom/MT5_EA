@@ -250,9 +250,9 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now,
    bool broker_open = false;
    if(!Platform_IsSessionOpen(symbol, broker_open))
      {
-      // Exits stay fail-open (unknown != broker_closed), while entries gate on broker_session_known.
+      // V464-09: Fail closed for broker_session_open/session_open on read failure; forced exits check broker_session_known.
       out_known = false;
-      return(true);
+      return(false);
      }
 
    if(idx < 0)

@@ -132,7 +132,7 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
    const int nd = Exec_GetDeferredBrackets(defs);
    for(int i = 0; i < nd; ++i)
      {
-      payload += StringFormat("DEFER=%llu;%s;%llu;%d;%.8f;%.8f;%.8f;%.8f;%d;%lld\n",
+      payload += StringFormat("DEFER=%llu;%s;%llu;%d;%.8f;%.8f;%.8f;%.8f;%d;%lld;%llu;%lld\n",
                               defs[i].ticket,
                               Kernel_SafePersistText(defs[i].symbol),
                               defs[i].magic,
@@ -142,7 +142,9 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
                               defs[i].sl_at_defer,
                               defs[i].tp_at_defer,
                               defs[i].failures,
-                              (long)defs[i].last_rearm_time);
+                              (long)defs[i].last_rearm_time,
+                              defs[i].position_id,
+                              (long)defs[i].created_time);
      }
    return(payload);
   }
@@ -466,10 +468,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
                continue;
               }
             if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic((ulong)raw_m, magic_base))
-              {
-               skipped_rows++;
                continue;
-              }
             if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0 ||
                !TSB::IsFinite(sl_def) || !TSB::IsFinite(tp_def) || sl_def < 0.0 || tp_def < 0.0)
               {
@@ -488,7 +487,17 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             defs[def_cnt].tp_at_defer     = tp_def;
             defs[def_cnt].failures        = (int)StringToInteger(f[8]);
             defs[def_cnt].last_rearm_time = (datetime)StringToInteger(f[9]);
-            defs[def_cnt].created_time    = now;
+            if(ArraySize(f) >= 12)
+              {
+               const long raw_pid = StringToInteger(f[10]);
+               const long raw_ct  = StringToInteger(f[11]);
+               defs[def_cnt].position_id  = (raw_pid > 0 ? (ulong)raw_pid : 0);
+               defs[def_cnt].created_time = (raw_ct > 0 ? (datetime)raw_ct : now);
+              }
+            else
+              {
+               defs[def_cnt].created_time = now;
+              }
             def_cnt++;
            }
          else

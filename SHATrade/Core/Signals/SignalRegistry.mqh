@@ -5,6 +5,10 @@
 #ifndef SIGNALREGISTRY_MQH
 #define SIGNALREGISTRY_MQH
 
+#ifndef TSB_MAX_REQUIRED_BARS
+#define TSB_MAX_REQUIRED_BARS 5000
+#endif
+
 #include "Signals.types.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
 #include "../Shared/TSB.logger.mqh"
@@ -207,7 +211,8 @@ inline int Signals_FindEntries(const string symbol,
      {
       if(g_entry_blocks[i] == NULL || CheckPointer(g_entry_blocks[i]) == POINTER_INVALID)
          continue;
-      const int req = g_entry_blocks[i].RequiredBars();
+      const int raw_req = g_entry_blocks[i].RequiredBars();
+      const int req     = (raw_req > TSB_MAX_REQUIRED_BARS ? TSB_MAX_REQUIRED_BARS : (raw_req < 0 ? 0 : raw_req));
       if(req > max_bars)
          max_bars = req;
      }
@@ -224,7 +229,8 @@ inline int Signals_FindEntries(const string symbol,
       if(g_entry_blocks[i] == NULL || CheckPointer(g_entry_blocks[i]) == POINTER_INVALID)
          continue;
 
-      const int req = g_entry_blocks[i].RequiredBars();
+      const int raw_req = g_entry_blocks[i].RequiredBars();
+      const int req     = (raw_req > TSB_MAX_REQUIRED_BARS ? TSB_MAX_REQUIRED_BARS : (raw_req < 0 ? 0 : raw_req));
       EntrySignal sig;
       bool fired = false;
 
@@ -269,7 +275,8 @@ inline int Signals_MaxExitRequiredBars()
      {
       if(g_exit_blocks[i] == NULL || CheckPointer(g_exit_blocks[i]) == POINTER_INVALID)
          continue;
-      const int req = g_exit_blocks[i].RequiredBars();
+      const int raw_req = g_exit_blocks[i].RequiredBars();
+      const int req     = (raw_req > TSB_MAX_REQUIRED_BARS ? TSB_MAX_REQUIRED_BARS : (raw_req < 0 ? 0 : raw_req));
       if(req > max_bars)
          max_bars = req;
      }

@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.63"
-#property description "SHATrade v4.6.3 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.64"
+#property description "SHATrade v4.6.4 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -24,11 +24,15 @@ void BuildAMPConfig(AMPFuturesConfig &amp)
    amp.min_margin_per_contract = INP_AMPMinMarginPerCtr;
    amp.use_resting_limit_tp    = INP_AMPUseRestingLimitTP;
    amp.magic_base              = TSB::MagicBase(INP_KernelMagicBase);
+   amp.symbol                  = (INP_KernelSymbol != "" ? INP_KernelSymbol : _Symbol);
+   amp.instance_id             = (INP_InstanceId != "" ? INP_InstanceId
+                                  : ("C" + IntegerToString((long)ChartID()) + "_TF" + IntegerToString((int)Period())));
+   amp.persist_state           = (INP_KernelPersistState && MQLInfoInteger(MQL_TESTER) == 0);
   }
 
 void BuildKernelConfig(KernelConfig &cfg)
   {
-   cfg.Reset();
+   cfg.ResetSafe();
    cfg.symbol                   = INP_KernelSymbol;
    cfg.timeframe                = MT5_ToTimeframe(INP_KernelTimeframe);
    cfg.asset_class              = INP_KernelAssetClass;
@@ -43,7 +47,8 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.start_kill               = INP_KernelStartKill;
    cfg.magic_base               = INP_KernelMagicBase;
    cfg.filter_magic             = INP_KernelFilterMagic;
-   cfg.instance_id              = INP_InstanceId;
+   cfg.instance_id              = (INP_InstanceId != "" ? INP_InstanceId
+                                   : ("C" + IntegerToString((long)ChartID()) + "_TF" + IntegerToString((int)Period())));
 
    cfg.market_cfg.default_bars          = INP_MarketDefaultBars;
    cfg.market_cfg.meta_cache_sec        = INP_MarketMetaCacheSec;
@@ -166,6 +171,8 @@ bool ValidateInputs()
       return(false);
    if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
       return(false);
+   if(INP_ExitMaxHoldBars > 0 && !INP_KernelFilterMagic)
+      return(false);
    if(StringLen(INP_InstanceId) > 32)
       return(false);
    for(int ii = 0; ii < StringLen(INP_InstanceId); ++ii)
@@ -241,7 +248,7 @@ bool ValidateInputs()
       if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt || amp_flt > 960)
          return(false);
      }
-   if(INP_MarketUseEntryCutoff && !INP_AMPEnable)
+   if(INP_MarketUseEntryCutoff && !(INP_AMPEnable && INP_AMPApplyMarginCutoff))
      {
       MarketConfig tmp_mcfg;
       tmp_mcfg.use_session_filter    = INP_MarketUseSessionFilter;
@@ -290,14 +297,14 @@ int OnInit()
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
-      AMP_Unbind(0, false);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
-      AMP_Unbind(0, false);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
@@ -305,15 +312,18 @@ int OnInit()
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
-      AMP_Unbind(0, false);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
 
+   if(INP_KernelClearKillOnStart)
+      Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
+   if(INP_KernelResetTotalDDOnStart)
+      Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
+
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
       Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
-   if(INP_ExitMaxHoldBars > 0 && !INP_KernelFilterMagic)
-      Kernel_Log("MAXHOLD_UNSCOPED_WARN", "msg=INP_KernelFilterMagic_is_false_MaxHoldExit_applies_to_all_positions_on_symbol");
 
    if(cfg.use_timer && cfg.timer_ms > 0)
      {

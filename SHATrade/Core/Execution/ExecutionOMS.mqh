@@ -220,24 +220,38 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       send.price        = is_pending
                           ? norm_pending_px
                           : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
-      double defer_send_sl = 0.0;
-      double defer_send_tp = 0.0;
-      if((defer_sl || defer_tp) && !is_pending && mkt.account_mode != AM_Hedging)
+      double eff_send_sl = (defer_sl ? 0.0 : norm_sl);
+      double eff_send_tp = (defer_tp ? 0.0 : norm_tp);
+      if(!is_pending && mkt.account_mode != AM_Hedging)
         {
-         // V463-20: Preserve existing netting position SL/TP instead of sending 0.0 on deferred scale-in.
+         // V463-20 / V464-05: Preserve existing netting position SL/TP unconditionally on opposite-side
+         // partial reduction (vol < open volume keeps original direction open), and on deferred same-side scale-in.
          for(int pe = 0; pe < pre_count; ++pe)
            {
+            if(pre_open[pe].is_long != is_long && (req.lots + 1e-9) < pre_open[pe].volume)
+              {
+               eff_send_sl = pre_open[pe].sl;
+               eff_send_tp = pre_open[pe].tp;
+               break;
+              }
             if(pre_open[pe].is_long == is_long)
               {
-               if(defer_sl && defer_send_sl <= 0.0 && pre_open[pe].sl > 0.0)
-                  defer_send_sl = pre_open[pe].sl;
-               if(defer_tp && defer_send_tp <= 0.0 && pre_open[pe].tp > 0.0)
-                  defer_send_tp = pre_open[pe].tp;
+               if(defer_sl && eff_send_sl <= 0.0 && pre_open[pe].sl > 0.0)
+                  eff_send_sl = pre_open[pe].sl;
+               else if(!defer_sl && eff_send_sl > 0.0 && pre_open[pe].sl > 0.0)
+                 {
+                  if(is_long && pre_open[pe].sl > eff_send_sl)
+                     eff_send_sl = pre_open[pe].sl;
+                  else if(!is_long && pre_open[pe].sl < eff_send_sl)
+                     eff_send_sl = pre_open[pe].sl;
+                 }
+               if(defer_tp && eff_send_tp <= 0.0 && pre_open[pe].tp > 0.0)
+                  eff_send_tp = pre_open[pe].tp;
               }
            }
         }
-      send.sl           = (defer_sl ? defer_send_sl : norm_sl);
-      send.tp           = (defer_tp ? defer_send_tp : norm_tp);
+      send.sl           = eff_send_sl;
+      send.tp           = eff_send_tp;
       send.deviation    = Exec_DeviationToBrokerPoints(pol.deviation_pts, mkt.meta, pol.distance_unit);
       send.magic        = req.magic;
       send.comment      = req.comment;
@@ -341,6 +355,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          Exec_MarkDirty();
          if(!is_pending && has_bracket)
             Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
+         else if(is_pending)
+            Exec_RecordAsyncOrder(last_res.order_ticket, req.sig.symbol, req.magic, is_long, req.lots);
         }
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d unk=%d msg=%s",
                  req.sig.symbol, TSB::RCToString(report.ret.code), report.ret.last_error,
@@ -362,8 +378,13 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    report.partial_fill = last_res.partial_fill;
    if(last_res.partial_fill)
+     {
+      const double rem_vol = MathMax(0.0, req.lots - report.volume_filled);
+      if(rem_vol > 1e-9)
+         Exec_RecordAsyncOrder(report.order_ticket, req.sig.symbol, req.magic, is_long, rem_vol);
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
+     }
 
    const bool unverified_async = (last_res.accepted_async &&
                                   (report.position_ticket == 0 || report.volume_filled <= 0.0));

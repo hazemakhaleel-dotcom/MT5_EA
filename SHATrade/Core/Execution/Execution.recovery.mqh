@@ -304,8 +304,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
             break;
            }
          MarketSnapshot post_mkt;
-         if(Market_Snapshot(req.sig.symbol, post_mkt) &&
-            Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
+         const bool got_pm = Market_Snapshot(req.sig.symbol, post_mkt);
+         const BracketCheckResult bchk = (got_pm ? Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) : BRK_CHK_INVALID);
+         if(got_pm && bchk == BRK_CHK_OK)
            {
             double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
             // P1-EX3: Never widen an existing protective SL on netting scale-in.
@@ -345,6 +346,37 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
               }
             if(mod.code != RC_RETRYABLE)
                break;
+           }
+         else if(got_pm && bchk == BRK_CHK_DEFER && norm_sl > 0.0 && norm_tp > 0.0 &&
+                 Exec_CheckBracketGeometry(is_long, norm_sl, 0.0, post_mkt) == BRK_CHK_OK)
+           {
+            // Attach protective SL immediately while leaving StopLevel-blocked TP deferred for PM_RearmBrackets.
+            double eff_sl = norm_sl;
+            if(matched_sl > 0.0)
+              {
+               const bool would_widen = (is_long ? (eff_sl < matched_sl - 1e-9) : (eff_sl > matched_sl + 1e-9));
+               if(would_widen)
+                  eff_sl = matched_sl;
+              }
+            const RetInfo mod_sl = Platform_ModifyPosition(pos_ticket, eff_sl, matched_tp);
+            if(mod_sl.code == RC_OK)
+              {
+               PositionInfo ver_sl[];
+               int nver_sl = 0;
+               if(Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, ver_sl, nver_sl))
+                 {
+                  for(int vk = 0; vk < nver_sl; ++vk)
+                    {
+                     if(ver_sl[vk].ticket == pos_ticket || TSB::PositionKey(ver_sl[vk]) == pos_key)
+                       {
+                        if(ver_sl[vk].sl > 0.0 && MathAbs(ver_sl[vk].sl - eff_sl) <= 1e-4)
+                           matched_sl = eff_sl;
+                        break;
+                       }
+                    }
+                 }
+              }
+            break;
            }
          else
            {

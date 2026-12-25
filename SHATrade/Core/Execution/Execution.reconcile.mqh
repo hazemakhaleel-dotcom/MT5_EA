@@ -11,9 +11,10 @@
 #include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
-static PositionInfo    g_oms_positions[];
-static OrderInfo       g_oms_orders[];
-static DeferredBracket g_oms_deferred[];
+static PositionInfo      g_oms_positions[];
+static OrderInfo         g_oms_orders[];
+static DeferredBracket   g_oms_deferred[];
+static PendingAsyncOrder g_oms_async_orders[];
 static ulong           g_oms_deferred_rev      = 0;
 static bool            g_oms_dirty             = true;
 static bool            g_oms_logged_disconnect = false;
@@ -49,9 +50,114 @@ inline void Exec_ClearCache()
    ArrayResize(g_oms_positions, 0);
    ArrayResize(g_oms_orders, 0);
    ArrayResize(g_oms_deferred, 0);
+   ArrayResize(g_oms_async_orders, 0);
    g_oms_deferred_rev++;
    g_oms_dirty             = true;
    g_oms_logged_disconnect = false;
+  }
+
+// V464-16: Record ambiguous pending order or partial-fill residual in bounded async ledger.
+inline void Exec_RecordAsyncOrder(const ulong order_ticket,
+                                  const string symbol,
+                                  const ulong magic,
+                                  const bool is_long,
+                                  const double residual_vol)
+  {
+   if(symbol == "")
+      return;
+   const int n = ArraySize(g_oms_async_orders);
+   if(order_ticket > 0)
+     {
+      for(int i = 0; i < n; ++i)
+        {
+         if(g_oms_async_orders[i].order_ticket == order_ticket)
+           {
+            g_oms_async_orders[i].residual_vol = residual_vol;
+            return;
+           }
+        }
+     }
+   if(n >= 16)
+     {
+      Kernel_Log("ASYNC_LEDGER_CAP_HIT", StringFormat("cap=16 sym=%s ord=%llu", symbol, order_ticket));
+      return;
+     }
+   ArrayResize(g_oms_async_orders, n + 1);
+   g_oms_async_orders[n].Reset();
+   g_oms_async_orders[n].order_ticket = order_ticket;
+   g_oms_async_orders[n].symbol       = symbol;
+   g_oms_async_orders[n].magic        = magic;
+   g_oms_async_orders[n].is_long      = is_long;
+   g_oms_async_orders[n].residual_vol = residual_vol;
+   g_oms_async_orders[n].created_time = Platform_GetServerTime();
+  }
+
+inline int Exec_AsyncOrderCount()
+  {
+   return(ArraySize(g_oms_async_orders));
+  }
+
+inline int Exec_ReconcileAsyncOrders(const OrderInfo &broker_orders[],
+                                     const PositionInfo &broker_pos[])
+  {
+   const int n = ArraySize(g_oms_async_orders);
+   if(n == 0)
+      return(0);
+   const datetime now_t = Platform_GetServerTime();
+   int write = 0;
+   int expired_cnt = 0;
+   for(int i = 0; i < n; ++i)
+     {
+      g_oms_async_orders[i].reconcile_ticks++;
+      bool resolved = false;
+      if(g_oms_async_orders[i].order_ticket > 0)
+        {
+         for(int bo = 0; bo < ArraySize(broker_orders); ++bo)
+           {
+            if(broker_orders[bo].ticket == g_oms_async_orders[i].order_ticket)
+              { resolved = true; break; }
+           }
+         for(int p = 0; !resolved && p < ArraySize(broker_pos); ++p)
+           {
+            if(broker_pos[p].ticket == g_oms_async_orders[i].order_ticket ||
+               broker_pos[p].position_id == g_oms_async_orders[i].order_ticket)
+               resolved = true;
+           }
+        }
+      else
+        {
+         for(int o = 0; o < ArraySize(broker_orders); ++o)
+           {
+            if(broker_orders[o].symbol == g_oms_async_orders[i].symbol &&
+               broker_orders[o].magic == g_oms_async_orders[i].magic)
+              { resolved = true; break; }
+           }
+        }
+      const bool has_clock = (g_oms_async_orders[i].created_time > 0 && now_t > g_oms_async_orders[i].created_time);
+      const bool aged = (has_clock
+                         ? (((long)now_t - (long)g_oms_async_orders[i].created_time) >= 60)
+                         : (g_oms_async_orders[i].reconcile_ticks >= 120));
+      if(resolved)
+        {
+         Kernel_Log("ASYNC_LEDGER_RESOLVED", StringFormat("sym=%s ord=%llu",
+                    g_oms_async_orders[i].symbol, g_oms_async_orders[i].order_ticket));
+         continue;
+        }
+      if(aged)
+        {
+         expired_cnt++;
+         Kernel_Log("ASYNC_LEDGER_EXPIRED", StringFormat("sym=%s ord=%llu vol=%.2f ticks=%d",
+                    g_oms_async_orders[i].symbol, g_oms_async_orders[i].order_ticket,
+                    g_oms_async_orders[i].residual_vol, g_oms_async_orders[i].reconcile_ticks));
+         continue;
+        }
+      if(write != i)
+         g_oms_async_orders[write] = g_oms_async_orders[i];
+      write++;
+     }
+   if(write != n)
+      ArrayResize(g_oms_async_orders, write);
+   return(expired_cnt);
   }
 
 inline void Exec_MarkDirty()
@@ -90,13 +196,17 @@ inline int Exec_FindBrokerOrderIndex(const OrderInfo &orders[], const ulong tick
    return(-1);
   }
 
+// V464-15: Tagged ticket & position_id matching without conflating into a single untagged field.
 inline int Exec_FindDeferredIndex(const ulong ticket, const ulong position_id = 0, const string symbol = "")
   {
    const int n = ArraySize(g_oms_deferred);
    for(int i = 0; i < n; ++i)
      {
-      if((ticket > 0 && g_oms_deferred[i].ticket == ticket) ||
-         (position_id > 0 && g_oms_deferred[i].ticket == position_id))
+      const bool match_ticket = (ticket > 0 && (g_oms_deferred[i].ticket == ticket ||
+                                 (g_oms_deferred[i].position_id > 0 && g_oms_deferred[i].position_id == ticket)));
+      const bool match_posid  = (position_id > 0 && ((g_oms_deferred[i].position_id > 0 && g_oms_deferred[i].position_id == position_id) ||
+                                 g_oms_deferred[i].ticket == position_id));
+      if(match_ticket || match_posid)
         {
          if(symbol != "" && g_oms_deferred[i].symbol != "" && g_oms_deferred[i].symbol != symbol)
             continue;
@@ -104,6 +214,23 @@ inline int Exec_FindDeferredIndex(const ulong ticket, const ulong position_id = 
         }
      }
    return(-1);
+  }
+
+// V464-07: Update sl_at_defer/tp_at_defer after EA's own trail/BE modify so it never masquerades as manual override.
+inline void Exec_SyncDeferredAfterOwnModify(const ulong ticket,
+                                            const ulong position_id,
+                                            const string symbol,
+                                            const double new_sl,
+                                            const double new_tp)
+  {
+   const int didx = Exec_FindDeferredIndex(ticket, position_id, symbol);
+   if(didx < 0)
+      return;
+   if(new_sl > 0.0)
+      g_oms_deferred[didx].sl_at_defer = new_sl;
+   if(new_tp > 0.0)
+      g_oms_deferred[didx].tp_at_defer = new_tp;
+   g_oms_deferred_rev++;
   }
 
 inline int Exec_FindUnresolvedDeferredIndex(const string symbol,
@@ -144,7 +271,7 @@ inline void Exec_RemoveDeferredAt(const int idx)
    g_oms_deferred_rev++;
   }
 
-inline void Exec_PruneDeferred(const PositionInfo &broker[],
+inline bool Exec_PruneDeferred(const PositionInfo &broker[],
                                const string symbol_filter = "",
                                const ulong magic_base = 0,
                                const bool filter_magic = false,
@@ -156,6 +283,7 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[],
    const int nd = ArraySize(g_oms_deferred);
    int write = 0;
    bool mutated = false;
+   bool unresolved_expired_escalate = false;
    const datetime now_t = Platform_GetServerTime();
    for(int i = 0; i < nd; ++i)
      {
@@ -171,9 +299,11 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[],
          continue;
         }
       bool keep = false;
-      if(g_oms_deferred[i].ticket > 0)
+      if(g_oms_deferred[i].ticket > 0 || g_oms_deferred[i].position_id > 0)
         {
-         const int bidx = Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket, g_oms_deferred[i].symbol);
+         int bidx = (g_oms_deferred[i].ticket > 0 ? Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket, g_oms_deferred[i].symbol) : -1);
+         if(bidx < 0 && g_oms_deferred[i].position_id > 0)
+            bidx = Exec_FindCachedPosIndex(broker, g_oms_deferred[i].position_id, g_oms_deferred[i].symbol);
          keep = (bidx >= 0 && (g_oms_deferred[i].symbol == "" || broker[bidx].symbol == g_oms_deferred[i].symbol));
         }
       else
@@ -215,6 +345,7 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[],
               }
             else if(has_unbracketed_match && hard_expired)
               {
+               unresolved_expired_escalate = true;
                Kernel_Log("DEFER_UNRESOLVED_EXPIRED_ESCALATE",
                           StringFormat("sym=%s magic=%llu long=%d ticks=%d",
                                        g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
@@ -243,6 +374,7 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[],
      }
    if(mutated)
       g_oms_deferred_rev++;
+   return(unresolved_expired_escalate);
   }
 
 inline bool Exec_IsBracketSatisfied(const double actual_sl,
@@ -263,8 +395,11 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
       // V463-19: Require protective-side SL when open_price is known so wrong-side/corrupt SL cannot clear defer.
       const bool side_valid      = (open_price <= 0.0 ||
                                     (is_long ? (actual_sl < open_price + tol) : (actual_sl > open_price - tol)));
-      const bool externally_set  = (actual_sl > 0.0 && side_valid && sl_at_defer <= 0.0);
-      const bool externally_mod  = (actual_sl > 0.0 && side_valid && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
+      // V464-07: When an SL already existed at defer, require manual SL edits to tighten (not widen) protection.
+      const bool tight_valid     = (sl_at_defer <= 0.0 ||
+                                    (is_long ? (actual_sl >= sl_at_defer - tol) : (actual_sl <= sl_at_defer + tol)));
+      const bool externally_set  = (actual_sl > 0.0 && side_valid && tight_valid && sl_at_defer <= 0.0);
+      const bool externally_mod  = (actual_sl > 0.0 && side_valid && tight_valid && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
          manual_override = true;
       sl_ok = (matches_desired || externally_set || externally_mod);
@@ -320,13 +455,17 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
       const ulong pkey = TSB::PositionKey(broker[b]);
       const int idx    = cached_idx[b];
 
-      int def_idx = Exec_FindDeferredIndex(pkey, 0, broker[b].symbol);
-      if(def_idx < 0 && broker[b].ticket != pkey)
+      int def_idx = Exec_FindDeferredIndex(broker[b].ticket, broker[b].position_id, broker[b].symbol);
+      if(def_idx >= 0)
         {
-         def_idx = Exec_FindDeferredIndex(broker[b].ticket, 0, broker[b].symbol);
-         if(def_idx >= 0)
+         if(broker[b].position_id > 0 && g_oms_deferred[def_idx].position_id == 0)
            {
-            g_oms_deferred[def_idx].ticket = pkey;
+            g_oms_deferred[def_idx].position_id = broker[b].position_id;
+            g_oms_deferred_rev++;
+           }
+         if(broker[b].ticket > 0 && g_oms_deferred[def_idx].ticket == 0)
+           {
+            g_oms_deferred[def_idx].ticket = broker[b].ticket;
             g_oms_deferred_rev++;
            }
         }
@@ -373,8 +512,9 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
             if(u_idx >= 0)
               {
                def_idx = u_idx;
-               g_oms_deferred[def_idx].ticket   = pkey;
-               g_oms_deferred[def_idx].failures = 0;
+               g_oms_deferred[def_idx].ticket      = broker[b].ticket;
+               g_oms_deferred[def_idx].position_id = broker[b].position_id;
+               g_oms_deferred[def_idx].failures    = 0;
                g_oms_deferred_rev++;
               }
            }
@@ -433,18 +573,29 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
         }
      }
 
-   Exec_PruneDeferred(broker, symbol_filter, magic_base, filter_magic, use_explicit_scope);
+   if(Exec_PruneDeferred(broker, symbol_filter, magic_base, filter_magic, use_explicit_scope))
+      rep.unresolved_expired = true;
 
    ArrayResize(cache, b_count);
    for(int i = 0; i < b_count; ++i)
       cache[i] = next[i];
 
+   const string eff_sym_u = (use_explicit_scope ? symbol_filter : g_exec_symbol_filter);
+   const ulong  eff_mag_u = (use_explicit_scope ? magic_base    : g_exec_magic_base);
+   const bool   eff_flt_u = (use_explicit_scope ? filter_magic  : g_exec_filter_magic);
    int unres_cnt = 0;
    for(int d = 0; d < ArraySize(g_oms_deferred); ++d)
-      if(g_oms_deferred[d].ticket == 0)
+     {
+      if(g_oms_deferred[d].ticket != 0)
+         continue;
+      const bool in_sym = (eff_sym_u == "" || g_oms_deferred[d].symbol == "" || g_oms_deferred[d].symbol == eff_sym_u);
+      const bool in_mag = (!eff_flt_u || eff_mag_u == 0 || g_oms_deferred[d].magic == 0 || TSB::IsOwnedMagic(g_oms_deferred[d].magic, eff_mag_u));
+      if(in_sym && in_mag)
          unres_cnt++;
+     }
    rep.open_positions = b_count;
-   rep.healed         = (rep.error_count == 0 && unres_cnt == 0);
+   rep.healed         = (rep.error_count == 0 && unres_cnt == 0 && !rep.unresolved_expired);
+   rep.clean_sync     = (rep.healed && rep.adopted == 0 && rep.purged == 0 && rep.sltp_synced == 0);
   }
 
 // Pure diff for pending orders.
@@ -479,6 +630,7 @@ inline void Exec_ReconcileOrdersDiff(OrderInfo &cache[],
 
    rep.open_orders = b_count;
    rep.healed      = (rep.healed && rep.error_count == 0);
+   rep.clean_sync  = (rep.clean_sync && rep.healed && rep.adopted == 0 && rep.purged == 0);
   }
 
 inline int Exec_GetCachedPositions(const string symbol_filter, PositionInfo &out[])

@@ -272,6 +272,17 @@ inline int StringFind(const string& s, const string& match, int start_pos = 0) {
     size_t p = s.find(match, static_cast<size_t>(start_pos));
     return (p == string::npos ? -1 : static_cast<int>(p));
 }
+inline int StringTrimLeft(string& s) {
+    size_t i = 0;
+    while(i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+    if(i > 0) s.erase(0, i);
+    return (int)i;
+}
+inline int StringTrimRight(string& s) {
+    size_t n = 0;
+    while(!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) { s.pop_back(); ++n; }
+    return (int)n;
+}
 inline int StringSplit(const string& s, unsigned short sep, MqlArray<string>& out) {
     out.resize(0);
     if (s.empty()) return 0;
@@ -442,6 +453,7 @@ struct MockEnv {
     bool use_day_sessions = false;
     std::map<int, std::vector<std::pair<long, long>>> day_sessions;
     long ping_us = 15000;
+    long chart_id = 10001;
     double partial_fill_ratio = 1.0;
     double limit_partial_fill_ratio = 1.0;
     bool sim_netting = false;
@@ -451,6 +463,7 @@ struct MockEnv {
     bool sim_async_modify_once = false;
     bool sim_async_close_once = false;
     bool sim_async_cancel_once = false;
+    int  sim_async_delay_polls = 0;
     bool sim_enforce_margin = false;
     bool sim_enforce_stop_level_on_entry = false;
     int  sim_broker_tz_offset_min = 0;
@@ -548,6 +561,7 @@ inline int PeriodSeconds(ENUM_TIMEFRAMES tf) {
 }
 #define _Symbol (g_env().chart_symbol)
 inline ENUM_TIMEFRAMES Period() { return g_env().chart_tf; }
+inline long ChartID() { return g_env().chart_id; }
 inline void ResetLastError() { g_env().last_error = 0; }
 inline int GetLastError() { return g_env().last_error; }
 inline datetime TimeCurrent() { return g_env().server_time; }
@@ -910,6 +924,7 @@ inline bool OrderCalcMargin(ENUM_ORDER_TYPE t, const string& sym, double vol, do
 inline void sim_close_position_at(size_t idx, double close_px, ulong close_magic);
 
 inline void sim_release_async_fills() {
+    if (g_env().sim_async_delay_polls > 0) { g_env().sim_async_delay_polls--; return; }
     if (!g_env().pending_async_fills.empty()) {
         for (const auto& p : g_env().pending_async_fills) g_env().positions.push_back(p);
         g_env().pending_async_fills.clear();

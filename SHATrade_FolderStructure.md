@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v4.6.3 — Two-Bucket Platform-Isolated Multi-Asset Layout)
+# SHATrade — Folder Structure (v4.6.4 — Two-Bucket Platform-Isolated Multi-Asset Layout)
 
 ```text
 SHATrade/
@@ -50,7 +50,7 @@ SHATrade/
 │  └─ Kernel/                          # Layer 5: platform-neutral control plane
 │     ├─ Kernel.types.mqh              # KernelConfig, KernelContext, Kernel_ApplyAssetClassProfile
 │     ├─ Kernel.stateio.mqh            # Dirty-gated state save/restore (rev counters, serialize count)
-│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 64-deal ring
+│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 256-deal ring
 │
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
@@ -63,9 +63,9 @@ SHATrade/
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 94 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
+│     ├─ Inputs.mqh                    # 96 MT5 inputs (6 "HH:MM" Market strings + 8 AMP + 2 recovery inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.63, parses HH:MM strings, INP_InstanceId, OnDeinit TP sweep)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.64, parses HH:MM strings, INP_InstanceId, OnDeinit TP sweep)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
@@ -74,7 +74,8 @@ SHATrade/
 │  ├─ config/                          # Optional external configs
 │  └─ exports/                         # Optional tester exports
 │
-└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 150 checks)
+└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts + TestHarness.mqh, 150 checks)
+   ├─ TestHarness.mqh                  # Shared live-chart-safe test assertion harness
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
@@ -83,7 +84,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 94/94 ResetEnv parity + 6 scripts + 148 E2E + 11 BTs (366 checks)
+├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 96/96 ResetEnv parity + 6 scripts + 159 E2E + 11 BTs (377 checks)
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv
@@ -102,7 +103,6 @@ flowchart LR
     STRAT --> CORE_S["Core/Shared, MarketPlatform, Signals"]
     AMT5 --> PORT["Core/Platform + Core/Shared/TSB.persistence"]
     AMP --> PORT
-    AMP --> ST["Core/State"]
     K --> L4["Core/Portfolio & PositionManager (L4)"]
     K --> L3["Core/Signals, Risk & Execution (L3)"]
     L3 -. Risk cached meta .-> L2

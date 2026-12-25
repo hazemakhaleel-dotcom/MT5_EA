@@ -471,7 +471,7 @@ inline bool PM_Step(const string symbol,
       return(false);
 
    // Only suppress forced close/cancel spam when broker explicitly reports session closed.
-   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
+   const bool broker_closed = (mkt.meta.point > 0.0 && mkt.broker_session_known && !mkt.broker_session_open);
 
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(State_IsKillActive())
@@ -728,6 +728,9 @@ inline bool PM_Step(const string symbol,
          RetInfo mod_ret = Exec_AttachOrModify(positions[i].ticket, positions[i].symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
+            // V464-07: Sync deferred baseline before reconcile so own trail/BE move never triggers manual_override.
+            Exec_SyncDeferredAfterOwnModify(positions[i].ticket, positions[i].position_id,
+                                            positions[i].symbol, dec.new_sl, dec.new_tp);
             const ulong pkey_t = TSB::PositionKey(positions[i]);
             ReconcileReport rep;
             const bool recon_ok = Exec_Reconcile(rep);

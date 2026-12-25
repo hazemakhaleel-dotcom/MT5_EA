@@ -505,11 +505,12 @@ inline bool Exec_Reconcile(ReconcileReport &out,
 
    if(ArraySize(broker_pos) == 0 && ArraySize(broker_ord) == 0 &&
       ArraySize(g_oms_positions) == 0 && ArraySize(g_oms_orders) == 0 &&
-      ArraySize(g_oms_deferred) == 0)
+      ArraySize(g_oms_deferred) == 0 && ArraySize(g_oms_async_orders) == 0)
      {
-      g_oms_dirty = false;
-      out.healed  = true;
-      out.notes   = "pos=0 ord=0 adopted=0 purged=0 synced=0";
+      g_oms_dirty    = false;
+      out.healed     = true;
+      out.clean_sync = true;
+      out.notes      = "pos=0 ord=0 adopted=0 purged=0 synced=0";
       State_RecordReconcile(0, true);
       return(true);
      }
@@ -517,10 +518,26 @@ inline bool Exec_Reconcile(ReconcileReport &out,
    const bool was_dirty = g_oms_dirty;
    Exec_ReconcileDiff(g_oms_positions, broker_pos, out, symbol_filter, magic_base, filter_magic, true);
    Exec_ReconcileOrdersDiff(g_oms_orders, broker_ord, out);
+   const int async_expired = Exec_ReconcileAsyncOrders(broker_ord, broker_pos);
+   if(async_expired > 0)
+     {
+      out.mismatches += async_expired;
+      out.healed     = false;
+      out.clean_sync = false;
+      State_AddHealth(HF_ReconcileMismatch);
+      State_RecordError(RetMake(RC_FATAL, 0, "ASYNC_LEDGER_EXPIRED"));
+     }
    out.notes = StringFormat("pos=%d ord=%d adopted=%d purged=%d synced=%d unres=%d",
                             out.open_positions, out.open_orders,
                             out.adopted, out.purged, out.sltp_synced, Exec_UnresolvedDeferredCount());
    g_oms_dirty = false;
+
+   // V464-06: Fail closed into Kill if a live unbracketed unresolved deferred entry hit the hard ceiling.
+   if(out.unresolved_expired)
+     {
+      State_AddHealth(HF_ReconcileMismatch);
+      State_SetKill(true, "DEFER_UNRESOLVED_EXPIRED");
+     }
 
    State_RecordReconcile(out.mismatches, out.healed);
    if((!was_dirty && out.mismatches > 0) || !out.healed)

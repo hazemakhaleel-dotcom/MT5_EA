@@ -133,6 +133,7 @@ struct ExecReport
 struct DeferredBracket
   {
    ulong    ticket;
+   ulong    position_id;
    string   symbol;
    ulong    magic;
    bool     is_long;
@@ -153,6 +154,7 @@ struct DeferredBracket
    void Reset()
      {
       ticket          = 0;
+      position_id     = 0;
       symbol          = "";
       magic           = 0;
       is_long         = false;
@@ -176,7 +178,9 @@ struct ReconcileReport
    int    sltp_synced;
    int    mismatches;
    int    error_count;
-   bool   healed;          // true when reconcile completed with zero unresolved errors (clean or auto-healed)
+   bool   healed;             // true when reconcile completed with zero unresolved errors (clean or auto-healed)
+   bool   clean_sync;         // true only when healed AND adopted==0 && purged==0 && sltp_synced==0 (V464-15)
+   bool   unresolved_expired; // true when a live unbracketed unresolved deferred entry hit the hard ceiling (V464-06)
    string notes;
 
    ReconcileReport()
@@ -186,15 +190,45 @@ struct ReconcileReport
 
    void Reset()
      {
-      open_positions = 0;
-      open_orders    = 0;
-      adopted        = 0;
-      purged         = 0;
-      sltp_synced    = 0;
-      mismatches     = 0;
-      error_count    = 0;
-      healed         = true;
-      notes          = "";
+      open_positions     = 0;
+      open_orders        = 0;
+      adopted            = 0;
+      purged             = 0;
+      sltp_synced        = 0;
+      mismatches         = 0;
+      error_count        = 0;
+      healed             = true;
+      clean_sync         = true;
+      unresolved_expired = false;
+      notes              = "";
+     }
+  };
+
+// V464-16: Bounded ledger for ambiguous pending orders and partial-fill residuals.
+struct PendingAsyncOrder
+  {
+   ulong    order_ticket;
+   string   symbol;
+   ulong    magic;
+   bool     is_long;
+   double   residual_vol;
+   datetime created_time;
+   int      reconcile_ticks;
+
+   PendingAsyncOrder()
+     {
+      Reset();
+     }
+
+   void Reset()
+     {
+      order_ticket    = 0;
+      symbol          = "";
+      magic           = 0;
+      is_long         = false;
+      residual_vol    = 0.0;
+      created_time    = 0;
+      reconcile_ticks = 0;
      }
   };
 

@@ -26,7 +26,10 @@ static string        g_kernel_last_gate_reason    = "";
 static bool          g_kernel_latency_high_logged = false;
 static datetime      g_kernel_last_entry_bar      = 0;
 static datetime      g_kernel_no_reentry_bar      = 0;
-static ulong         g_kernel_seen_deals[64];
+#ifndef TSB_SEEN_DEALS_CAP
+#define TSB_SEEN_DEALS_CAP 256
+#endif
+static ulong         g_kernel_seen_deals[TSB_SEEN_DEALS_CAP];
 static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
@@ -35,7 +38,7 @@ static bool          g_kernel_state_corrupt       = false;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
-   for(int i = 0; i < 64; ++i)
+   for(int i = 0; i < TSB_SEEN_DEALS_CAP; ++i)
      {
       if(g_kernel_seen_deals[i] == deal_ticket)
          return(true);
@@ -46,7 +49,7 @@ inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
 inline void Kernel_MarkSeenDeal(const ulong deal_ticket)
   {
    g_kernel_seen_deals[g_kernel_seen_deal_head] = deal_ticket;
-   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 64;
+   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % TSB_SEEN_DEALS_CAP;
   }
 
 inline ulong Kernel_MagicBase()
@@ -212,7 +215,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_last_entry_bar      = 0;
    g_kernel_no_reentry_bar      = 0;
    g_kernel_seen_deal_head      = 0;
-   for(int i = 0; i < 64; ++i)
+   for(int i = 0; i < TSB_SEEN_DEALS_CAP; ++i)
       g_kernel_seen_deals[i] = 0;
    Kernel_ResetStateSaveCache();
    ArrayResize(g_kernel_retry_signals, 0);
@@ -377,9 +380,11 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    State_MaybeLogTelemetry(server_now);
 
    // 4. Gate Pass A (before PM): Kill flattens scoped exposure with backoff when online & session open.
-   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
+   const bool broker_closed = (mkt.meta.point > 0.0 && mkt.broker_session_known && !mkt.broker_session_open);
    if(State_IsKillActive())
      {
+      // V464-25: Keep PM position tracks pruned during Kill without running strategy entries or trailing.
+      PM_PruneTracks();
       if(!State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled) && !broker_closed)
         {
          if(Exec_HasOpenExposure(sym))
@@ -497,10 +502,16 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          if(pm_res.reverse_signals[ri].side == ES_Long || pm_res.reverse_signals[ri].side == ES_Short)
            {
             EntrySignal rev_sig = pm_res.reverse_signals[ri];
-            if(rev_sig.magic > 0 && g_kernel_cfg.magic_base > 0 && !TSB::IsOwnedMagic(rev_sig.magic, g_kernel_cfg.magic_base))
+            // V464-22: Reject unowned reverse magic AND stamp owned magic_base when magic == 0.
+            if(g_kernel_cfg.magic_base > 0)
               {
-               Kernel_Log("KERNEL_UNOWNED_REV_MAGIC", StringFormat("sym=%s magic=%llu", rev_sig.symbol, rev_sig.magic));
-               rev_sig.magic = 0;
+               if(rev_sig.magic == 0)
+                  rev_sig.magic = TSB::MagicBase(g_kernel_cfg.magic_base);
+               else if(!TSB::IsOwnedMagic(rev_sig.magic, g_kernel_cfg.magic_base))
+                 {
+                  Kernel_Log("KERNEL_UNOWNED_REV_MAGIC", StringFormat("sym=%s magic=%llu", rev_sig.symbol, rev_sig.magic));
+                  continue;
+                 }
               }
             Kernel_MergeSignal(signals, sig_count, rev_sig);
            }
@@ -526,6 +537,20 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                rs.sl_price = TSB::NormalizePrice(r_long ? (live_px - sl_dist) : (live_px + sl_dist), mkt.meta.tick_size, mkt.meta.digits);
             if(tp_dist > 0.0)
                rs.tp_price = TSB::NormalizePrice(r_long ? (live_px + tp_dist) : (live_px - tp_dist), mkt.meta.tick_size, mkt.meta.digits);
+           }
+         else if(rs.order_kind != OK_Market && rs.entry_price > 0.0 && (rs.side == ES_Long || rs.side == ES_Short))
+           {
+            // V464-27: Drop stale non-market retry if TTL elapsed or live price crossed pending trigger.
+            const bool ttl_expired = (rs.ttl_sec > 0 && g_kernel_retry_bar > 0 && server_now > g_kernel_retry_bar &&
+                                      ((long)server_now - (long)g_kernel_retry_bar) > rs.ttl_sec);
+            const bool r_long      = (rs.side == ES_Long);
+            const bool crossed_lim = (rs.order_kind == OK_Limit && (r_long ? (rs.entry_price >= mkt.ask) : (rs.entry_price <= mkt.bid)));
+            const bool crossed_stp = (rs.order_kind == OK_Stop  && (r_long ? (rs.entry_price <= mkt.ask) : (rs.entry_price >= mkt.bid)));
+            if(ttl_expired || crossed_lim || crossed_stp)
+              {
+               Kernel_Log("KERNEL_RETRY_DROPPED_STALE", StringFormat("sym=%s kind=%d px=%.5f", rs.symbol, (int)rs.order_kind, rs.entry_price));
+               continue;
+              }
            }
          Kernel_MergeSignal(signals, sig_count, rs, false);
         }

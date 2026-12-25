@@ -84,6 +84,20 @@ struct KernelConfig
       exec_pol.Reset();
       pm_cfg.Reset();
      }
+
+   // V464-14: Production-safe Core defaults matching Inputs.mqh safety posture.
+   void ResetSafe()
+     {
+      Reset();
+      persist_state               = true;
+      start_paused                = true;
+      risk_per_trade_pct          = 0.5;
+      portfolio_max_open_risk_pct = 2.0;
+      state_cfg.max_daily_dd_pct  = 3.0;
+      state_cfg.kill_on_daily_dd  = true;
+      state_cfg.kill_on_total_dd  = true;
+      exec_pol.allow_deferred_sl  = false;
+     }
   };
 
 struct KernelContext

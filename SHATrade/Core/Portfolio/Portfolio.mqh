@@ -144,13 +144,15 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
       int best = i;
       for(int j = i + 1; j < n; ++j)
         {
+         const int sj    = (intents[order[j]].sig.strength_0_100 < 0 ? 0 : (intents[order[j]].sig.strength_0_100 > 100 ? 100 : intents[order[j]].sig.strength_0_100));
+         const int sbest = (intents[order[best]].sig.strength_0_100 < 0 ? 0 : (intents[order[best]].sig.strength_0_100 > 100 ? 100 : intents[order[best]].sig.strength_0_100));
          bool better = false;
-         if(intents[order[j]].sig.strength_0_100 > intents[order[best]].sig.strength_0_100)
+         if(sj > sbest)
             better = true;
-         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
+         else if(sj == sbest &&
                  intents[order[j]].sizing.rr > intents[order[best]].sizing.rr + 1e-12)
             better = true;
-         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
+         else if(sj == sbest &&
                  MathAbs(intents[order[j]].sizing.rr - intents[order[best]].sizing.rr) <= 1e-12 &&
                  order[j] < order[best])
             better = true;
@@ -269,7 +271,8 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
          const bool wrong_side_sl = (TSB::IsFinite(iep) && iep > 0.0 &&
                                      ((intents[idx].sig.side == ES_Long && isl >= iep) ||
                                       (intents[idx].sig.side == ES_Short && isl <= iep)));
-         if(!TSB::IsFinite(isl) || isl <= 0.0 || !TSB::IsFinite(iep) || wrong_side_sl || intents[idx].sizing.risk_amount <= 0.0)
+         if(!TSB::IsFinite(isl) || isl <= 0.0 || !TSB::IsFinite(iep) || wrong_side_sl ||
+            !TSB::IsFinite(intents[idx].sizing.risk_amount) || intents[idx].sizing.risk_amount <= 0.0)
            {
             Kernel_Log("PORTFOLIO_SKIP", StringFormat("sym=%s reason=UNPROTECTED_INTENT_SL", intents[idx].sig.symbol));
             pruned_count++;

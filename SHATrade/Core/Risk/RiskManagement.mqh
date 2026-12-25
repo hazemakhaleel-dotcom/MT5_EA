@@ -548,8 +548,9 @@ inline int Risk_BuildIntents(const RiskContext &rc,
 
       if(live_rc.max_margin_usage_pct > 0.0 && margin_used > 0.0)
         {
-         live_rc.margin_free = MathMax(0.0, live_rc.margin_free - margin_used);
+         // V464-26: Track remaining margin budget cleanly without redundant double-decrement.
          remaining_budget    = MathMax(0.0, remaining_budget - margin_used);
+         live_rc.margin_free = MathMax(0.0, live_rc.margin_free - margin_used);
         }
 
       out_intents[count].Reset();

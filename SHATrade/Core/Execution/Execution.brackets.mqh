@@ -142,7 +142,8 @@ inline bool Exec_ValidatePendingOrder(const EntrySide side,
 inline bool Exec_ValidateModifyFreeze(const bool is_long,
                                       const double current_sl,
                                       const double current_tp,
-                                      const MarketSnapshot &mkt)
+                                      const MarketSnapshot &mkt,
+                                      const bool check_tp = true)
   {
    if(mkt.meta.freeze_level_pts <= 0)
       return(true);
@@ -158,14 +159,14 @@ inline bool Exec_ValidateModifyFreeze(const bool is_long,
      {
       if(current_sl > 0.0 && ((mkt.bid - current_sl) + eps) < freeze_dist)
          return(false);
-      if(current_tp > 0.0 && ((current_tp - mkt.bid) + eps) < freeze_dist)
+      if(check_tp && current_tp > 0.0 && ((current_tp - mkt.bid) + eps) < freeze_dist)
          return(false);
      }
    else
      {
       if(current_sl > 0.0 && ((current_sl - mkt.ask) + eps) < freeze_dist)
          return(false);
-      if(current_tp > 0.0 && ((mkt.ask - current_tp) + eps) < freeze_dist)
+      if(check_tp && current_tp > 0.0 && ((mkt.ask - current_tp) + eps) < freeze_dist)
          return(false);
      }
 

@@ -103,14 +103,18 @@ namespace TSB
       return(meta.point > 0.0 ? meta.point : meta.tick_size);
      }
 
-   // Series-ordered bars[] (bars[0] = newest, bars[n-1] = oldest).
-   inline double CalcEMA(const Bar &bars[], const int period, const int shift)
+   // Shared bounded-seed EMA runner for CalcEMA and CalcEMAPair (V464-19).
+   inline bool CalcEMARun(const Bar &bars[], const int period, const int target_shift,
+                          const bool want_prev, double &ema_out, double &prev_out)
      {
-      const int size = ArraySize(bars);
-      if(period <= 0 || shift < 0 || size < shift + period)
-         return(0.0);
+      ema_out  = 0.0;
+      prev_out = 0.0;
+      const int size      = ArraySize(bars);
+      const int min_shift = (want_prev ? (target_shift + 1) : target_shift);
+      if(period <= 0 || target_shift < 0 || size < min_shift + period)
+         return(false);
 
-      const int max_win    = shift + MathMax(period * 5 + 10, 100);
+      const int max_win    = min_shift + MathMax(period * 5 + 10, 100);
       const int eff_size   = (size > max_win ? max_win : size);
       const int seed_start = eff_size - period;
       double sum = 0.0;
@@ -119,41 +123,32 @@ namespace TSB
 
       double ema = sum / (double)period;
       const double alpha = 2.0 / ((double)period + 1.0);
-      for(int i = seed_start - 1; i >= shift; --i)
+      if(want_prev && seed_start == target_shift + 1)
+         prev_out = ema;
+      for(int i = seed_start - 1; i >= target_shift; --i)
+        {
          ema = (bars[i].close * alpha) + (ema * (1.0 - alpha));
+         if(want_prev && i == target_shift + 1)
+            prev_out = ema;
+        }
 
+      ema_out = ema;
+      return(true);
+     }
+
+   // Series-ordered bars[] (bars[0] = newest, bars[n-1] = oldest).
+   inline double CalcEMA(const Bar &bars[], const int period, const int shift)
+     {
+      double ema = 0.0, dummy = 0.0;
+      if(!CalcEMARun(bars, period, shift, false, ema, dummy))
+         return(0.0);
       return(ema);
      }
 
    // Single-pass EMA computation for shift=1 and shift=2 with bounded seed depth.
    inline bool CalcEMAPair(const Bar &bars[], const int period, double &ema1_out, double &ema2_out)
      {
-      ema1_out = 0.0;
-      ema2_out = 0.0;
-      const int size = ArraySize(bars);
-      if(period <= 0 || size < 2 + period)
-         return(false);
-
-      const int max_win    = 2 + MathMax(period * 5 + 10, 100);
-      const int eff_size   = (size > max_win ? max_win : size);
-      const int seed_start = eff_size - period;
-      double sum = 0.0;
-      for(int i = seed_start; i < eff_size; ++i)
-         sum += bars[i].close;
-
-      double ema = sum / (double)period;
-      const double alpha = 2.0 / ((double)period + 1.0);
-      if(seed_start == 2)
-         ema2_out = ema;
-      for(int i = seed_start - 1; i >= 1; --i)
-        {
-         ema = (bars[i].close * alpha) + (ema * (1.0 - alpha));
-         if(i == 2)
-            ema2_out = ema;
-        }
-
-      ema1_out = ema;
-      return(true);
+      return(CalcEMARun(bars, period, 1, true, ema1_out, ema2_out));
      }
 
    // Wilder ATR on series-ordered bars[] (bars[0] = newest, bars[n-1] = oldest).

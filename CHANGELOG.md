@@ -1,5 +1,29 @@
 # Changelog
 
+## v4.6.4 (2026-12-25)
+### Security, Execution, AMP & Architecture Hardening (31-Issue Deep Audit Remediation)
+- **Operator Recovery & Safe Lifecycle (`V464-01`, `V464-02`, `V464-08`, `V464-14`, `V464-17`, `V464-21`):**
+  - Added one-shot `INP_KernelClearKillOnStart` and `INP_KernelResetTotalDDOnStart` inputs (`96` total inputs) to clear latched Kill / AMP reverse-suspect halt or persisted Total DD high-water mark on restart without manual `.dat` editing.
+  - Disabled AMP (`m_cfg.enabled == false`) no longer blocks `SendOrder` on a prior `m_reverse_suspect_halt`.
+  - `Main.mq5` `OnInit()` failure paths now call `AMP_Unbind(TSB::MagicBase(cfg.magic_base), true)` to sweep owned resting TPs on failed init.
+  - `BuildKernelConfig` now starts from `KernelConfig::ResetSafe()` (`start_paused = true`) and auto-derives `cfg.instance_id` from `ChartID()` + `Period()` when `INP_InstanceId` is blank, eliminating multi-chart state file collisions.
+  - `ValidateInputs()` now rejects `INP_ExitMaxHoldBars > 0 && !INP_KernelFilterMagic`.
+- **AMP Resting-Limit TP Hardening (`V464-03`, `V464-04`, `V464-10`, `V464-11`, `V464-12`, `V464-13`, `V464-30`):**
+  - Added `not_before_ts` cooldown on `AMPPendingTPRearm` for async closes (`+5s`) and post-close `!LastReadOk()` (`+3s`) so `MaintainBroker` does not race close settlement.
+  - Unresolved `pos_key == 0` async entries now queue a pending TP record that resolves automatically in `MaintainBroker`; cap-64 overflow now logs `AMP_TP_TABLE_FULL` and fails closed (`m_reverse_suspect_halt = true`).
+  - Added bounded 15s `m_reverse_watch[]` after `RC_SKIPPED` TP cancels to detect late-registering opposite fills and latch `m_reverse_suspect_halt`.
+  - Persisted `m_active_tp` / `m_pending_tp` (including `order_ticket`) via `StateStore_*` across restarts, with order-ticket fallback recognition when brokers strip/truncate `"AMP_TP|"` comments.
+  - Tracked session reopen edge (`m_was_mutable`) and added `GetOpenPositions` fast-path skipping redundant `GetOpenOrders` scans when zero resting TPs are active or observed.
+- **OMS, Reconcile, PositionManager, Market & Kernel (`V464-05..07`, `V464-09`, `V464-15`, `V464-16`, `V464-18`, `V464-19`, `V464-22`, `V464-25..27`):**
+  - Unconditionally preserved existing netting SL/TP on opposite-side partial reductions (`req.lots < pre_open[pe].volume`).
+  - Escalated unresolved deferred bracket hard-ceiling expiry (`rep.unresolved_expired`) to `HF_ReconcileMismatch` + Kill (`DEFER_UNRESOLVED_EXPIRED`), added `rep.clean_sync`, and added `PendingAsyncOrder` tracking (`Exec_RecordAsyncOrder` / `Exec_ReconcileAsyncOrders`).
+  - Synced deferred `sl_at_defer` after own `PM` trailing modifies (`Exec_SyncDeferredAfterOwnModify`), required manual SL edits to tighten when `sl_at_defer > 0`, and passed `check_tp = false` to `Exec_ValidateModifyFreeze` for SL-only trailing.
+  - Upgraded `Market_GetBrokerSessionOpen` to fail closed (`false`, `out_known = false`) on adapter read failure while keeping forced exits enabled via `broker_session_known`.
+  - Extracted shared `CalcEMARun`, capped `RequiredBars()` at `5000`, clamped `Portfolio` `strength_0_100` to `[0, 100]` and guarded non-finite `risk_amount`, pruned `PM` tracks during Gate Pass A Kill, stamped owned magic on reverse entries when `magic == 0`, and dropped stale crossed non-market retry signals.
+- **Verification & Residual-Risk Dual Ledger (`V464-20`, `V464-23`, `V464-28`, `V464-29`, `V464-31`):**
+  - Upgraded static `ResetEnv()` gate to enforce **100% two-way name AND default-value parity (`96/96`)**, added `E2E-149..159` (including aggregate multi-asset backtest floor assertions and cold-start adversarial regressions), and locked zero-slack `MIN_EXPECTED_CHECKS = 377` (`377/377 PASS`).
+  - Documented accepted platform/external residual risks in `SECURITY.md` (`V464-10` MT5 non-atomic Limit TP race, `V464-12` closed-session orphan sweep latency, `V464-28` Windows `MetaEditor64` compile gate).
+
 ## v4.6.3 (2026-12-24)
 - **Full 50-Issue Deep-Audit Remediation (`V463-01`..`V463-50`)**:
   - **Persistence & Multi-Chart Isolation**: Added `IStateStore::Exists(key)` so existing-but-unreadable state files return `SLS_CORRUPT` (`STATE_LOAD_IO_FAIL`) instead of `SLS_MISSING` (`V463-02`); wired `INP_InstanceId` in `Inputs.mqh`, `Main.mq5`, and `presets/*.set` (`V463-03`); hardened empty-fallback and migration-save error handling (`V463-49`).

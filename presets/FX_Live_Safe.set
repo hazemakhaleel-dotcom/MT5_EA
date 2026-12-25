@@ -1,8 +1,10 @@
-; SHATrade v4.6.3 — FX Live Safe Profile
+; SHATrade v4.6.4 — FX Live Safe Profile
 ; Starts paused by default; set INP_KernelStartPaused=false after verifying chart/symbol/magic.
 INP_KernelAssetClass=1
 INP_KernelDistanceUnit=1
 INP_KernelStartPaused=true
+INP_KernelClearKillOnStart=false
+INP_KernelResetTotalDDOnStart=false
 INP_KernelPersistState=true
 INP_KernelMagicBase=900000
 INP_KernelFilterMagic=true

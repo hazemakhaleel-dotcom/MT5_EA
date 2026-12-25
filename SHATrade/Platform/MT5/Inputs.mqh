@@ -19,6 +19,8 @@ input bool             INP_KernelLogToFile         = false;          // Mirror l
 input bool             INP_KernelPersistState      = true;           // Persist latches & tracks to state/*.dat
 input bool             INP_KernelStartPaused       = true;           // Start paused (safe live default)
 input bool             INP_KernelStartKill         = false;          // Start with Kill switch active
+input bool             INP_KernelClearKillOnStart  = false;          // One-shot clear latched Kill & broker halt on start
+input bool             INP_KernelResetTotalDDOnStart = false;        // One-shot reset persisted total DD high-water mark
 input ulong            INP_KernelMagicBase         = 900000;         // Magic base (span=100 per chart)
 input bool             INP_KernelFilterMagic       = true;           // Manage only EA magic trades
 input string           INP_InstanceId              = "";             // Optional chart instance ID (isolates state file)
