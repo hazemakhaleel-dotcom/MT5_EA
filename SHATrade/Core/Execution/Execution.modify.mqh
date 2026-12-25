@@ -409,14 +409,17 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
    if(g_exec_filter_magic && g_exec_magic_base > 0)
      {
       bool ord_verified = false;
-      for(int c = 0; c < ArraySize(g_oms_orders); ++c)
+      if(!g_oms_dirty)
         {
-         if(g_oms_orders[c].ticket == ticket)
+         for(int c = 0; c < ArraySize(g_oms_orders); ++c)
            {
-            if(!TSB::IsOwnedMagic(g_oms_orders[c].magic, g_exec_magic_base))
-               return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
-            ord_verified = true;
-            break;
+            if(g_oms_orders[c].ticket == ticket)
+              {
+               if(!TSB::IsOwnedMagic(g_oms_orders[c].magic, g_exec_magic_base))
+                  return(RetMake(RC_FATAL, 0, "ORDER_OWNERSHIP_MISMATCH"));
+               ord_verified = true;
+               break;
+              }
            }
         }
       if(!ord_verified)
@@ -438,7 +441,7 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
               }
            }
          if(!found_ord)
-            return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "ORDER_NOT_FOUND"));
+            return(RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND"));
         }
      }
 
@@ -474,6 +477,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
       out.open_orders    = ArraySize(g_oms_orders);
       out.error_count    = 1;
       out.healed         = false;
+      out.clean_sync     = false;
       out.notes          = "DISCONNECTED_CACHE_PRESERVED";
       State_RecordReconcile(out.mismatches, out.healed);
       if(!g_oms_logged_disconnect)
@@ -497,6 +501,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
       out.open_orders    = ArraySize(g_oms_orders);
       out.error_count    = 1;
       out.healed         = false;
+      out.clean_sync     = false;
       out.notes          = "BROKER_READ_FAILED_CACHE_PRESERVED";
       State_RecordReconcile(out.mismatches, out.healed);
       Kernel_Log("RECON_MISMATCH", out.notes);

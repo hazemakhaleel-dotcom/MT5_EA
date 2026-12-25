@@ -135,22 +135,38 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
 
    strategy.BindMagicBase(magic_base);
 
-   bool ok = false;
+   const int prev_ne = ArraySize(g_entry_blocks);
+   bool has_any = false;
+
    IEntrySignalBlock *entry_blk = strategy.EntryBlock();
    if(entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID)
-      ok = (Signals_RegisterEntry(entry_blk) || ok);
+     {
+      has_any = true;
+      if(!Signals_RegisterEntry(entry_blk))
+         return(false);
+     }
 
    IExitSignalBlock *exit_blk = strategy.ExitBlock();
    if(exit_blk != NULL && CheckPointer(exit_blk) != POINTER_INVALID)
-      ok = (Signals_RegisterExit(exit_blk) || ok);
+     {
+      has_any = true;
+      if(!Signals_RegisterExit(exit_blk))
+        {
+         ArrayResize(g_entry_blocks, prev_ne);
+         return(false);
+        }
+     }
 
-   if(ok && !exists)
+   if(!has_any)
+      return(false);
+
+   if(!exists)
      {
       ArrayResize(g_strategies, ns + 1);
       g_strategies[ns] = strategy;
      }
 
-   return(ok);
+   return(true);
   }
 
 inline void Signals_BindMagicBaseAll(const ulong magic_base)
@@ -300,7 +316,8 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
       if(g_exit_blocks[i] == NULL || CheckPointer(g_exit_blocks[i]) == POINTER_INVALID)
          continue;
 
-      const int req = g_exit_blocks[i].RequiredBars();
+      const int raw_req = g_exit_blocks[i].RequiredBars();
+      const int req     = (raw_req > TSB_MAX_REQUIRED_BARS ? TSB_MAX_REQUIRED_BARS : (raw_req < 0 ? 0 : raw_req));
       ExitAdvice adv;
       bool advised = false;
 

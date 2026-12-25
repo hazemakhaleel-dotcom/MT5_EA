@@ -134,6 +134,11 @@ inline void Kernel_TriggerKill(const string reason)
    Kernel_SaveState(true);
   }
 
+inline bool Kernel_IsStateCorrupt()
+  {
+   return(g_kernel_state_corrupt);
+  }
+
 inline void Kernel_ClearKill(const string reason = "MANUAL", const bool clear_quarantine = false)
   {
    if(g_kernel_state_corrupt)
@@ -191,7 +196,19 @@ inline bool Kernel_Init(const KernelConfig &cfg)
       !TSB::IsFinite(cfg.max_margin_pct) || cfg.max_margin_pct < 0.0 || cfg.max_margin_pct > 100.0 ||
       !TSB::IsFinite(cfg.max_volume_cap) || cfg.max_volume_cap < 0.0 ||
       !TSB::IsFinite(cfg.portfolio_max_open_risk_pct) || cfg.portfolio_max_open_risk_pct < 0.0 ||
-      cfg.portfolio_max_concurrent < 0 || cfg.portfolio_max_per_symbol < 0)
+      !TSB::IsFinite(cfg.round_turn_cost_per_lot) || cfg.round_turn_cost_per_lot < 0.0 ||
+      !TSB::IsFinite(cfg.state_cfg.max_daily_dd_pct) || cfg.state_cfg.max_daily_dd_pct < 0.0 ||
+      !TSB::IsFinite(cfg.state_cfg.max_total_dd_pct) || cfg.state_cfg.max_total_dd_pct < 0.0 ||
+      !TSB::IsFinite(cfg.exec_pol.max_spread_pts) || cfg.exec_pol.max_spread_pts < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.max_spread_pts) || cfg.pm_cfg.trail.max_spread_pts < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.be_trigger_r) || cfg.pm_cfg.trail.be_trigger_r < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.be_buffer_pts) || cfg.pm_cfg.trail.be_buffer_pts < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.fixed_pts) || cfg.pm_cfg.trail.fixed_pts < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.atr_mult) || cfg.pm_cfg.trail.atr_mult < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.percent) || cfg.pm_cfg.trail.percent < 0.0 ||
+      !TSB::IsFinite(cfg.pm_cfg.trail.min_move_pts) || cfg.pm_cfg.trail.min_move_pts < 0.0 ||
+      cfg.portfolio_max_concurrent < 0 || cfg.portfolio_max_per_symbol < 0 ||
+      !Market_IsCutoffConfigValid(cfg.market_cfg))
       return(false);
 
    g_kernel_cfg = cfg;
@@ -199,7 +216,10 @@ inline bool Kernel_Init(const KernelConfig &cfg)
 
    const datetime now    = Platform_GetServerTime();
    const ulong    seed   = (now > 0 ? (ulong)now : Platform_GetTickCountMs());
-   const string   run_id = StringFormat("R%llu", seed);
+   const string   id_tag = (g_kernel_cfg.instance_id != ""
+                            ? TSB::SanitizeKey(g_kernel_cfg.instance_id)
+                            : StringFormat("%llu", TSB::MagicBase(g_kernel_cfg.magic_base)));
+   const string   run_id = StringFormat("R%llu_%s", seed, id_tag);
 
    Logger_SetTime(now);
    Logger_Init(run_id, g_kernel_cfg.log_to_file);
@@ -240,12 +260,20 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    // Load persisted latches BEFORE applying start_paused/start_kill so input toggles cannot erase real latches.
    if(g_kernel_cfg.persist_state)
      {
-      const StateLoadStatus load_st = Kernel_LoadState(now);
-      if(load_st == SLS_CORRUPT)
+      if(!StateStore_HasStore())
         {
-         g_kernel_state_corrupt = true;
-         State_SetKill(true, "STATE_CORRUPT_QUARANTINED");
-         Kernel_Log("KILL_ON", "reason=STATE_CORRUPT_QUARANTINED");
+         State_AddHealth(HF_StateSaveFailed);
+         Kernel_Log("STATE_STORE_MISSING", StringFormat("sym=%s persist=1", g_kernel_ctx.symbol));
+        }
+      else
+        {
+         const StateLoadStatus load_st = Kernel_LoadState(now);
+         if(load_st == SLS_CORRUPT)
+           {
+            g_kernel_state_corrupt = true;
+            State_SetKill(true, "STATE_CORRUPT_QUARANTINED");
+            Kernel_Log("KILL_ON", "reason=STATE_CORRUPT_QUARANTINED");
+           }
         }
      }
 
@@ -743,7 +771,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       req.tp         = approved[i].sizing.tp_price;
       req.magic      = approved[i].magic;
       req.comment    = approved[i].comment;
-      req.expiration = (approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
+      req.expiration = (Exec_IsPendingOrderKind(approved[i].sig.order_kind) && server_now > 0 && approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
 
       ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
       if(report.ret.code == RC_OK || report.position_ticket > 0)

@@ -49,6 +49,7 @@ void MakeSnap(const string sym,
    mkt.bid                   = bid;
    mkt.ask                   = ask;
    mkt.spread_pts            = (ask - bid) / 0.00001;
+   mkt.broker_session_known  = true;
    mkt.broker_session_open   = true;
    mkt.session_open          = true;
    mkt.data_valid            = valid;

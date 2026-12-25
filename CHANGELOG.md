@@ -1,5 +1,21 @@
 # Changelog
 
+## v4.6.5 (2026-12-25)
+
+### Pre-Live Hardening, Lifecycle Integrity & Consistency Remediation (`V465-01`..`V465-11`)
+- **Nonce-Gated One-Shot Operator Recovery & ErrorStorm Release (`V465-01`):** Added `INP_KernelResetErrorStormOnStart` and `INP_KernelRecoveryNonce` (`98` non-group inputs), persisted `REC_NONCE=` in `Kernel.stateio.mqh`, rejected recovery flags without a valid nonce or `INP_KernelStartKill && INP_KernelClearKillOnStart` in `ValidateInputs()`, and made subsequent restarts with the same consumed nonce a logged no-op (`RECOVERY_NONCE_CONSUMED`).
+- **Timeframe-Stable Auto `instance_id` (`V465-02`):** Removed `_TF<Period>` from auto-derived `instance_id` in `Main.mq5` (`C<ChartID>`) so switching chart timeframes preserves persisted Kill, Total DD, track, and AMP TP state continuity.
+- **Whitelist-Only `AMP_IsCancelConfirmed` (`V465-03`):** Added `RR_OrderNotFound = 8` to `RetReason`, tagged `AdapterMT5::CancelOrder` absent-order returns with `RR_OrderNotFound`, and restricted `AMP_IsCancelConfirmed` on `RC_SKIPPED` strictly to `RR_OrderNotFound` and `RR_PositionClosed` (never confirming `RR_MarketClosed` or `RR_NoChanges`).
+- **Fail-Closed `MarketSnapshot::broker_session_known` (`V465-04`):** Changed `MarketSnapshot::Reset()` default from `true` to `false` so unpopulated/early-return snapshots fail closed on entry gating.
+- **Netting Scale-In & Partial-Fill Async Ledger Precision (`V465-05`):** Added `target_pos_vol` to `PendingAsyncOrder` and `Exec_RecordAsyncOrder`; `Exec_ReconcileAsyncOrders` now resolves partial fills and netting scale-ins only when same-side exposure reaches `target_pos_vol - 1e-6`.
+- **`KernelConfig::ResetSafe()` Total DD Parity (`V465-06`):** Set `state_cfg.max_total_dd_pct = 10.0` inside `KernelConfig::ResetSafe()` so `kill_on_total_dd = true` is live by default.
+- **AMP Unresolved `pos_key == 0` Multi-Entry Isolation (`V465-07`):** Added `entry_order_ticket` to `AMPPendingTPRearm`, `RecordPendingTP`, `SaveTPState`/`LoadTPState`, and `MaintainBroker` resolution so concurrent unresolved entries on the same `(symbol, magic, side)` never overwrite each other.
+- **Fail-Closed Missing `IStateStore` (`V465-08`):** `Kernel_Init` now logs `STATE_STORE_MISSING` and sets `HF_StateSaveFailed` when `persist_state == true` and no `IStateStore` is bound.
+- **`AMPReverseWatch` Fallback Tick Expiry (`V465-09`):** Added `ticks_seen` to `AMPReverseWatch` with clock backfill (`now_w + 15`) and a 30-tick fallback expiry when server time is unavailable (`0`).
+- **Orphan TP Sweep Before `INIT_PARAMETERS_INCORRECT` (`V465-10`):** `Main.mq5::OnInit()` now runs `AMP_SweepOrphanRestingTPsIfDisabled` when `ValidateInputs()` fails and `INP_KernelMagicBase > 0`.
+- **Shared FNV-1a CRC + `END=1` Integrity on `AMP_TP_*.dat` (`V465-11`):** Extracted canonical `TSB_FNV1a` into `TSB.persistence.mqh` (shared by Kernel and AMP) and added `CRC=` + `END=1` verification with atomic discard (`AMP_TP_STATE_CORRUPT`) on `AMP_TP_*.dat`.
+- **Verification & Presets:** Synced `presets/FX_Live_Safe.set` and `presets/AMP_CME_MES_Live.set`, updated `ResetEnv()` to `98/98` two-way name+value parity, and added `E2E-160..164` (`382/382 PASS`, `0` warnings).
+
 ## v4.6.4 (2026-12-25)
 ### Security, Execution, AMP & Architecture Hardening (31-Issue Deep Audit Remediation)
 - **Operator Recovery & Safe Lifecycle (`V464-01`, `V464-02`, `V464-08`, `V464-14`, `V464-17`, `V464-21`):**

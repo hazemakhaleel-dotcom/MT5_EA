@@ -32,6 +32,7 @@ inline RC MT5_ClassifyRetcode(const uint retcode)
       case TRADE_RETCODE_TIMEOUT:
       case TRADE_RETCODE_CONNECTION:
       case TRADE_RETCODE_TOO_MANY_REQUESTS:
+      case TRADE_RETCODE_ORDER_CHANGED:
       case TRADE_RETCODE_LOCKED:
       case TRADE_RETCODE_FROZEN:
          return(RC_RETRYABLE);
@@ -54,6 +55,7 @@ inline RetReason MT5_ClassifyReason(const uint retcode)
          return(RR_AmbiguousSend);
       case TRADE_RETCODE_REQUOTE:
       case TRADE_RETCODE_PRICE_CHANGED:
+         // TRADE_RETCODE_PRICE_OFF intentionally maps to RR_None so non-blocking mode yields after 1 send instead of same-tick requote retry.
          return(RR_RequoteOrPrice);
       case TRADE_RETCODE_NO_CHANGES:
          return(RR_NoChanges);
@@ -354,7 +356,11 @@ public:
       if(to_file)
         {
          FolderCreate("logs");
-         const string fname = "logs/SHATrade_" + run_id + ".csv";
+         string fname = "logs/SHATrade_" + run_id + ".csv";
+         for(int seq = 1; seq <= 99 && FileIsExist(fname); ++seq)
+            fname = StringFormat("logs/SHATrade_%s_%d.csv", run_id, seq);
+         if(FileIsExist(fname))
+            fname = StringFormat("logs/SHATrade_%s_%I64u.csv", run_id, (ulong)GetTickCount64());
          m_handle = FileOpen(fname, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ',');
          if(m_handle != INVALID_HANDLE)
             FileWrite(m_handle, "timestamp", "run_id", "event", "details");
@@ -752,6 +758,11 @@ public:
          out.ret = RetMake(RC_FATAL, 0, "TERMINAL_STOPPED");
          return(out.ret);
         }
+      if(!IsConnected())
+        {
+         out.ret = RetMakeReason(RC_RETRYABLE, 0, RR_AmbiguousSend, "DISCONNECTED");
+         return(out.ret);
+        }
       if(req.side != ES_Long && req.side != ES_Short)
         {
          out.ret = RetMake(RC_FATAL, 0, "INVALID_SIDE");
@@ -848,9 +859,11 @@ public:
 
       bool sent = false;
       uint retcode = 0;
+      ENUM_ORDER_TYPE_FILLING used_filling = pref_fill;
       for(int fc = 0; fc < fill_count; ++fc)
         {
-         m_trade.SetTypeFilling(fill_candidates[fc]);
+         used_filling = fill_candidates[fc];
+         m_trade.SetTypeFilling(used_filling);
          ResetLastError();
          sent = false;
          switch(mt5_type)
@@ -883,9 +896,10 @@ public:
             break;
         }
 
-      out.raw_retcode    = retcode;
-      out.partial_fill   = (retcode == TRADE_RETCODE_DONE_PARTIAL);
-      out.accepted_async = (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE_PARTIAL);
+      out.raw_retcode           = retcode;
+      out.partial_fill          = (retcode == TRADE_RETCODE_DONE_PARTIAL);
+      out.accepted_async        = (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE_PARTIAL);
+      out.has_resting_remainder = (retcode == TRADE_RETCODE_DONE_PARTIAL && (is_pending || used_filling == ORDER_FILLING_RETURN));
       out.order_ticket   = m_trade.ResultOrder();
       out.deal_ticket    = m_trade.ResultDeal();
       out.price_filled   = m_trade.ResultPrice();
@@ -926,6 +940,8 @@ public:
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
       if(IsStopped())
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
+      if(!IsConnected())
+         return(RetMakeReason(RC_RETRYABLE, 0, RR_AmbiguousSend, "DISCONNECTED"));
 
       if(!PositionSelectByTicket(ticket))
          return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
@@ -951,6 +967,8 @@ public:
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
       if(IsStopped())
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
+      if(!IsConnected())
+         return(RetMakeReason(RC_RETRYABLE, 0, RR_AmbiguousSend, "DISCONNECTED"));
 
       if(!PositionSelectByTicket(ticket))
          return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
@@ -995,9 +1013,11 @@ public:
          return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
       if(IsStopped())
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
+      if(!IsConnected())
+         return(RetMakeReason(RC_RETRYABLE, 0, RR_AmbiguousSend, "DISCONNECTED"));
 
       if(!OrderSelect(ticket))
-         return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
+         return(RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND"));
 
       const string ord_sym = OrderGetString(ORDER_SYMBOL);
       if(ord_sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(ord_sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
@@ -1057,6 +1077,11 @@ public:
                continue;
 
             const ulong magic = (ulong)PositionGetInteger(POSITION_MAGIC);
+            if(GetLastError() != 0)
+              {
+               m_last_read_ok = false;
+               continue;
+              }
             if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
                continue;
 
@@ -1082,16 +1107,11 @@ public:
               }
             count++;
            }
-         if(PositionsTotal() != total)
+         if(PositionsTotal() != total || !m_last_read_ok)
            {
             m_last_read_ok = false;
             if(attempt == 0)
                continue;
-            ArrayResize(out, 0);
-            return(-1);
-           }
-         if(!m_last_read_ok)
-           {
             ArrayResize(out, 0);
             return(-1);
            }
@@ -1146,6 +1166,11 @@ public:
                continue;
 
             const ulong magic = (ulong)OrderGetInteger(ORDER_MAGIC);
+            if(GetLastError() != 0)
+              {
+               m_last_read_ok = false;
+               continue;
+              }
             if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
                continue;
 
@@ -1173,16 +1198,11 @@ public:
               }
             count++;
            }
-         if(OrdersTotal() != total)
+         if(OrdersTotal() != total || !m_last_read_ok)
            {
             m_last_read_ok = false;
             if(attempt == 0)
                continue;
-            ArrayResize(out, 0);
-            return(-1);
-           }
-         if(!m_last_read_ok)
-           {
             ArrayResize(out, 0);
             return(-1);
            }
@@ -1274,6 +1294,8 @@ public:
      {
       const long login = AccountInfoInteger(ACCOUNT_LOGIN);
       const string srv = AccountInfoString(ACCOUNT_SERVER);
+      if(login <= 0 && MQLInfoInteger(MQL_TESTER) == 0)
+         return("");
       if(login <= 0 && srv == "")
          return("");
       if(srv == "")
@@ -1326,6 +1348,7 @@ public:
       if(key == "")
          return(false);
       const string dat_path = "state/" + key + ".dat";
+      ResetLastError();
       if(!FileIsExist(dat_path))
          return(false);
       const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI);
@@ -1365,7 +1388,11 @@ public:
       if(key == "")
          return(false);
       const string dat_path = "state/" + key + ".dat";
-      return(FileIsExist(dat_path));
+      ResetLastError();
+      if(FileIsExist(dat_path))
+         return(true);
+      const int err = GetLastError();
+      return(err != 0 && err != 5019);
      }
   };
 

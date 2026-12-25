@@ -66,6 +66,7 @@ struct SendResult
    bool    partial_fill;
    bool    bracket_deferred;
    bool    accepted_async;
+   bool    has_resting_remainder;
 
    SendResult()
      {
@@ -81,9 +82,10 @@ struct SendResult
       price_filled     = 0.0;
       volume_filled    = 0.0;
       raw_retcode      = 0;
-      partial_fill     = false;
-      bracket_deferred = false;
-      accepted_async   = false;
+      partial_fill          = false;
+      bracket_deferred      = false;
+      accepted_async        = false;
+      has_resting_remainder = false;
      }
   };
 
@@ -323,13 +325,13 @@ public:
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
       ArrayResize(out, 0);
-      return(HasInner() ? m_inner.GetOpenPositions(symbol_filter, magic_base, filter_magic, out) : 0);
+      return(HasInner() ? m_inner.GetOpenPositions(symbol_filter, magic_base, filter_magic, out) : -1);
      }
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
       ArrayResize(out, 0);
-      return(HasInner() ? m_inner.GetOpenOrders(symbol_filter, magic_base, filter_magic, out) : 0);
+      return(HasInner() ? m_inner.GetOpenOrders(symbol_filter, magic_base, filter_magic, out) : -1);
      }
 
    bool GetPositionOpenMagic(const ulong position_id, ulong &magic_out)

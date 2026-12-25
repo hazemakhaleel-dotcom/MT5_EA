@@ -52,7 +52,7 @@ struct ExecPolicy
       max_retries      = 3;
       retry_backoff_ms = 200;
       fill_poll_ms      = 2000;
-      allow_deferred_sl = true;
+      allow_deferred_sl = false;
       non_blocking_poll = false;
       allow_naked_entry = false;
      }
@@ -198,7 +198,7 @@ struct ReconcileReport
       mismatches         = 0;
       error_count        = 0;
       healed             = true;
-      clean_sync         = true;
+      clean_sync         = false;
       unresolved_expired = false;
       notes              = "";
      }
@@ -212,6 +212,8 @@ struct PendingAsyncOrder
    ulong    magic;
    bool     is_long;
    double   residual_vol;
+   double   target_pos_vol;
+   bool     target_is_reduction;
    datetime created_time;
    int      reconcile_ticks;
 
@@ -226,8 +228,10 @@ struct PendingAsyncOrder
       symbol          = "";
       magic           = 0;
       is_long         = false;
-      residual_vol    = 0.0;
-      created_time    = 0;
+      residual_vol        = 0.0;
+      target_pos_vol      = 0.0;
+      target_is_reduction = false;
+      created_time        = 0;
       reconcile_ticks = 0;
      }
   };

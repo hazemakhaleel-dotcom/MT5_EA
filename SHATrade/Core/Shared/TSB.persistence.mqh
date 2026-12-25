@@ -83,4 +83,17 @@ inline string StateStore_MakeKey(const string symbol, const ulong magic_base, co
    return(base + "_" + clean_inst);
   }
 
+// Canonical 32-bit FNV-1a checksum shared across Kernel and AMP state persistence.
+inline uint TSB_FNV1a(const string text)
+  {
+   uint h = 2166136261U;
+   const int n = StringLen(text);
+   for(int i = 0; i < n; ++i)
+     {
+      h ^= (uint)StringGetCharacter(text, i);
+      h *= 16777619U;
+     }
+   return(h);
+  }
+
 #endif // TSB_PERSISTENCE_MQH

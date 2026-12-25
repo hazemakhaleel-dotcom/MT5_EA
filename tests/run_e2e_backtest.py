@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.6.4 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.6.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 159 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 164 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 deterministic offline FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
+import math
 import os
 import re
 import subprocess
@@ -79,7 +80,7 @@ def block_layer(path: Path):
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.4) ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.5) ===")
     guards = {}
     graph = {}
 
@@ -155,8 +156,10 @@ def static_checks(files):
 
         if is_bucket1 and f.name.endswith(".inputs.mqh"):
             sfail(f"{rel}: *.inputs.mqh forbidden in Bucket 1 ({bucket}/)")
-        if is_bucket1 and re.search(r"^\s*input\s+", code, flags=re.M):
+        if is_bucket1 and re.search(r"^\s*s?input\s+", code, flags=re.M):
             sfail(f"{rel}: 'input' declaration forbidden in Bucket 1 ({bucket}/)")
+        if is_bucket1 and re.search(r"^\s*#include\s*<[^>]+>", code, flags=re.M):
+            sfail(f"{rel}: angle-bracket #include <...> forbidden in Bucket 1 ({bucket}/)")
 
         if f.suffix == ".mqh":
             m_ifndef = re.search(r"^\s*#ifndef\s+(\w+)", code, flags=re.M)
@@ -171,7 +174,7 @@ def static_checks(files):
                 guards[g] = rel
 
         deps = []
-        for inc in re.findall(r'#include\s+"([^"]+)"', text):
+        for inc in re.findall(r'#include\s+"([^"]+)"', code):
             if "\\" in inc:
                 sfail(f"{rel}: backslash in #include \"{inc}\"")
             target = (f.parent / inc).resolve()
@@ -245,31 +248,120 @@ def static_checks(files):
     inputs_txt = (ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh").read_text(encoding="utf-8")
     inp_defaults = {
         m.group(1): m.group(2).strip()
-        for m in re.finditer(r'^\s*input\s+(?!group\b)\S+\s+(INP_\w+)\s*=\s*([^;]+);', inputs_txt, re.M)
+        for m in re.finditer(r'^\s*s?input\s+(?!group\b)\S+\s+(INP_\w+)\s*=\s*([^;]+);', inputs_txt, re.M)
     }
+    main_mq5_txt = strip_comments((ROOT / "SHATrade" / "Platform" / "MT5" / "Main.mq5").read_text(encoding="utf-8"))
+    unwired_inps = [nm for nm in inp_defaults if not re.search(rf'\b{re.escape(nm)}\b', main_mq5_txt)]
+    if unwired_inps:
+        sfail(f"Main.mq5 does not reference {len(unwired_inps)} declared INP_* inputs: {', '.join(unwired_inps[:8])}")
     reset_m = re.search(r'static void ResetEnv\([^)]*\)\s*\{(.*?)^\}', E2E_BACKTEST_HARNESS, re.S | re.M)
     if not reset_m:
-        static_errors.append("ResetEnv() not found in E2E_BACKTEST_HARNESS")
+        sfail("ResetEnv() not found in E2E_BACKTEST_HARNESS")
     else:
         reset_body = reset_m.group(1)
-        reset_vals = {
-            m.group(1): m.group(2).strip()
-            for m in re.finditer(r'\b(INP_\w+)\s*=\s*([^;]+);', reset_body)
-        }
+        reset_vals = {}
+        dup_resets = []
+        for m in re.finditer(r'\b(INP_\w+)\s*=\s*([^;]+);', reset_body):
+            nm, val = m.group(1), m.group(2).strip()
+            if nm in reset_vals:
+                dup_resets.append(nm)
+            reset_vals[nm] = val
         missing_inps = [nm for nm in inp_defaults if nm not in reset_vals]
         extra_inps = [nm for nm in reset_vals if nm not in inp_defaults]
         val_mismatches = [
             f"{nm}(Inputs={inp_defaults[nm]} vs ResetEnv={reset_vals[nm]})"
             for nm in inp_defaults if nm in reset_vals and reset_vals[nm] != inp_defaults[nm]
         ]
-        if missing_inps:
-            static_errors.append(f"ResetEnv() missing {len(missing_inps)} INP_* resets: {', '.join(missing_inps[:8])}")
+        if dup_resets:
+            sfail(f"ResetEnv() has duplicate INP_* assignments: {', '.join(dup_resets[:8])}")
+        elif missing_inps:
+            sfail(f"ResetEnv() missing {len(missing_inps)} INP_* resets: {', '.join(missing_inps[:8])}")
         elif extra_inps:
-            static_errors.append(f"ResetEnv() has {len(extra_inps)} stale extra INP_* resets: {', '.join(extra_inps[:8])}")
+            sfail(f"ResetEnv() has {len(extra_inps)} stale extra INP_* resets: {', '.join(extra_inps[:8])}")
         elif val_mismatches:
-            static_errors.append(f"ResetEnv() default value drift ({len(val_mismatches)}): {', '.join(val_mismatches[:6])}")
+            sfail(f"ResetEnv() default value drift ({len(val_mismatches)}): {', '.join(val_mismatches[:6])}")
         else:
             print(f"[STATIC] ResetEnv() name+value parity OK: {len(inp_defaults)}/{len(inp_defaults)} INP_* inputs match")
+
+    # Static preset parity gate: verify every key in presets/*.set exists in Inputs.mqh and matches declared type
+    inp_types = {
+        m.group(2): m.group(1).strip()
+        for m in re.finditer(r'^\s*s?input\s+(?!group\b)(\S+)\s+(INP_\w+)\s*=', inputs_txt, re.M)
+    }
+    preset_dir = ROOT / "presets"
+    preset_files = sorted(preset_dir.glob("*.set"))
+    if not preset_files:
+        sfail("No presets/*.set files found")
+    hhmm_keys = {
+        "INP_AMPEntryCutoff", "INP_AMPFlatten",
+        "INP_MarketSessionStart", "INP_MarketSessionEnd",
+        "INP_MarketEntryCutoff", "INP_MarketBreakStart",
+        "INP_MarketBreakEnd", "INP_MarketFriFlatten",
+    }
+    hhmm_allow_24 = {"INP_MarketSessionEnd", "INP_MarketBreakEnd"}
+    preset_errs_before = len(static_errors)
+    for pf in preset_files:
+        seen_keys = set()
+        for lineno, raw_line in enumerate(pf.read_text(encoding="utf-8").splitlines(), 1):
+            s = raw_line.strip()
+            if not s or s.startswith(";"):
+                continue
+            if "=" not in s:
+                sfail(f"{pf.name}:{lineno}: malformed preset line {s!r}")
+                continue
+            k, v = s.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k in seen_keys:
+                sfail(f"{pf.name}:{lineno}: duplicate input key {k}")
+                continue
+            seen_keys.add(k)
+            if k not in inp_types:
+                sfail(f"{pf.name}:{lineno}: unknown input key {k}")
+                continue
+            t = inp_types[k]
+            if t == "bool":
+                if v not in ("true", "false", "0", "1"):
+                    sfail(f"{pf.name}:{lineno}: {k} expects bool, got {v!r}")
+            elif t == "double":
+                try:
+                    fv = float(v)
+                    if not math.isfinite(fv):
+                        sfail(f"{pf.name}:{lineno}: {k} expects finite double, got {v!r}")
+                    elif fv < 0.0:
+                        sfail(f"{pf.name}:{lineno}: {k} must be non-negative, got {v!r}")
+                    elif k.endswith("Pct") and fv > 100.0:
+                        sfail(f"{pf.name}:{lineno}: {k} percentage exceeds 100.0, got {v!r}")
+                except ValueError:
+                    sfail(f"{pf.name}:{lineno}: {k} expects double, got {v!r}")
+            elif t in ("ulong", "uint"):
+                if not re.fullmatch(r"\d+", v):
+                    sfail(f"{pf.name}:{lineno}: {k} expects unsigned integer ({t}), got {v!r}")
+                elif k == "INP_KernelMagicBase" and int(v) == 0:
+                    sfail(f"{pf.name}:{lineno}: {k} must be > 0 in live presets, got {v!r}")
+            elif t in ("int", "long") or t.startswith("ENUM_") or t in ("AssetClass", "DistanceUnitMode", "TriggerPriceMode"):
+                if not re.fullmatch(r"-?\d+", v):
+                    sfail(f"{pf.name}:{lineno}: {k} expects integer/enum ({t}), got {v!r}")
+                else:
+                    enum_domains = {
+                        "AssetClass": {0, 1, 2, 3},
+                        "DistanceUnitMode": {0, 1, 2},
+                        "TriggerPriceMode": {0, 1},
+                        "ENUM_PM_TrailMode": {0, 1, 2, 3, 4},
+                        "ENUM_ORDER_TYPE_FILLING": {0, 1, 2},
+                        "ENUM_TIMEFRAMES": {0, 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 16385, 16386, 16387, 16388, 16390, 16392, 16396, 16408, 32769, 49153},
+                    }
+                    if t in enum_domains and int(v) not in enum_domains[t]:
+                        sfail(f"{pf.name}:{lineno}: {k} enum {t} out-of-domain value {v!r}")
+            elif t == "string" and k in hhmm_keys and v != "":
+                m_hhmm = re.fullmatch(r"(\d{1,2}):(\d{2})", v)
+                if not m_hhmm:
+                    sfail(f"{pf.name}:{lineno}: {k} expects HH:MM, got {v!r}")
+                else:
+                    hh, mm = int(m_hhmm.group(1)), int(m_hhmm.group(2))
+                    if not ((0 <= hh <= 23 and 0 <= mm <= 59) or (k in hhmm_allow_24 and hh == 24 and mm == 0)):
+                        sfail(f"{pf.name}:{lineno}: {k} out-of-range HH:MM {v!r}")
+    if len(static_errors) == preset_errs_before and preset_files:
+        print(f"[STATIC] Presets parity OK: {len(preset_files)} presets validated against Inputs.mqh")
 
     if not static_errors:
         print("[STATIC PASS] Strict DAG, 0 Bucket 1 MT5 leaks, guards, LF endings, no inputs in Core/Strategies, 0 cycles.")
@@ -366,21 +458,23 @@ def build_and_run(name: str, entry_path: Path, harness_cpp: str, tmpdir: Path):
     cpp_path.write_text(cpp, encoding="utf-8")
 
     res = subprocess.run(
-        ["g++", "-std=c++20", "-O1", "-Wno-format-security", str(cpp_path), "-o", str(bin_path)],
+        ["g++", "-std=c++20", "-O1", "-Wall", "-Wno-format-security", "-Wno-unused-function", str(cpp_path), "-o", str(bin_path)],
         capture_output=True, text=True, timeout=120,
     )
     if res.returncode != 0:
         print(f"[BUILD FAIL] {name}\n{res.stderr[:2500]}")
         return False, 0
     if res.stderr.strip():
-        print(f"[BUILD WARN] {name}\n{res.stderr[:2500]}", file=sys.stderr)
+        print(f"[BUILD FAIL: WARNINGS] {name}\n{res.stderr[:2500]}", file=sys.stderr)
+        return False, 0
     run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=120)
     print(f"=== RUN {name} (exit={run.returncode}) ===")
     for line in run.stdout.splitlines():
         if "[FAIL]" in line or "SUMMARY" in line or "[SCENARIO" in line or "[BACKTEST" in line or "PASS" in line or "ERROR" in line or "[INFO]" in line:
             print(" ", line)
-    if run.stderr:
-        print("  STDERR:", run.stderr[:500])
+    if run.stderr.strip():
+        print(f"  [FAIL] {name}: unexpected runtime stderr: {run.stderr[:500]}")
+        return False, 0
     m = re.search(r"SUMMARY:\s+passed=(\d+)\s+failed=(\d+)\s+->\s+(PASS|FAIL)", run.stdout)
     if not m:
         print(f"  [FAIL] {name}: missing SUMMARY line")
@@ -426,6 +520,7 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     g_env().calc_pnl = false;
     g_env().commission_per_lot = 0.0;
     AMP_Unbind();
+    g_amp_adapter.ResetInstanceRuntimeState();
     AMP_ResetDisabledSweepState();
     PlatformMT5_Bind();
     Market_ClearCache();
@@ -443,6 +538,8 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     INP_KernelStartKill            = false;
     INP_KernelClearKillOnStart     = false;
     INP_KernelResetTotalDDOnStart  = false;
+    INP_KernelResetErrorStormOnStart = false;
+    INP_KernelRecoveryNonce        = "";
     INP_KernelMagicBase            = 900000;
     INP_KernelFilterMagic          = true;
     INP_InstanceId                 = "";
@@ -929,7 +1026,7 @@ static bool CheckInvalidInput(T &inp, const T bad) {
 }
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..159)...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..164)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -1298,7 +1395,7 @@ static void RunScenarios() {
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().stop_level_pts = 50;
-        ExecPolicy pol; pol.Reset(); pol.max_retries = 1; pol.retry_backoff_ms = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
+        ExecPolicy pol; pol.Reset(); pol.allow_deferred_sl = true; pol.max_retries = 1; pol.retry_backoff_ms = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
         Exec_SetPolicy(pol);
         Exec_ClearCache();
         Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
@@ -1688,7 +1785,7 @@ static void RunScenarios() {
         g_env().stop_level_pts = 50;
         g_env().freeze_level_pts = 0;
         g_env().hide_positions_in_poll = true;
-        ExecPolicy pol; pol.Reset(); pol.max_retries = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
+        ExecPolicy pol; pol.Reset(); pol.allow_deferred_sl = true; pol.max_retries = 0; pol.fill_poll_ms = 0; pol.max_spread_pts = 50.0;
         Exec_SetPolicy(pol);
         Exec_ClearCache();
         Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
@@ -1818,6 +1915,7 @@ static void RunScenarios() {
         Kernel_Tick(); // retries queued signal on same bar and enters!
         bool retried_ok = (queued && g_env().positions.size() == 1);
         OnDeinit(0);
+        PlatformMT5_Bind();
 
         CEMACrossStrategy ems;
         ems.BindMagicBase(TSB_MAGIC_BASE);
@@ -1966,7 +2064,7 @@ static void RunScenarios() {
         Kernel_Tick();
         OnDeinit(0);
 
-        const string inst34  = "C" + IntegerToString((long)ChartID()) + "_TF" + IntegerToString((int)Period());
+        const string inst34  = "C" + IntegerToString((long)ChartID());
         const string dat_key = "state/" + StateStore_MakeKey("EURUSD", 900000, Platform_GetAccountIdentity(), inst34) + ".dat";
         const string tmp_key = "state/" + StateStore_MakeKey("EURUSD", 900000, Platform_GetAccountIdentity(), inst34) + ".tmp";
         bool file_atomic_ok = (g_env().files.count(dat_key) == 1 && g_env().files.count(tmp_key) == 0);
@@ -3552,7 +3650,7 @@ static void RunScenarios() {
         g_env().orders.push_back(o_ttl);
         Exec_Reconcile(rr61);
         MarketSnapshot m_closed; m_closed.Reset(); m_closed.symbol = "EURUSD"; m_closed.meta.point = 0.00001;
-        m_closed.broker_session_open = false; m_closed.data_valid = false;
+        m_closed.broker_session_open = false; m_closed.broker_session_known = true; m_closed.data_valid = false;
         PMStepResult pres3; PM_Step("EURUSD", TF_H1, m_closed, now_pm, pmc, pres3);
         bool closed_ttl_ok = (g_env().orders.size() == 1 && pres3.cancels_executed == 0);
         g_env().orders.clear();
@@ -4841,7 +4939,7 @@ static void RunScenarios() {
         g_env().bid = 1.10000; g_env().ask = 1.10010; g_env().point = 0.00001; g_env().tick_size = 0.00001;
         g_env().stop_level_pts = 50; // 0.00050
         Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); State_Init(StateConfig());
-        ExecPolicy pol96; pol96.Reset(); pol96.max_retries = 1; pol96.retry_backoff_ms = 0; pol96.fill_poll_ms = 0;
+        ExecPolicy pol96; pol96.Reset(); pol96.allow_deferred_sl = true; pol96.max_retries = 1; pol96.retry_backoff_ms = 0; pol96.fill_poll_ms = 0;
         Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
         Exec_SetPolicy(pol96);
 
@@ -5946,7 +6044,7 @@ static void RunScenarios() {
         ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
         g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
         g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().server_time = 1735689500; // 23:58:20 UTC
-        AMPFuturesConfig amp121; amp121.Reset(); amp121.enabled = true; amp121.use_resting_limit_tp = true;
+        AMPFuturesConfig amp121; amp121.Reset(); amp121.enabled = true; amp121.use_resting_limit_tp = true; amp121.server_to_ct_offset_min = -480;
         AMP_Bind(amp121);
         SendRequest req121; req121.Reset(); req121.symbol = "MES"; req121.side = ES_Long; req121.kind = OK_Market;
         req121.volume = 1.0; req121.price = 5000.25; req121.sl = 4990.00; req121.tp = 5020.00; req121.magic = 900001;
@@ -6269,7 +6367,7 @@ static void RunScenarios() {
         const ulong ot133 = g_env().orders[0].ticket;
         g_env().sim_async_cancel_once = true;
         const bool acnl_ok = (tr133.OrderDelete(ot133) && tr133.ResultRetcode() == TRADE_RETCODE_PLACED);
-        sim_release_async_fills();
+        sim_release_async_cancels();
         const bool acnl_applied = (g_env().orders.size() == 0);
         // V462-54: NO_MONEY & INVALID_STOPS on initial entry
         g_env().sim_enforce_margin = true; g_env().margin_free = 10.0;
@@ -6843,9 +6941,9 @@ static void RunScenarios() {
             int str148 = -1; double sd148 = 0.0, td148 = 0.0;
             const bool c03_nan_rejected = (EMACross_EvalStrengthAndStops(ecfg148, nan_bars, 1.1, 1.0, str148, sd148, td148) == 0);
 
-            // B-06: Exec_CancelOrder absent order returns typed RR_PositionClosed
+            // B-06: Exec_CancelOrder absent order returns typed RR_OrderNotFound
             const RetInfo b06_ret = Exec_CancelOrder(999999);
-            const bool b06_typed = (b06_ret.code == RC_SKIPPED && b06_ret.reason == RR_PositionClosed);
+            const bool b06_typed = (b06_ret.code == RC_SKIPPED && b06_ret.reason == RR_OrderNotFound);
 
             ECheck(c02_preserved_legacy && c01_killed_init && c01_stays_killed && c01_clears_on_ack &&
                    c03_nan_rejected && b06_typed,
@@ -6867,9 +6965,11 @@ static void RunScenarios() {
             // Restart with one-shot operator reset inputs
             INP_KernelClearKillOnStart = true;
             INP_KernelResetTotalDDOnStart = true;
+            INP_KernelRecoveryNonce = "REC_149_A";
             OnInit();
             const bool cleared_ok = (!State_IsKillActive() && !State_HasHealth((uint)HF_TotalDDReached));
             OnDeinit(0);
+            PlatformMT5_Bind();
             // V464-01: latch m_reverse_suspect_halt while enabled, then verify disabled AMP bypasses halt on SendOrder
             AMPFuturesConfig en_amp; en_amp.Reset(); en_amp.enabled = true; en_amp.use_resting_limit_tp = true; en_amp.magic_base = 900000;
             AMP_Bind(en_amp);
@@ -7052,13 +7152,13 @@ static void RunScenarios() {
             g_env().chart_id = 77701; g_env().chart_tf = PERIOD_M15;
             INP_InstanceId = "";
             KernelConfig b154; BuildKernelConfig(b154);
-            const bool inst_auto = (b154.instance_id == "C77701_TF15");
+            const bool inst_auto = (b154.instance_id == "C77701");
             INP_ExitMaxHoldBars = 5; INP_KernelFilterMagic = false;
             const bool rej_unscoped = !ValidateInputs();
             INP_KernelFilterMagic = true;
             const bool acc_scoped = ValidateInputs();
             ECheck(safe_paused && inst_auto && rej_unscoped && acc_scoped,
-                   "E2E-154: v4.6.4 ResetSafe paused default, ChartID+TF instance_id & MaxHold+!FilterMagic rejection");
+                   "E2E-154: v4.6.4 ResetSafe paused default, ChartID instance_id & MaxHold+!FilterMagic rejection");
         }
 
         // E2E-155: V464-22 + V464-26 (Portfolio clamps strength_0_100 to [0,100] & rejects non-finite risk_amount)
@@ -7288,6 +7388,314 @@ static void RunScenarios() {
                    "E2E-159: v4.6.4 AMP persist_state/retry persist, foreign DEFER filter & post-fill SL-only attach");
         }
 
+        // E2E-160: V465-01 + V465-06 + V465-08 (Nonce-gated one-shot recovery across 2 restarts, ErrorStorm release, ResetSafe TotalDD, missing store fail-closed)
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().account_login = 160001; g_env().account_server = "RecSrv";
+            g_env().is_tester = 0;
+            // ValidateInputs rejects recovery flags without nonce, StartKill+ClearKill conflict, and bad nonce chars/len
+            INP_KernelClearKillOnStart = true; INP_KernelRecoveryNonce = "";
+            const bool rej_no_nonce = !ValidateInputs();
+            INP_KernelRecoveryNonce = "BAD NONCE!";
+            const bool rej_bad_chars = !ValidateInputs();
+            INP_KernelRecoveryNonce = "012345678901234567890123456789012"; // 33 chars
+            const bool rej_too_long = !ValidateInputs();
+            INP_KernelRecoveryNonce = "REC_160_OK";
+            INP_KernelStartKill = true;
+            const bool rej_conflict = !ValidateInputs();
+            INP_KernelStartKill = false;
+            const bool acc_valid_rec = ValidateInputs();
+
+            // Multi-restart lifecycle: latch Kill + TotalDD + ErrorStorm -> Restart #1 with nonce clears all 3 -> re-trip -> Restart #2 with SAME nonce is a NO-OP!
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().account_login = 160001; g_env().account_server = "RecSrv";
+            g_env().is_tester = 0;
+            INP_StateMaxTotalDDPct = 5.0; INP_StateKillOnTotalDD = true; INP_KernelStartPaused = true;
+            OnInit();
+            State_UpdateAccount(12000.0, g_env().server_time + 60);
+            State_UpdateAccount(11000.0, g_env().server_time + 120); // trips TotalDD + Kill
+            for(int ei = 0; ei < 12; ++ei) State_RecordError(RetMake(RC_FATAL, 10016, "TEST_ERR"));
+            Kernel_SaveState(true);
+            const bool tripped_all = (State_IsKillActive() && State_HasHealth((uint)HF_TotalDDReached) && State_HasHealth((uint)HF_ErrorStorm));
+            OnDeinit(0);
+
+            // Restart #1: fresh nonce clears Kill + TotalDD + ErrorStorm
+            INP_KernelClearKillOnStart = true;
+            INP_KernelResetTotalDDOnStart = true;
+            INP_KernelResetErrorStormOnStart = true;
+            INP_KernelRecoveryNonce = "REC_160_1";
+            OnInit();
+            const bool r1_cleared = (!State_IsKillActive() && !State_HasHealth((uint)HF_TotalDDReached) && !State_HasHealth((uint)HF_ErrorStorm) &&
+                                     Kernel_GetLastRecoveryNonce() == "REC_160_1");
+            // Re-trip Kill & ErrorStorm while operator forgot to turn off recovery flags
+            State_SetKill(true, "NEW_BREACH");
+            for(int ei = 0; ei < 12; ++ei) State_RecordError(RetMake(RC_FATAL, 10016, "TEST_ERR"));
+            Kernel_SaveState(true);
+            OnDeinit(0);
+
+            // Restart #2: SAME nonce + flags still true MUST be a no-op (Kill & ErrorStorm remain latched!)
+            OnInit();
+            const bool r2_noop = (State_IsKillActive() && State_HasHealth((uint)HF_ErrorStorm));
+            OnDeinit(0);
+
+            // V465-06: KernelConfig::ResetSafe() sets non-zero max_total_dd_pct == 10.0 and trips Kill on >10% drop
+            KernelConfig kc160_safe; kc160_safe.ResetSafe();
+            kc160_safe.symbol = "EURUSD"; kc160_safe.timeframe = TF_H1; kc160_safe.persist_state = false;
+            g_env().equity = 10000.0; g_env().balance = 10000.0;
+            Kernel_Init(kc160_safe);
+            State_UpdateAccount(8900.0, g_env().server_time + 60); // 11% DD > 10%
+            const bool safe_tdd_ok = (MathAbs(kc160_safe.state_cfg.max_total_dd_pct - 10.0) < 1e-6 &&
+                                      kc160_safe.state_cfg.kill_on_total_dd &&
+                                      State_HasHealth((uint)HF_TotalDDReached) && State_IsKillActive());
+            Kernel_Deinit(0);
+
+            // V465-08: Kernel_Init with persist_state=true and no IStateStore sets HF_StateSaveFailed
+            ResetEnv("EURUSD");
+            StateStore_Clear();
+            KernelConfig kc160_ns; kc160_ns.ResetSafe(); kc160_ns.symbol = "EURUSD"; kc160_ns.timeframe = TF_H1; kc160_ns.persist_state = true;
+            Kernel_Init(kc160_ns);
+            const bool missing_store_flagged = State_HasHealth((uint)HF_StateSaveFailed);
+            Kernel_Deinit(0);
+
+            ECheck(rej_no_nonce && rej_bad_chars && rej_too_long && rej_conflict && acc_valid_rec &&
+                   tripped_all && r1_cleared && r2_noop && safe_tdd_ok && missing_store_flagged,
+                   "E2E-160: v4.6.5 nonce-gated one-shot recovery across 2 restarts, ErrorStorm release, ResetSafe TDD & missing store");
+        }
+
+        // E2E-161: V465-03 + V465-04 (Whitelist-only AMP_IsCancelConfirmed, RR_OrderNotFound & fail-closed MarketSnapshot::broker_session_known)
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            const bool ok_sync       =  AMP_IsCancelConfirmed(RetMakeReason(RC_OK, 0, RR_None, "OK"));
+            const bool ok_not_found  =  AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND"));
+            const bool ok_pos_closed =  AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POS_CLOSED"));
+            const bool rej_mkt_cls   = !AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_MarketClosed, "SYMBOL_TRADE_DISABLED"));
+            const bool rej_no_chg    = !AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_NoChanges, "NO_CHANGES"));
+            const bool rej_none      = !AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_None, "UNKNOWN_SKIP"));
+            const bool rej_async     = !AMP_IsCancelConfirmed(RetMakeReason(RC_OK, 0, RR_AcceptedAsync, "PLACED"));
+
+            // AdapterMT5::CancelOrder on absent ticket tags RR_OrderNotFound
+            const RetInfo c_abs = g_mt5_adapter.CancelOrder(888888);
+            const bool mt5_tag_ok = (c_abs.code == RC_SKIPPED && c_abs.reason == RR_OrderNotFound && AMP_IsCancelConfirmed(c_abs));
+
+            // V465-04: Fresh MarketSnapshot::Reset() and Market_Snapshot() early-return on tick fail both default broker_session_known = false
+            MarketSnapshot ms161; ms161.Reset();
+            struct CFailTickAdp : public CPlatformAdapterDecorator {
+                bool GetTick(const string, TickInfo &t) override { t.Reset(); return false; }
+            };
+            CFailTickAdp ft161; ft161.SetInner(GetPointer(g_mt5_adapter));
+            IPlatformAdapter *orig161 = g_platform_adapter;
+            Platform_SetAdapter(GetPointer(ft161));
+            MarketSnapshot ms161_early;
+            Market_Snapshot("MES", ms161_early, g_env().server_time);
+            Platform_SetAdapter(orig161);
+            const bool snap_fail_closed = (!ms161.broker_session_known && !ms161.broker_session_open && !ms161.session_open &&
+                                           !ms161_early.broker_session_known && !ms161_early.data_valid);
+
+            ECheck(ok_sync && ok_not_found && ok_pos_closed && rej_mkt_cls && rej_no_chg && rej_none && rej_async &&
+                   mt5_tag_ok && snap_fail_closed,
+                   "E2E-161: v4.6.5 whitelist-only AMP_IsCancelConfirmed, RR_OrderNotFound & fail-closed broker_session_known");
+        }
+
+        // E2E-162: V465-05 (Opposite-mode Exec_ReconcileAsyncOrders: netting scale-in + hedging partial-fill precision)
+        {
+            // (a) Netting scale-in: existing long 1.0 (ticket 5001), partial fill 0.5 of 2.0 (net=1.5, target=3.0)
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            Exec_ClearCache(); Exec_SetScope("MES", 900000, true);
+            Exec_RecordAsyncOrder(5002, "MES", 900000, true, 1.5, 3.0);
+            MockPos np162; np162.ticket = 5001; np162.position_id = 5001; np162.symbol = "MES";
+            np162.type = POSITION_TYPE_BUY; np162.volume = 1.5; np162.open_price = 5000.0; np162.magic = 900000;
+            g_env().positions.push_back(np162);
+            ReconcileReport r162a; Exec_Reconcile(r162a, "MES", 900000, true);
+            const bool net_holds_partial = (Exec_AsyncOrderCount() == 1); // 1.5 < 3.0 -> still pending
+            g_env().positions[0].volume = 3.0; // residual 1.5 fills into original position_id 5001 (!= 5002)
+            ReconcileReport r162b; Exec_Reconcile(r162b, "MES", 900000, true);
+            const bool net_resolves_full = (Exec_AsyncOrderCount() == 0);
+
+            // (b) Hedging partial fill: new entry 2.0 (ticket 6001) partially fills 0.8 (target=2.0)
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Exec_ClearCache(); Exec_SetScope("EURUSD", 900000, true);
+            Exec_RecordAsyncOrder(6001, "EURUSD", 900000, true, 1.2, 2.0);
+            MockPos hp162; hp162.ticket = 6001; hp162.position_id = 6001; hp162.symbol = "EURUSD";
+            hp162.type = POSITION_TYPE_BUY; hp162.volume = 0.8; hp162.open_price = 1.10000; hp162.magic = 900000;
+            g_env().positions.push_back(hp162);
+            ReconcileReport r162c; Exec_Reconcile(r162c, "EURUSD", 900000, true);
+            const bool hdg_holds_partial = (Exec_AsyncOrderCount() == 1); // 0.8 < 2.0 even though ticket==order_ticket!
+            g_env().positions[0].volume = 2.0;
+            ReconcileReport r162d; Exec_Reconcile(r162d, "EURUSD", 900000, true);
+            const bool hdg_resolves_full = (Exec_AsyncOrderCount() == 0);
+
+            // (c) Netting opposite-side partial reduction (LONG 3.0, SHORT 2.0 partial -> target_is_reduction, target=1.0) & exact close (target=0.0)
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            Exec_ClearCache(); Exec_SetScope("MES", 900000, true);
+            Exec_RecordAsyncOrder(5010, "MES", 900000, false, 1.5, 1.0, true);
+            MockPos nr162; nr162.ticket = 5009; nr162.position_id = 5009; nr162.symbol = "MES";
+            nr162.type = POSITION_TYPE_BUY; nr162.volume = 2.5; nr162.open_price = 5000.0; nr162.magic = 900000;
+            g_env().positions.push_back(nr162);
+            ReconcileReport r162e; Exec_Reconcile(r162e, "MES", 900000, true);
+            const bool net_red_holds = (Exec_AsyncOrderCount() == 1); // opp LONG 2.5 > 1.0 -> holds
+            g_env().positions[0].volume = 1.0;
+            ReconcileReport r162f; Exec_Reconcile(r162f, "MES", 900000, true);
+            const bool net_red_resolves = (Exec_AsyncOrderCount() == 0);
+            // Exact close: LONG 1.0, SHORT 1.0 partial -> target_is_reduction=true, target=0.0
+            Exec_RecordAsyncOrder(5011, "MES", 900000, false, 0.5, 0.0, true);
+            g_env().positions[0].volume = 0.5;
+            ReconcileReport r162g; Exec_Reconcile(r162g, "MES", 900000, true);
+            const bool net_cls_holds = (Exec_AsyncOrderCount() == 1);
+            g_env().positions.clear();
+            ReconcileReport r162h; Exec_Reconcile(r162h, "MES", 900000, true);
+            const bool net_cls_resolves = (Exec_AsyncOrderCount() == 0);
+
+            ECheck(net_holds_partial && net_resolves_full && hdg_holds_partial && hdg_resolves_full &&
+                   net_red_holds && net_red_resolves && net_cls_holds && net_cls_resolves,
+                   "E2E-162: v4.6.5 Exec_ReconcileAsyncOrders netting scale-in, reduction/close & hedging partial-fill precision");
+        }
+
+        // E2E-163: V465-07 + V465-09 + V465-11 (AMP pos_key==0 multi-entry isolation, AMPReverseWatch tick expiry, AMP_TP_*.dat CRC+END)
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            CMemStateStore st163; StateStore_Set(&st163);
+            AMPFuturesConfig amp163; amp163.Reset();
+            amp163.enabled = true; amp163.use_resting_limit_tp = true;
+            amp163.magic_base = 900000; amp163.symbol = "MES"; amp163.instance_id = "C163"; amp163.persist_state = true;
+            // Custom async entry inner adapter returning distinct order tickets without immediate position visibility
+            struct CAsyncTwoEntryInner : public CPlatformAdapterDecorator {
+                ulong next_ord = 7101;
+                RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                    if(req.kind != OK_Market) return CPlatformAdapterDecorator::SendOrder(req, out);
+                    out.Reset(); out.order_ticket = next_ord++; out.accepted_async = true;
+                    out.ret = RetMakeReason(RC_OK, 0, RR_AcceptedAsync, "PLACED");
+                    return out.ret;
+                }
+            };
+            CAsyncTwoEntryInner inner163; inner163.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp_adp163; amp_adp163.SetInner(GetPointer(inner163)); amp_adp163.SetConfig(amp163);
+            SendRequest sr1; sr1.Reset(); sr1.symbol = "MES"; sr1.side = ES_Long; sr1.kind = OK_Market; sr1.volume = 1.0; sr1.price = 5000.25; sr1.tp = 5050.00; sr1.magic = 900000;
+            SendRequest sr2 = sr1; sr2.tp = 5060.00;
+            SendResult res1, res2;
+            amp_adp163.SendOrder(sr1, res1);
+            amp_adp163.SendOrder(sr2, res2);
+            // Verify persisted AMP_TP_*.dat has BOTH pending rows with distinct entry_order_ticket + CRC= + END=1
+            const string tp_key163 = "AMP_TP_" + StateStore_MakeKey("MES", 900000, Platform_GetAccountIdentity(), "C163");
+            const string saved163 = (st163.kv.count(tp_key163) ? st163.kv[tp_key163] : "");
+            const bool both_saved = (StringFind(saved163, "5050.0000000000") >= 0 &&
+                                     StringFind(saved163, "5060.0000000000") >= 0 &&
+                                     StringFind(saved163, "CRC=") >= 0 &&
+                                     StringFind(saved163, "END=1") >= 0);
+
+            // Partial settlement: ONLY p2 (7102) appears first — entry 7101 MUST NOT steal p2!
+            MockPos p1; p1.ticket = 7101; p1.position_id = 7101; p1.symbol = "MES"; p1.type = POSITION_TYPE_BUY; p1.volume = 1.0; p1.open_price = 5000.25; p1.magic = 900000;
+            MockPos p2; p2.ticket = 7102; p2.position_id = 7102; p2.symbol = "MES"; p2.type = POSITION_TYPE_BUY; p2.volume = 1.0; p2.open_price = 5000.25; p2.magic = 900000;
+            g_env().positions.push_back(p2);
+            amp_adp163.MaintainBroker("MES", 900000, true, false);
+            const bool no_steal_ok = (g_env().orders.size() == 1 && MathAbs(g_env().orders[0].price_open - 5060.00) < 1e-4);
+            // Now p1 (7101) appears -> resolves independently with its own 5050.00 TP!
+            g_env().positions.push_back(p1);
+            amp_adp163.MaintainBroker("MES", 900000, true, false);
+            bool saw_5050 = false, saw_5060 = false;
+            for(const auto &o : g_env().orders) {
+                if(MathAbs(o.price_open - 5050.00) < 1e-4) saw_5050 = true;
+                if(MathAbs(o.price_open - 5060.00) < 1e-4) saw_5060 = true;
+            }
+            const bool both_resolved = (no_steal_ok && saw_5050 && saw_5060);
+
+            // V465-11: Tampered CRC in AMP_TP_*.dat is rejected cleanly on LoadTPState (0 rows loaded)
+            string tampered163 = saved163;
+            StringReplace(tampered163, "5050.0000000000", "5999.0000000000");
+            st163.kv[tp_key163] = tampered163;
+            g_env().positions.clear(); g_env().orders.clear();
+            g_env().positions.push_back(p1); g_env().positions.push_back(p2);
+            CPlatformAdapterAMP amp_corrupt; amp_corrupt.SetInner(GetPointer(g_mt5_adapter)); amp_corrupt.SetConfig(amp163);
+            amp_corrupt.MaintainBroker("MES", 900000, true, false); // triggers LoadTPState -> rejects tampered payload
+            SendRequest sr_cor; sr_cor.Reset(); sr_cor.symbol = "MES"; sr_cor.side = ES_Long; sr_cor.kind = OK_Market; sr_cor.volume = 1.0; sr_cor.price = 5000.25; sr_cor.magic = 900000; SendResult res_cor;
+            const RetInfo cor_send = amp_corrupt.SendOrder(sr_cor, res_cor);
+            const bool corrupt_rejected = (g_env().orders.empty() && amp_corrupt.HasReverseSuspectHalt() && cor_send.msg == "AMP_TP_REVERSE_SUSPECT_HALT");
+            // Trailing line after END=1 is also rejected
+            st163.kv[tp_key163] = saved163 + "EXTRA=1\n";
+            CPlatformAdapterAMP amp_trail; amp_trail.SetInner(GetPointer(g_mt5_adapter)); amp_trail.SetConfig(amp163);
+            amp_trail.MaintainBroker("MES", 900000, true, false);
+            const bool trail_rejected = (g_env().orders.empty() && amp_trail.HasReverseSuspectHalt());
+            // Verify intact payload loads cleanly
+            st163.kv[tp_key163] = saved163;
+            CPlatformAdapterAMP amp_good; amp_good.SetInner(GetPointer(g_mt5_adapter)); amp_good.SetConfig(amp163);
+            amp_good.MaintainBroker("MES", 900000, true, false);
+            const bool crc_reload_ok = (corrupt_rejected && trail_rejected && g_env().orders.size() >= 2);
+
+            // V465-09: AMPReverseWatch created when server_time==0 expires after 30 ticks without stalling forever
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().server_time = 0;
+            AMPFuturesConfig amp_w; amp_w.Reset(); amp_w.enabled = true; amp_w.use_resting_limit_tp = true; amp_w.magic_base = 900000; amp_w.persist_state = false;
+            struct CSkipCancelInner : public CPlatformAdapterDecorator {
+                RetInfo CancelOrder(const ulong) override { return RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND"); }
+            };
+            CSkipCancelInner skip_in; skip_in.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp_watch; amp_watch.SetInner(GetPointer(skip_in)); amp_watch.SetConfig(amp_w);
+            MockPos pw; pw.ticket = 7201; pw.position_id = 7201; pw.symbol = "MES"; pw.type = POSITION_TYPE_BUY; pw.volume = 1.0; pw.open_price = 5000.0; pw.magic = 900000;
+            g_env().positions.push_back(pw);
+            MockOrd ow; ow.ticket = 7202; ow.symbol = "MES"; ow.type = ORDER_TYPE_SELL_LIMIT; ow.volume = 1.0; ow.price_open = 5050.0; ow.magic = 900000; ow.comment = "AMP_TP|7201";
+            g_env().orders.push_back(ow);
+            amp_watch.ClosePosition(7201, 10); // RC_SKIPPED cancel with server_time==0 adds watch with expires_at==0
+            g_env().positions.clear(); g_env().orders.clear();
+            for(int tk = 0; tk < 31; ++tk) amp_watch.MaintainBroker("MES", 900000, true, false);
+            // After 31 ticks watch expired, so an opposite position now does NOT trip late-reverse halt
+            MockPos rev_late; rev_late.ticket = 7203; rev_late.position_id = 7203; rev_late.symbol = "MES"; rev_late.type = POSITION_TYPE_SELL; rev_late.volume = 1.0; rev_late.open_price = 5000.0; rev_late.magic = 900000;
+            g_env().positions.push_back(rev_late);
+            amp_watch.MaintainBroker("MES", 900000, true, false);
+            SendRequest srw; srw.Reset(); srw.symbol = "MES"; srw.side = ES_Long; srw.kind = OK_Market; srw.volume = 1.0; srw.price = 5000.25; srw.magic = 900000; SendResult resw; const RetInfo rw_chk = amp_watch.SendOrder(srw, resw); const bool watch_expired_ok = (rw_chk.msg != "AMP_TP_REVERSE_SUSPECT");
+            StateStore_Clear();
+
+            ECheck(both_saved && both_resolved && crc_reload_ok && watch_expired_ok,
+                   "E2E-163: v4.6.5 AMP pos_key==0 multi-entry isolation, ReverseWatch tick expiry & AMP_TP CRC+END integrity");
+        }
+
+        // E2E-164: V465-02 + V465-10 (Chart TF-switch preserves state file & orphan TP sweep runs before INIT_PARAMETERS_INCORRECT)
+        {
+            // (a) TF-switch continuity: latch Kill on PERIOD_M15 -> switch to PERIOD_H1 -> Kill latch preserved!
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().is_tester = 0; g_env().chart_id = 16401; g_env().chart_tf = PERIOD_M15;
+            INP_InstanceId = ""; INP_KernelPersistState = true; INP_KernelUseTimer = false;
+            OnInit();
+            State_SetKill(true, "TF_SWITCH_TEST");
+            Kernel_SaveState(true);
+            OnDeinit(REASON_CHARTCHANGE);
+            g_env().chart_tf = PERIOD_H1;
+            OnInit();
+            const bool tf_preserved_kill = State_IsKillActive();
+            OnDeinit(0);
+
+            // (b) Orphan TP sweep runs before INIT_PARAMETERS_INCORRECT when ValidateInputs() fails
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            INP_KernelMagicBase = 900000;
+            INP_RiskPerTradePct = -1.0; // invalid!
+            MockPos live_p; live_p.ticket = 7301; live_p.position_id = 7301; live_p.symbol = "MES";
+            live_p.type = POSITION_TYPE_BUY; live_p.volume = 1.0; live_p.open_price = 5000.0; live_p.magic = 900000;
+            g_env().positions.push_back(live_p);
+            MockOrd live_tp; live_tp.ticket = 7302; live_tp.symbol = "MES"; live_tp.type = ORDER_TYPE_SELL_LIMIT;
+            live_tp.volume = 1.0; live_tp.price_open = 5050.0; live_tp.magic = 900000; live_tp.comment = "AMP_TP|7301";
+            MockOrd orph_tp; orph_tp.ticket = 7303; orph_tp.symbol = "MES"; orph_tp.type = ORDER_TYPE_SELL_LIMIT;
+            orph_tp.volume = 1.0; orph_tp.price_open = 5060.0; orph_tp.magic = 900000; orph_tp.comment = "AMP_TP|7999";
+            g_env().orders.push_back(live_tp); g_env().orders.push_back(orph_tp);
+            const int init_rc = OnInit();
+            const bool sweep_on_bad_inp = (init_rc == INIT_PARAMETERS_INCORRECT &&
+                                           g_env().orders.size() == 1 && g_env().orders[0].ticket == 7302);
+
+            // (c) Terminal restart (REASON_CLOSE) preserves live resting TP protecting open position & sweeps only orphans
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            INP_AMPEnable = true; INP_AMPUseRestingLimitTP = true; INP_KernelMagicBase = 900000; INP_KernelUseTimer = false;
+            OnInit();
+            g_env().positions.push_back(live_p);
+            g_env().orders.push_back(live_tp);
+            g_env().orders.push_back(orph_tp);
+            OnDeinit(REASON_CLOSE);
+            const bool close_preserves_live_tp = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 7302);
+
+            ECheck(tf_preserved_kill && sweep_on_bad_inp && close_preserves_live_tp,
+                   "E2E-164: v4.6.5 chart TF-switch continuity, orphan sweep on bad inputs & REASON_CLOSE live-TP preservation");
+        }
+
 
 
     }
@@ -7505,6 +7913,7 @@ static BTResult RunRealBacktest(const string& sym,
     for (const auto& kv : g_env().deals) {
         if (kv.second.entry == DEAL_ENTRY_OUT || kv.second.entry == DEAL_ENTRY_INOUT) {
             r.trades++;
+            // Entry deals are excluded from this loop; *2.0 approximates round-turn commission+fee per closed deal (r.net_pnl uses exact account balance).
             double pnl = kv.second.profit + (kv.second.commission + kv.second.fee) * 2.0;
             if (pnl >= 0.0) { r.wins++; r.gross_win += pnl; }
             else { r.losses++; r.gross_loss += std::fabs(pnl); }
@@ -7640,6 +8049,7 @@ static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
     for (const auto& kv : g_env().deals) {
         if (kv.second.entry == DEAL_ENTRY_OUT || kv.second.entry == DEAL_ENTRY_INOUT) {
             r.trades++;
+            // Entry deals are excluded from this loop; *2.0 approximates round-turn commission+fee per closed deal (r.net_pnl uses exact account balance).
             double pnl = kv.second.profit + (kv.second.commission + kv.second.fee) * 2.0;
             if (pnl >= 0.0) { r.wins++; r.gross_win += pnl; }
             else { r.losses++; r.gross_loss += std::fabs(pnl); }
@@ -7686,9 +8096,9 @@ int main() {
     std::fclose(nullf);
 
     std::printf("[BACKTEST] Realistic 4-tick OHLC + Netting + MTM + Stop-Slippage FX & CME MES/AMP results:\n");
-    int total_bars = 0, total_trades = 0, total_trails = 0, total_errors = 0;
+    int total_bars = 0, total_trades = 0, total_trails = 0, total_limtp = 0, total_errors = 0;
     for (const auto& r : results) {
-        total_bars += r.bars; total_trades += r.trades; total_trails += r.trails; total_errors += r.errors;
+        total_bars += r.bars; total_trades += r.trades; total_trails += r.trails; total_limtp += r.limit_tp_fills; total_errors += r.errors;
         const double pf = (r.gross_loss > 0.0 ? r.gross_win / r.gross_loss : (r.gross_win > 0.0 ? 99.99 : 0.0));
         const double wr = (r.trades > 0 ? 100.0 * r.wins / r.trades : 0.0);
         std::printf("[BACKTEST]   %-30s | bars=%5d trades=%3d W/L=%3d/%3d (%4.1f%%) | Net=%+8.2f | PF=%.2f | MaxDD=%5.2f%% | Trails=%3d | LimTP=%2d | Brk=%d Orph=%d Errs=%d\n",
@@ -7711,10 +8121,10 @@ int main() {
         else golden_ok = false;
         ECheck(golden_ok, r.label + ": golden regression band");
     }
-    std::printf("[BACKTEST]   TOTALS: %d bars processed, %d trades executed, %d trail/SL modifications\n",
-                total_bars, total_trades, total_trails);
+    std::printf("[BACKTEST]   TOTALS: %d bars processed, %d trades executed, %d trail/SL modifications, %d resting Limit TP fills\n",
+                total_bars, total_trades, total_trails, total_limtp);
     ECheck(total_bars >= 55000 && total_trades >= 1000 && total_trails >= 1200 && total_errors == 0,
-           "E2E-156: v4.6.4 aggregate multi-asset backtest totals meet minimum coverage floor");
+           "E2E-156: v4.6.5 aggregate multi-asset backtest totals meet minimum coverage floor");
 
     std::printf("E2E_AND_BACKTEST SUMMARY: passed=%d failed=%d -> %s\n",
                 g_e2e_pass, g_e2e_fail, (g_e2e_fail == 0 ? "PASS" : "FAIL"));
@@ -7752,13 +8162,13 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 377
+    MIN_EXPECTED_CHECKS = 382
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False
 
     if ok:
-        print(f"\n=== ALL {total_passed} STATIC, PORTABILITY, UNIT, E2E & REALISTIC BACKTEST CHECKS PASSED ===")
+        print(f"\n=== STATIC GATES + ALL {total_passed} UNIT, E2E & REALISTIC BACKTEST CHECKS PASSED ===")
         return 0
     print("\n=== ONE OR MORE CHECKS FAILED ===")
     return 1

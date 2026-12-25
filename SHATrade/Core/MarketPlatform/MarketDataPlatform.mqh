@@ -211,9 +211,11 @@ inline bool Market_GetCachedMeta(const string symbol, const datetime now, Symbol
    if(!TSB::IsFinite(fresh.point) || fresh.point <= 0.0 ||
       !TSB::IsFinite(fresh.lot_step) || fresh.lot_step <= 0.0 ||
       !TSB::IsFinite(fresh.min_lot) || fresh.min_lot <= 0.0 ||
-      !TSB::IsFinite(fresh.max_lot) || (fresh.max_lot > 0.0 && (fresh.max_lot + 1e-12) < fresh.min_lot) ||
+      !TSB::IsFinite(fresh.max_lot) || fresh.max_lot < 0.0 || (fresh.max_lot > 0.0 && (fresh.max_lot + 1e-12) < fresh.min_lot) ||
       !TSB::IsFinite(fresh.tick_size) || fresh.tick_size < 0.0 ||
-      !TSB::IsFinite(fresh.tick_value) || fresh.tick_value < 0.0)
+      !TSB::IsFinite(fresh.tick_value) || fresh.tick_value < 0.0 ||
+      !TSB::IsFinite(fresh.tick_value_loss) || fresh.tick_value_loss < 0.0 ||
+      !TSB::IsFinite(fresh.contract_size) || fresh.contract_size < 0.0)
       return(false);
 
    if(idx < 0)

@@ -63,10 +63,12 @@ inline bool AMP_IsSyncCorrectionDeal(const DealInfo &info)
    return(info.magic == 0 && info.position_id == 0 && info.volume <= 0.0);
   }
 
-// V463-09: Async cancel (RR_AcceptedAsync) is NOT confirmed cancelled; treat only sync OK/SKIPPED as confirmed.
+// V465-03: Whitelist-only cancel confirmation; RC_SKIPPED confirms only when order/position is genuinely absent.
 inline bool AMP_IsCancelConfirmed(const RetInfo &cr)
   {
-   return(cr.reason != RR_AcceptedAsync && (cr.code == RC_OK || cr.code == RC_SKIPPED));
+   return(cr.reason != RR_AcceptedAsync &&
+          (cr.code == RC_OK ||
+           (cr.code == RC_SKIPPED && (cr.reason == RR_OrderNotFound || cr.reason == RR_PositionClosed))));
   }
 
 inline bool AMP_IsTPOrderComment(const string comment)
@@ -125,6 +127,7 @@ struct AMPPendingTPRearm
   {
    ulong    pos_key;
    ulong    order_ticket;
+   ulong    entry_order_ticket;
    string   symbol;
    double   tp_price;
    ulong    magic;
@@ -139,9 +142,10 @@ struct AMPPendingTPRearm
 
    void Reset()
      {
-      pos_key       = 0;
-      order_ticket  = 0;
-      symbol        = "";
+      pos_key            = 0;
+      order_ticket       = 0;
+      entry_order_ticket = 0;
+      symbol             = "";
       tp_price      = 0.0;
       magic         = 0;
       pos_is_long   = true;
@@ -162,6 +166,7 @@ struct AMPReverseWatch
    bool     parent_is_long;
    ulong    order_ticket;
    datetime expires_at;
+   int      ticks_seen;
 
    void Reset()
      {
@@ -170,6 +175,7 @@ struct AMPReverseWatch
       parent_is_long = true;
       order_ticket   = 0;
       expires_at     = 0;
+      ticks_seen     = 0;
      }
   };
 
@@ -184,11 +190,24 @@ private:
    bool              m_last_read_ok_override;
    bool              m_deinit_sweep_pending;
    ulong             m_deinit_sweep_magic;
+   datetime          m_deinit_sweep_last_try;
+   ulong             m_deinit_sweep_last_ms;
    bool              m_reverse_suspect_halt;
    AMPReverseWatch   m_reverse_watch[];
    bool              m_was_mutable;
    bool              m_tp_state_loaded;
    bool              m_saw_broker_tp_orders;
+   string            m_last_state_key;
+   string            m_loaded_state_key;
+   double            m_last_canceled_tp_px;
+
+   void SetReverseSuspectHalt()
+     {
+      const bool changed = !m_reverse_suspect_halt;
+      m_reverse_suspect_halt = true;
+      if(changed)
+         SaveTPState();
+     }
 
    long CurrentServerDay()
      {
@@ -197,7 +216,46 @@ private:
       const datetime t = m_inner.GetServerTime();
       if(t <= 0)
          return(0);
-      return((long)t / 86400);
+      const long ct_sec     = (long)t + (long)m_cfg.server_to_ct_offset_min * 60;
+      const long cutoff_sec = (m_cfg.cme_break_start_min > 0 && m_cfg.cme_break_start_min < 1440
+                               ? (long)m_cfg.cme_break_start_min * 60 : 0);
+      const long sess_sec   = ct_sec - cutoff_sec;
+      return(sess_sec >= 0 ? (sess_sec / 86400) : ((sess_sec - 86399) / 86400));
+     }
+
+   bool CheckReverseAfterSkippedCancel(const string symbol, const ulong pos_key, const bool pos_is_long,
+                                       const ulong magic, const ulong order_ticket, const string op_tag)
+     {
+      PositionInfo rev_chk[];
+      int n_rev = m_inner.GetOpenPositions(symbol, 0, false, rev_chk);
+      if(!m_inner.LastReadOk())
+         n_rev = m_inner.GetOpenPositions(symbol, 0, false, rev_chk);
+      bool suspect_reverse = (!m_inner.LastReadOk());
+      if(suspect_reverse)
+         Kernel_Log("AMP_TP_CANCEL_SKIP_FILL_SUSPECT", StringFormat("sym=%s key=%llu ord=%llu op=%s reason=READ_FAIL halt=1",
+                      symbol, pos_key, order_ticket, op_tag));
+      if(!suspect_reverse)
+        {
+         for(int ri = 0; ri < n_rev; ++ri)
+           {
+            if(rev_chk[ri].is_long != pos_is_long && (magic == 0 || rev_chk[ri].magic == magic))
+              {
+               suspect_reverse = true;
+               Kernel_Log("AMP_TP_CANCEL_SKIP_FILL_SUSPECT", StringFormat("sym=%s key=%llu ord=%llu op=%s rev_ticket=%llu rev_vol=%.2f halt=1",
+                            symbol, pos_key, order_ticket, op_tag, rev_chk[ri].ticket, rev_chk[ri].volume));
+               break;
+              }
+           }
+        }
+      if(suspect_reverse)
+        {
+         ClearPendingTP(pos_key);
+         ClearActiveTP(pos_key);
+         SetReverseSuspectHalt();
+         return(true);
+        }
+      AddReverseWatch(symbol, magic, pos_is_long, order_ticket);
+      return(false);
      }
 
    string TPStateKey()
@@ -216,7 +274,15 @@ private:
       const string key = TPStateKey();
       if(key == "")
          return;
+      if(!m_tp_state_loaded || (m_loaded_state_key != "" && key != m_loaded_state_key))
+        {
+         LoadTPState();
+         if(!m_tp_state_loaded || (m_loaded_state_key != "" && key != m_loaded_state_key))
+            return;
+        }
       string payload = "V=1\n";
+      if(m_reverse_suspect_halt)
+         payload += "HALT=1\n";
       for(int i = 0; i < ArraySize(m_active_tp); ++i)
         {
          payload += StringFormat("A|%llu|%llu|%s|%.10f|%llu|%lld\n",
@@ -226,34 +292,92 @@ private:
         }
       for(int i = 0; i < ArraySize(m_pending_tp); ++i)
         {
-         payload += StringFormat("P|%llu|%s|%.10f|%llu|%d|%lld|%d|%lld\n",
+         payload += StringFormat("P|%llu|%s|%.10f|%llu|%d|%lld|%d|%lld|%llu\n",
                                  m_pending_tp[i].pos_key, m_pending_tp[i].symbol,
                                  m_pending_tp[i].tp_price, m_pending_tp[i].magic,
                                  (m_pending_tp[i].pos_is_long ? 1 : 0), (long)m_pending_tp[i].not_before_ts,
-                                 m_pending_tp[i].failures, (long)m_pending_tp[i].created_time);
+                                 m_pending_tp[i].failures, (long)m_pending_tp[i].created_time,
+                                 m_pending_tp[i].entry_order_ticket);
         }
+      const uint crc = TSB_FNV1a(payload);
+      payload += StringFormat("CRC=%u\nEND=1\n", crc);
       if(!StateStore_Save(key, payload))
          Kernel_Log("AMP_TP_STATE_SAVE_FAIL", StringFormat("key=%s", key));
      }
 
    void LoadTPState()
      {
-      m_tp_state_loaded = true;
       if(!m_cfg.persist_state || !StateStore_HasStore() || !m_cfg.enabled || !m_cfg.use_resting_limit_tp || m_cfg.magic_base == 0)
+        {
+         m_tp_state_loaded = true;
+         return;
+        }
+      const string acct = (HasInner() ? m_inner.GetAccountIdentity() : "");
+      if(acct == "" && HasInner() && !m_inner.IsConnected())
          return;
       const string key = TPStateKey();
       string payload = "";
-      if(key == "" || !StateStore_Load(key, payload) || payload == "")
+      if(key == "")
          return;
+      if(m_loaded_state_key != "" && key != m_loaded_state_key)
+         ResetInstanceRuntimeState();
+      m_tp_state_loaded  = true;
+      m_loaded_state_key = key;
+      m_last_state_key   = key;
+      if(!StateStore_Load(key, payload) || payload == "")
+        {
+         if(StateStore_Exists(key))
+           {
+            m_reverse_suspect_halt = true;
+            Kernel_Log("AMP_TP_STATE_CORRUPT", StringFormat("key=%s io_fail=1 halt=1", key));
+           }
+         return;
+        }
       string lines[];
       const int nl = StringSplit(payload, '\n', lines);
+      bool   has_ver      = false;
+      bool   has_crc      = false;
+      bool   loaded_halt  = false;
+      bool   has_end      = false;
+      bool   end_is_last  = false;
+      uint   expected_crc = 0;
+      string crc_body     = "";
+      AMPPendingTPRearm tmp_active[];
+      AMPPendingTPRearm tmp_pending[];
       for(int i = 0; i < nl; ++i)
         {
          string line = lines[i];
-         StringTrimLeft(line);
-         StringTrimRight(line);
-         if(line == "" || StringSubstr(line, 0, 2) == "V=")
+         StringReplace(line, "\r", "");
+         if(line == "")
             continue;
+         if(has_end)
+           {
+            end_is_last = false;
+            break;
+           }
+         if(StringSubstr(line, 0, 4) == "CRC=")
+           {
+            has_crc = true;
+            expected_crc = (uint)StringToInteger(StringSubstr(line, 4));
+            continue;
+           }
+         if(StringSubstr(line, 0, 4) == "END=")
+           {
+            has_end = (StringSubstr(line, 4) == "1");
+            end_is_last = has_end;
+            continue;
+           }
+         crc_body += line + "\n";
+         if(line == "V=1")
+           {
+            has_ver = true;
+            continue;
+           }
+         if(line == "HALT=1")
+           {
+            loaded_halt = true;
+            continue;
+           }
          string cols[];
          const int nc = StringSplit(line, '|', cols);
          if(nc >= 7 && cols[0] == "A")
@@ -264,17 +388,24 @@ private:
             const double tp = StringToDouble(cols[4]);
             const ulong mg = (ulong)StringToInteger(cols[5]);
             const long pd = StringToInteger(cols[6]);
-            if(pk > 0 && sm != "" && TSB::IsFinite(tp) && tp > 0.0 && FindActiveTPIndex(pk) < 0 && ArraySize(m_active_tp) < 64)
+            bool dup_a = (FindActiveTPIndex(pk) >= 0);
+            for(int qa = 0; !dup_a && qa < ArraySize(tmp_active); ++qa)
               {
-               const int ins = ArraySize(m_active_tp);
-               ArrayResize(m_active_tp, ins + 1);
-               m_active_tp[ins].Reset();
-               m_active_tp[ins].pos_key      = pk;
-               m_active_tp[ins].order_ticket = ot;
-               m_active_tp[ins].symbol       = sm;
-               m_active_tp[ins].tp_price     = tp;
-               m_active_tp[ins].magic        = mg;
-               m_active_tp[ins].placed_day   = pd;
+               if(tmp_active[qa].pos_key == pk)
+                  dup_a = true;
+              }
+            if(pk > 0 && sm != "" && TSB::IsFinite(tp) && tp > 0.0 && !dup_a &&
+               (ArraySize(m_active_tp) + ArraySize(tmp_active)) < 64)
+              {
+               const int ins = ArraySize(tmp_active);
+               ArrayResize(tmp_active, ins + 1);
+               tmp_active[ins].Reset();
+               tmp_active[ins].pos_key      = pk;
+               tmp_active[ins].order_ticket = ot;
+               tmp_active[ins].symbol       = sm;
+               tmp_active[ins].tp_price     = tp;
+               tmp_active[ins].magic        = mg;
+               tmp_active[ins].placed_day   = pd;
               }
            }
          else if(nc >= 7 && cols[0] == "P")
@@ -285,33 +416,71 @@ private:
             const ulong mg = (ulong)StringToInteger(cols[4]);
             const bool is_l = (StringToInteger(cols[5]) != 0);
             const datetime nb = (datetime)StringToInteger(cols[6]);
-            if(sm != "" && TSB::IsFinite(tp) && tp > 0.0 && ArraySize(m_pending_tp) < 64)
+            const int saved_fail = (nc >= 8 ? (int)MathMax(0L, StringToInteger(cols[7])) : 0);
+            const datetime saved_ct = (nc >= 9 ? (datetime)StringToInteger(cols[8]) : 0);
+            const ulong saved_eot = (nc >= 10 ? (ulong)MathMax(0L, StringToInteger(cols[9])) : 0);
+            if(sm != "" && TSB::IsFinite(tp) && tp > 0.0 &&
+               (ArraySize(m_pending_tp) + ArraySize(tmp_pending)) < 64)
               {
                bool dup = false;
                for(int q = 0; q < ArraySize(m_pending_tp); ++q)
                  {
                   if((pk > 0 && m_pending_tp[q].pos_key == pk) ||
-                     (pk == 0 && m_pending_tp[q].pos_key == 0 && m_pending_tp[q].symbol == sm && m_pending_tp[q].magic == mg && m_pending_tp[q].pos_is_long == is_l))
+                     (pk == 0 && m_pending_tp[q].pos_key == 0 &&
+                      ((saved_eot > 0 && m_pending_tp[q].entry_order_ticket == saved_eot) ||
+                       (saved_eot == 0 && m_pending_tp[q].entry_order_ticket == 0 &&
+                        m_pending_tp[q].symbol == sm && m_pending_tp[q].magic == mg &&
+                        m_pending_tp[q].pos_is_long == is_l && MathAbs(m_pending_tp[q].tp_price - tp) <= 1e-9))))
+                    { dup = true; break; }
+                 }
+               for(int q = 0; !dup && q < ArraySize(tmp_pending); ++q)
+                 {
+                  if((pk > 0 && tmp_pending[q].pos_key == pk) ||
+                     (pk == 0 && tmp_pending[q].pos_key == 0 &&
+                      ((saved_eot > 0 && tmp_pending[q].entry_order_ticket == saved_eot) ||
+                       (saved_eot == 0 && tmp_pending[q].entry_order_ticket == 0 &&
+                        tmp_pending[q].symbol == sm && tmp_pending[q].magic == mg &&
+                        tmp_pending[q].pos_is_long == is_l && MathAbs(tmp_pending[q].tp_price - tp) <= 1e-9))))
                     { dup = true; break; }
                  }
                if(!dup)
                  {
-                  const int ins = ArraySize(m_pending_tp);
-                  ArrayResize(m_pending_tp, ins + 1);
-                  m_pending_tp[ins].Reset();
-                  m_pending_tp[ins].pos_key       = pk;
-                  m_pending_tp[ins].symbol        = sm;
-                  m_pending_tp[ins].tp_price      = tp;
-                  m_pending_tp[ins].magic         = mg;
-                  const int saved_fail = (nc >= 8 ? (int)MathMax(0L, StringToInteger(cols[7])) : 0);
-                  const datetime saved_ct = (nc >= 9 ? (datetime)StringToInteger(cols[8]) : 0);
-                  m_pending_tp[ins].pos_is_long   = is_l;
-                  m_pending_tp[ins].not_before_ts = nb;
-                  m_pending_tp[ins].failures      = saved_fail;
-                  m_pending_tp[ins].created_time  = (saved_ct > 0 ? saved_ct : (HasInner() ? m_inner.GetServerTime() : 0));
+                  const int ins = ArraySize(tmp_pending);
+                  ArrayResize(tmp_pending, ins + 1);
+                  tmp_pending[ins].Reset();
+                  tmp_pending[ins].pos_key            = pk;
+                  tmp_pending[ins].entry_order_ticket = saved_eot;
+                  tmp_pending[ins].symbol             = sm;
+                  tmp_pending[ins].tp_price           = tp;
+                  tmp_pending[ins].magic              = mg;
+                  tmp_pending[ins].pos_is_long        = is_l;
+                  tmp_pending[ins].not_before_ts      = nb;
+                  tmp_pending[ins].failures           = saved_fail;
+                  tmp_pending[ins].created_time       = (saved_ct > 0 ? saved_ct : (HasInner() ? m_inner.GetServerTime() : 0));
                  }
               }
            }
+        }
+      if(!has_ver || !has_crc || !has_end || !end_is_last || TSB_FNV1a(crc_body) != expected_crc)
+        {
+         m_reverse_suspect_halt = true;
+         Kernel_Log("AMP_TP_STATE_CORRUPT", StringFormat("key=%s ver=%d crc=%d end=%d halt=1",
+                    key, (has_ver ? 1 : 0), (has_crc ? 1 : 0), (end_is_last ? 1 : 0)));
+         return;
+        }
+      if(loaded_halt)
+         m_reverse_suspect_halt = true;
+      for(int i = 0; i < ArraySize(tmp_active); ++i)
+        {
+         const int ins = ArraySize(m_active_tp);
+         ArrayResize(m_active_tp, ins + 1);
+         m_active_tp[ins] = tmp_active[i];
+        }
+      for(int i = 0; i < ArraySize(tmp_pending); ++i)
+        {
+         const int ins = ArraySize(m_pending_tp);
+         ArrayResize(m_pending_tp, ins + 1);
+         m_pending_tp[ins] = tmp_pending[i];
         }
      }
 
@@ -376,14 +545,14 @@ private:
         {
          if(m_active_tp[i].pos_key == pos_key)
            {
-            m_active_tp[i].symbol     = sym;
-            m_active_tp[i].tp_price   = tp_px;
-            m_active_tp[i].magic      = magic;
-            if(order_ticket > 0)
-               m_active_tp[i].order_ticket = order_ticket;
-            if(cur_day > 0)
-               m_active_tp[i].placed_day = cur_day;
-            SaveTPState();
+            bool dirty = false;
+            if(m_active_tp[i].symbol != sym) { m_active_tp[i].symbol = sym; dirty = true; }
+            if(MathAbs(m_active_tp[i].tp_price - tp_px) > 1e-9) { m_active_tp[i].tp_price = tp_px; dirty = true; }
+            if(m_active_tp[i].magic != magic) { m_active_tp[i].magic = magic; dirty = true; }
+            if(order_ticket > 0 && m_active_tp[i].order_ticket != order_ticket) { m_active_tp[i].order_ticket = order_ticket; dirty = true; }
+            if(cur_day > 0 && m_active_tp[i].placed_day != cur_day) { m_active_tp[i].placed_day = cur_day; dirty = true; }
+            if(dirty)
+               SaveTPState();
             return;
            }
         }
@@ -411,7 +580,7 @@ private:
          if(ArraySize(m_active_tp) >= 64)
            {
             Kernel_Log("AMP_TP_TABLE_FULL", StringFormat("list=active cap=64 sym=%s key=%llu halt=1", sym, pos_key));
-            m_reverse_suspect_halt = true;
+            SetReverseSuspectHalt();
             return;
            }
         }
@@ -457,7 +626,7 @@ private:
      }
 
    void RecordPendingTP(const ulong pos_key, const string sym, const double tp_px, const ulong magic, const ulong seq = 0,
-                        const datetime not_before = 0, const bool is_long = true)
+                        const datetime not_before = 0, const bool is_long = true, const ulong entry_ord_ticket = 0)
      {
       if(sym == "" || !TSB::IsFinite(tp_px) || tp_px <= 0.0)
          return;
@@ -466,8 +635,10 @@ private:
         {
          const bool match_key = (pos_key > 0 && m_pending_tp[i].pos_key == pos_key);
          const bool match_unres = (pos_key == 0 && m_pending_tp[i].pos_key == 0 &&
-                                   m_pending_tp[i].symbol == sym && m_pending_tp[i].magic == magic &&
-                                   m_pending_tp[i].pos_is_long == is_long);
+                                   ((entry_ord_ticket > 0 && m_pending_tp[i].entry_order_ticket == entry_ord_ticket) ||
+                                    (entry_ord_ticket == 0 && m_pending_tp[i].entry_order_ticket == 0 &&
+                                     m_pending_tp[i].symbol == sym && m_pending_tp[i].magic == magic &&
+                                     m_pending_tp[i].pos_is_long == is_long && MathAbs(m_pending_tp[i].tp_price - tp_px) <= 1e-9)));
          if(match_key || match_unres)
            {
             m_pending_tp[i].symbol        = sym;
@@ -475,6 +646,8 @@ private:
             m_pending_tp[i].magic         = magic;
             m_pending_tp[i].pos_is_long   = is_long;
             m_pending_tp[i].recorded_seq  = seq;
+            if(entry_ord_ticket > 0)
+               m_pending_tp[i].entry_order_ticket = entry_ord_ticket;
             if(not_before > 0)
                m_pending_tp[i].not_before_ts = not_before;
             SaveTPState();
@@ -507,15 +680,16 @@ private:
          if(ArraySize(m_pending_tp) >= 64)
            {
             Kernel_Log("AMP_TP_TABLE_FULL", StringFormat("list=pending cap=64 sym=%s key=%llu halt=1", sym, pos_key));
-            m_reverse_suspect_halt = true;
+            SetReverseSuspectHalt();
             return;
            }
         }
       const int ins = ArraySize(m_pending_tp);
       ArrayResize(m_pending_tp, ins + 1);
       m_pending_tp[ins].Reset();
-      m_pending_tp[ins].pos_key       = pos_key;
-      m_pending_tp[ins].symbol        = sym;
+      m_pending_tp[ins].pos_key            = pos_key;
+      m_pending_tp[ins].entry_order_ticket = entry_ord_ticket;
+      m_pending_tp[ins].symbol             = sym;
       m_pending_tp[ins].tp_price      = tp_px;
       m_pending_tp[ins].magic         = magic;
       m_pending_tp[ins].pos_is_long   = is_long;
@@ -682,6 +856,14 @@ private:
                Kernel_Log("AMP_TP_POST_PLACE_CANCEL_ASYNC", StringFormat("sym=%s key=%llu ord=%llu", symbol, pos_key, tp_res.order_ticket));
                return(RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC"));
               }
+            if(!AMP_IsCancelConfirmed(cr))
+              {
+               if(still_open && recheck.is_long == pos_is_long)
+                  RecordPendingTP(pos_key, symbol, tp_price, magic, m_poll_seq);
+               Kernel_Log("AMP_TP_POST_PLACE_CANCEL_FAIL", StringFormat("sym=%s key=%llu ord=%llu rc=%s reason=%d",
+                            symbol, pos_key, tp_res.order_ticket, TSB::RCToString(cr.code), (int)cr.reason));
+               return(RetMakeReason(RC_RETRYABLE, cr.last_error, cr.reason, "AMP_TP_CANCEL_UNCONFIRMED"));
+              }
             if(cr.code == RC_SKIPPED)
               {
                // Order already gone before cancel: check whether it filled into an unintended reverse position.
@@ -710,19 +892,11 @@ private:
                  {
                   ClearPendingTP(pos_key);
                   ClearActiveTP(pos_key);
-                  m_reverse_suspect_halt = true;
+                  SetReverseSuspectHalt();
                   return(RetMakeReason(RC_FATAL, cr.last_error, RR_AmbiguousSend, "AMP_TP_REVERSE_SUSPECT"));
                  }
                // V464-10: Watch for late-registering reverse fills over the next 15s.
                AddReverseWatch(symbol, magic, pos_is_long, tp_res.order_ticket);
-              }
-            if(!AMP_IsCancelConfirmed(cr))
-              {
-               if(still_open && recheck.is_long == pos_is_long)
-                  RecordPendingTP(pos_key, symbol, tp_price, magic, m_poll_seq);
-               Kernel_Log("AMP_TP_POST_PLACE_CANCEL_FAIL", StringFormat("sym=%s key=%llu ord=%llu msg=%s",
-                          symbol, pos_key, tp_res.order_ticket, cr.msg));
-               return(cr);
               }
             if(vol_mismatch && still_open && recheck.is_long == pos_is_long)
               {
@@ -746,6 +920,7 @@ private:
                                  const string symbol_filter = "")
      {
       canceled_any = false;
+      m_last_canceled_tp_px = 0.0;
       if(!HasInner() || (key1 == 0 && key2 == 0))
          return(RetOk("NO_TP"));
       OrderInfo orders[];
@@ -772,9 +947,14 @@ private:
          const ulong parsed = ResolveTPKeyFromOrder(orders[i]);
          if(MatchesTPKey(parsed, key1, key2))
            {
+            if(orders[i].price_open > 0.0 && m_last_canceled_tp_px <= 0.0)
+               m_last_canceled_tp_px = orders[i].price_open;
             const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
             if(!AMP_IsCancelConfirmed(cr))
                return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+            if(cr.code == RC_SKIPPED &&
+               CheckReverseAfterSkippedCancel(orders[i].symbol, parsed, (orders[i].side == ES_Short), orders[i].magic, orders[i].ticket, "CANCEL_KEY"))
+               return(RetMakeReason(RC_FATAL, 0, RR_AmbiguousSend, "AMP_TP_REVERSE_SUSPECT"));
             canceled_any = true;
            }
         }
@@ -790,10 +970,15 @@ public:
       m_last_read_ok_override = false;
       m_deinit_sweep_pending = false;
       m_deinit_sweep_magic = 0;
+      m_deinit_sweep_last_try = 0;
+      m_deinit_sweep_last_ms = 0;
       m_reverse_suspect_halt = false;
       m_was_mutable = false;
       m_tp_state_loaded = false;
       m_saw_broker_tp_orders = false;
+      m_last_state_key = "";
+      m_loaded_state_key = "";
+      m_last_canceled_tp_px = 0.0;
      }
 
    void ResetInstanceRuntimeState()
@@ -802,20 +987,26 @@ public:
       ArrayResize(m_pending_tp, 0);
       ArrayResize(m_reverse_watch, 0);
       m_reverse_suspect_halt = false;
-      m_deinit_sweep_pending = false;
-      m_deinit_sweep_magic   = 0;
-      m_was_mutable          = false;
+      m_deinit_sweep_pending  = false;
+      m_deinit_sweep_magic    = 0;
+      m_deinit_sweep_last_try = 0;
+      m_deinit_sweep_last_ms  = 0;
+      m_was_mutable           = false;
       m_saw_broker_tp_orders = false;
       m_poll_seq             = 0;
+      m_last_state_key       = "";
+      m_loaded_state_key     = "";
      }
 
    void Configure(IPlatformAdapter *inner, const AMPFuturesConfig &cfg)
      {
-      const string prev_key = TPStateKey();
       SetInner(inner);
       m_cfg = cfg;
-      if(TPStateKey() != prev_key)
+      const string new_key = TPStateKey();
+      if(m_last_state_key != "" && new_key != m_last_state_key)
          ResetInstanceRuntimeState();
+      if(HasInner() && new_key != "")
+         m_last_state_key = new_key;
       m_has_read_override = false;
       m_tp_state_loaded = false;
       if(StateStore_HasStore())
@@ -824,10 +1015,12 @@ public:
 
    void SetConfig(const AMPFuturesConfig &cfg)
      {
-      const string prev_key = TPStateKey();
       m_cfg = cfg;
-      if(TPStateKey() != prev_key)
+      const string new_key = TPStateKey();
+      if(m_last_state_key != "" && new_key != m_last_state_key)
          ResetInstanceRuntimeState();
+      if(HasInner() && new_key != "")
+         m_last_state_key = new_key;
       m_has_read_override = false;
       m_tp_state_loaded = false;
       if(StateStore_HasStore())
@@ -866,8 +1059,14 @@ public:
          out.ret = RetMakeReason(RC_FATAL, 0, RR_AmbiguousSend, "AMP_TP_REVERSE_SUSPECT_HALT");
          return(out.ret);
         }
-      if(!m_cfg.use_resting_limit_tp || req.kind != OK_Market || req.tp <= 0.0)
+      if(!m_cfg.use_resting_limit_tp || req.tp <= 0.0)
          return(m_inner.SendOrder(req, out));
+      if(req.kind != OK_Market)
+        {
+         Kernel_Log("AMP_PENDING_ENTRY_TP_REJECTED", StringFormat("sym=%s kind=%d tp=%.5f", req.symbol, (int)req.kind, req.tp));
+         out.ret = RetMake(RC_FATAL, 0, "AMP_PENDING_ENTRY_TP_UNSUPPORTED");
+         return(out.ret);
+        }
 
       // AMP MT5 treats attached TP as Market-If-Touched; strip it and rest a true opposite Limit order.
       SendRequest inner_req = req;
@@ -935,12 +1134,12 @@ public:
 
       if(!pos_resolved || pos_key == 0 || pos_vol <= 0.0)
         {
-         RecordPendingTP(0, req.symbol, req.tp, pos_magic, 0, 0, req_long);
+         RecordPendingTP(0, req.symbol, req.tp, pos_magic, 0, 0, req_long, out.order_ticket);
          return(MakeTPDeferred(r, out));
         }
 
       bool canceled_any = false;
-      const RetInfo cr = CancelTPOrdersForKeys(pos_key, pos_ticket, pos_magic, canceled_any);
+      const RetInfo cr = CancelTPOrdersForKeys(pos_key, pos_ticket, pos_magic, canceled_any, req.symbol);
       if(!AMP_IsCancelConfirmed(cr))
         {
          RecordPendingTP(pos_key, req.symbol, req.tp, pos_magic, 0);
@@ -957,8 +1156,8 @@ public:
             out.ret = tp_ret;
             return(tp_ret);
            }
-         if(tp_ret.reason != RR_PositionClosed)
-            RecordPendingTP(pos_key, req.symbol, req.tp, pos_magic, 0);
+         if(tp_ret.reason != RR_PositionClosed && tp_ret.reason != RR_AmbiguousSend)
+            RecordPendingTP(pos_key, req.symbol, req.tp, pos_magic, 0, 0, pos_is_long);
          return(MakeTPDeferred(r, out));
         }
       return(r);
@@ -1004,8 +1203,8 @@ public:
             ClearActiveTP(tp_key, live_ticket);
          bool canceled = false;
          const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, canceled, (found_pos ? pos.symbol : ""));
-         if(cr.code != RC_OK && cr.code != RC_SKIPPED)
-            return(cr);
+         if(!AMP_IsCancelConfirmed(cr))
+            return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
          if(sl_modified || canceled)
             return(RetOk(sl_modified ? "OK" : "AMP_TP_UPDATED"));
          return(r);
@@ -1066,7 +1265,7 @@ public:
                      ClearActiveTP(tp_key, live_ticket);
                      if(still_m && rechk_m.is_long != pos.is_long)
                        {
-                        m_reverse_suspect_halt = true;
+                        SetReverseSuspectHalt();
                         Kernel_Log("AMP_TP_MODIFY_FILL_REVERSE", StringFormat("sym=%s key=%llu ord=%llu halt=1", pos.symbol, tp_key, orders[i].ticket));
                        }
                      else
@@ -1084,8 +1283,8 @@ public:
          const RetInfo pr = PlaceRestingTP(pos.symbol, tp_key, pos.is_long, pos.volume, tp, pos.magic, FP_RETURN, true);
          if(pr.code == RC_OK)
             ClearPendingTP(tp_key);
-         else if(pr.msg != "AMP_TP_REVERSE_SUSPECT" && pr.reason != RR_PositionClosed)
-            RecordPendingTP(tp_key, pos.symbol, tp, pos.magic, 0);
+         else if(pr.msg != "AMP_TP_REVERSE_SUSPECT" && pr.reason != RR_PositionClosed && pr.reason != RR_AmbiguousSend)
+            RecordPendingTP(tp_key, pos.symbol, tp, pos.magic, 0, 0, pos.is_long);
          return(pr);
         }
       if(sl_modified || canceled_any)
@@ -1101,6 +1300,7 @@ public:
       ulong  pos_key = ticket;
       ulong  owner_magic = 0;
       string pos_sym = "";
+      bool   pos_is_long = true;
       bool   pos_read_ok = true;
       bool   tp_cancel_failed = false;
       bool   tp_canceled_pre_close = false;
@@ -1115,6 +1315,7 @@ public:
             pos_key     = TSB::PositionKey(pos);
             owner_magic = pos.magic;
             pos_sym     = pos.symbol;
+            pos_is_long = pos.is_long;
            }
          const int aidx_pre = FindActiveTPIndex(pos_key);
          if(aidx_pre >= 0)
@@ -1122,6 +1323,8 @@ public:
          if(pos_read_ok)
            {
             const RetInfo cr = CancelTPOrdersForKeys(pos_key, ticket, owner_magic, tp_canceled_pre_close, pos_sym);
+            if(saved_tp_px <= 0.0 && m_last_canceled_tp_px > 0.0)
+               saved_tp_px = m_last_canceled_tp_px;
             if(!AMP_IsCancelConfirmed(cr))
               {
                tp_cancel_failed = true;
@@ -1159,6 +1362,7 @@ public:
               }
             else if(still_open && rem_pos.volume > 0.0 && saved_tp_px > 0.0)
               {
+               ClearActiveTP(pos_key, ticket);
                RecordPendingTP(TSB::PositionKey(rem_pos), rem_pos.symbol, saved_tp_px, rem_pos.magic, 0, 0, rem_pos.is_long);
               }
             else if(!m_inner.LastReadOk())
@@ -1167,30 +1371,31 @@ public:
                if(saved_tp_px > 0.0 && pos_sym != "")
                  {
                   const datetime now_c = m_inner.GetServerTime();
-                  RecordPendingTP(pos_key, pos_sym, saved_tp_px, owner_magic, 0, (now_c > 0 ? (datetime)(now_c + 3) : 0));
+                  RecordPendingTP(pos_key, pos_sym, saved_tp_px, owner_magic, 0, (now_c > 0 ? (datetime)(now_c + 3) : 0), pos_is_long);
                  }
               }
            }
          else if(tp_canceled_pre_close && saved_tp_px > 0.0 && pos_sym != "")
            {
             // Close failed or is async-settling after TP was canceled: delay re-arm on async close so settlement completes first.
+            ClearActiveTP(pos_key, ticket);
             const datetime now_c = m_inner.GetServerTime();
             const datetime nb_ts = (async_close && now_c > 0 ? (datetime)(now_c + 5) : 0);
-            RecordPendingTP(pos_key, pos_sym, saved_tp_px, owner_magic, 0, nb_ts);
+            RecordPendingTP(pos_key, pos_sym, saved_tp_px, owner_magic, 0, nb_ts, pos_is_long);
            }
         }
-      if(tp_cancel_failed && pos_read_ok && m_cfg.enabled && m_cfg.use_resting_limit_tp)
+      if((tp_cancel_failed || !pos_read_ok) && m_cfg.enabled && m_cfg.use_resting_limit_tp)
         {
          bool dummy2 = false;
          const RetInfo cr2 = CancelTPOrdersForKeys(pos_key, ticket, owner_magic, dummy2, pos_sym);
-         if(cr2.code != RC_OK && cr2.code != RC_SKIPPED)
+         if(!AMP_IsCancelConfirmed(cr2))
             Kernel_Log("AMP_TP_ORPHAN_ALERT", StringFormat("ticket=%llu rc=%s msg=%s",
                        ticket, TSB::RCToString(cr2.code), cr2.msg));
         }
       return(close_ret);
      }
 
-   void CancelAllOwnedRestingTPs(const ulong magic_base)
+   void CancelAllOwnedRestingTPs(const ulong magic_base, const bool only_orphans = false)
      {
       m_has_read_override = false;
       if(!HasInner() || !m_cfg.enabled || !m_cfg.use_resting_limit_tp || magic_base == 0)
@@ -1199,8 +1404,8 @@ public:
         {
          m_deinit_sweep_pending = true;
          m_deinit_sweep_magic   = magic_base;
-         Kernel_Log("AMP_TP_DEINIT_CANCEL_SKIPPED", StringFormat("magic=%llu connected=%d trade_allowed=%d sweep_pending=1",
-                      magic_base, (m_inner.IsConnected() ? 1 : 0), (m_inner.IsTradeAllowed() ? 1 : 0)));
+         Kernel_Log("AMP_TP_DEINIT_CANCEL_SKIPPED", StringFormat("magic=%llu connected=%d trade_allowed=%d only_orphans=%d sweep_pending=1",
+                      magic_base, (m_inner.IsConnected() ? 1 : 0), (m_inner.IsTradeAllowed() ? 1 : 0), (only_orphans ? 1 : 0)));
          return;
         }
       OrderInfo orders[];
@@ -1211,6 +1416,18 @@ public:
          m_deinit_sweep_magic   = magic_base;
          return;
         }
+      PositionInfo positions[];
+      int np = 0;
+      if(only_orphans)
+        {
+         np = m_inner.GetOpenPositions("", magic_base, (magic_base > 0), positions);
+         if(np < 0 || !m_inner.LastReadOk())
+           {
+            m_deinit_sweep_pending = true;
+            m_deinit_sweep_magic   = magic_base;
+            return;
+           }
+        }
       bool all_canceled = true;
       for(int i = 0; i < no; ++i)
         {
@@ -1218,6 +1435,22 @@ public:
             continue;
          if(magic_base > 0 && !TSB::IsOwnedMagic(orders[i].magic, magic_base))
             continue;
+         if(only_orphans)
+           {
+            const ulong tp_key = ResolveTPKeyFromOrder(orders[i]);
+            bool has_parent = false;
+            for(int p = 0; p < np; ++p)
+              {
+               if(positions[p].magic == orders[i].magic &&
+                  (TSB::PositionKey(positions[p]) == tp_key || positions[p].ticket == tp_key))
+                 {
+                  has_parent = true;
+                  break;
+                 }
+              }
+            if(has_parent)
+               continue;
+           }
          const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
          if(!AMP_IsCancelConfirmed(cr))
            {
@@ -1234,9 +1467,12 @@ public:
         }
       m_deinit_sweep_pending = false;
       m_deinit_sweep_magic   = 0;
-      ArrayResize(m_pending_tp, 0);
-      ArrayResize(m_active_tp, 0);
-      SaveTPState();
+      if(!only_orphans)
+        {
+         ArrayResize(m_pending_tp, 0);
+         ArrayResize(m_active_tp, 0);
+         SaveTPState();
+        }
      }
 
    // Pure read-only position query: attaches exact-volume matching resting TP without mutating broker state.
@@ -1254,9 +1490,12 @@ public:
 
    void ClearReverseSuspectHalt()
      {
-      if(m_reverse_suspect_halt)
+      const bool was_halted = m_reverse_suspect_halt;
+      if(was_halted)
          Kernel_Log("AMP_TP_REVERSE_HALT_CLEARED", "reason=operator_reset");
       m_reverse_suspect_halt = false;
+      if(was_halted)
+         SaveTPState();
      }
 
    void ClearBrokerHalt()
@@ -1350,8 +1589,25 @@ public:
       // if deferred until reconnect inside live MaintainBroker, the EA is running again so only orphan TPs are swept.
       if(m_deinit_sweep_pending && m_inner.IsConnected() && m_inner.IsTradeAllowed())
         {
+         bool sweep_due = true;
+         const datetime sw_now = m_inner.GetServerTime();
+         if(sw_now > 0)
+           {
+            if(m_deinit_sweep_last_try > 0 && sw_now >= m_deinit_sweep_last_try && (sw_now - m_deinit_sweep_last_try) < 5)
+               sweep_due = false;
+            else
+               m_deinit_sweep_last_try = sw_now;
+           }
+         else
+           {
+            const ulong sw_ms = m_inner.GetTickCountMs();
+            if(m_deinit_sweep_last_ms > 0 && sw_ms >= m_deinit_sweep_last_ms && (sw_ms - m_deinit_sweep_last_ms) < 5000)
+               sweep_due = false;
+            else
+               m_deinit_sweep_last_ms = sw_ms;
+           }
          const ulong smag = (m_deinit_sweep_magic > 0 ? m_deinit_sweep_magic : magic_base);
-         if(smag > 0)
+         if(sweep_due && smag > 0)
            {
             OrderInfo sw_orders[];
             const int sw_no = m_inner.GetOpenOrders("", smag, true, sw_orders);
@@ -1395,7 +1651,7 @@ public:
                  }
               }
            }
-         else
+         else if(smag == 0)
            {
             m_deinit_sweep_pending = false;
             m_deinit_sweep_magic   = 0;
@@ -1403,7 +1659,7 @@ public:
         }
       if(!m_cfg.enabled || !m_cfg.use_resting_limit_tp)
          return;
-      if(!m_tp_state_loaded && StateStore_HasStore())
+      if((!m_tp_state_loaded || (m_loaded_state_key != "" && TPStateKey() != m_loaded_state_key)) && StateStore_HasStore())
          LoadTPState();
 
       const bool cur_mutable = (symbol_filter != "" ? CanMutateSymbol(symbol_filter) : (m_inner.IsConnected() && m_inner.IsTradeAllowed()));
@@ -1429,13 +1685,21 @@ public:
                   (m_reverse_watch[wi].magic == 0 || out[p].magic == m_reverse_watch[wi].magic))
                  {
                   detected = true;
-                  m_reverse_suspect_halt = true;
+                  SetReverseSuspectHalt();
                   Kernel_Log("AMP_TP_LATE_REVERSE_SUSPECT", StringFormat("sym=%s ord=%llu rev_ticket=%llu halt=1",
                                m_reverse_watch[wi].symbol, m_reverse_watch[wi].order_ticket, out[p].ticket));
                   break;
                  }
               }
-            const bool expired_w = (m_reverse_watch[wi].expires_at > 0 && now_w > 0 && now_w >= m_reverse_watch[wi].expires_at);
+            if(m_reverse_watch[wi].expires_at == 0)
+              {
+               if(now_w > 0)
+                  m_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
+               else
+                  m_reverse_watch[wi].ticks_seen++;
+              }
+            const bool expired_w = ((m_reverse_watch[wi].expires_at > 0 && now_w > 0 && now_w >= m_reverse_watch[wi].expires_at) ||
+                                    (m_reverse_watch[wi].expires_at == 0 && m_reverse_watch[wi].ticks_seen >= 30));
             if(detected || expired_w)
               {
                const int wn = ArraySize(m_reverse_watch);
@@ -1501,6 +1765,9 @@ public:
                   if(!AMP_IsCancelConfirmed(dr))
                      Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=DEDUP rc=%s",
                                   orders[i].symbol, orders[i].ticket, TSB::RCToString(dr.code)));
+                  else if(dr.code == RC_SKIPPED)
+                     CheckReverseAfterSkippedCancel(out[match_idx].symbol, live_key, out[match_idx].is_long,
+                                                    out[match_idx].magic, orders[i].ticket, "DEDUP");
                  }
                continue;
               }
@@ -1533,6 +1800,21 @@ public:
                      Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
                                   orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
                      continue;
+                    }
+                  if(cr.code == RC_SKIPPED)
+                    {
+                     if(CheckReverseAfterSkippedCancel(out[match_idx].symbol, live_key, out[match_idx].is_long,
+                                                       out[match_idx].magic, orders[i].ticket, "REPLACE"))
+                        continue;
+                     PositionInfo rechk;
+                     const bool still_open = FindPositionByKey(out[match_idx].symbol, live_key, rechk);
+                     if(!m_inner.LastReadOk() || !still_open || rechk.is_long != out[match_idx].is_long ||
+                        MathAbs(rechk.volume - out[match_idx].volume) > 1e-9)
+                       {
+                        Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=REPLACE_SKIP msg=PARENT_CHANGED_AFTER_SKIP",
+                                     out[match_idx].symbol, orders[i].ticket));
+                        continue;
+                       }
                     }
                   if(!tick_ok)
                     {
@@ -1573,15 +1855,25 @@ public:
                   if(!AMP_IsCancelConfirmed(cr))
                      Kernel_Log("AMP_TP_RESYNC_FAIL", StringFormat("sym=%s ord=%llu op=CANCEL rc=%s",
                                   orders[i].symbol, orders[i].ticket, TSB::RCToString(cr.code)));
+                  else if(cr.code == RC_SKIPPED &&
+                          CheckReverseAfterSkippedCancel(out[match_idx].symbol, live_key, out[match_idx].is_long,
+                                                         out[match_idx].magic, orders[i].ticket,
+                                                         (side_ok ? "SUPPRESSED" : "WRONG_SIDE")))
+                     continue;
                   else if(side_ok)
+                    {
+                     ClearActiveTP(live_key);
                      RecordPendingTP(live_key, out[match_idx].symbol, orders[i].price_open, out[match_idx].magic, m_poll_seq);
+                    }
                   else
                     {
                      Kernel_Log("AMP_TP_WRONG_SIDE_CANCELED", StringFormat("sym=%s key=%llu ord=%llu",
                                   out[match_idx].symbol, live_key, orders[i].ticket));
                      const int aidx = FindActiveTPIndex(live_key);
-                     if(aidx >= 0)
-                        RecordPendingTP(live_key, out[match_idx].symbol, m_active_tp[aidx].tp_price, out[match_idx].magic, m_poll_seq);
+                     const double prev_active_tp = (aidx >= 0 ? m_active_tp[aidx].tp_price : 0.0);
+                     ClearActiveTP(live_key);
+                     if(prev_active_tp > 0.0)
+                        RecordPendingTP(live_key, out[match_idx].symbol, prev_active_tp, out[match_idx].magic, m_poll_seq);
                     }
                  }
               }
@@ -1594,6 +1886,7 @@ public:
                for(int p = 0; p < np; ++p)
                  {
                   if(out[p].symbol == orders[i].symbol &&
+                     out[p].magic == orders[i].magic &&
                      (out[p].ticket == tp_key || TSB::PositionKey(out[p]) == tp_key))
                     {
                      key_exists = true;
@@ -1605,16 +1898,21 @@ public:
                   const RetInfo ocr = m_inner.CancelOrder(orders[i].ticket);
                   if(!AMP_IsCancelConfirmed(ocr))
                      Kernel_Log("AMP_TP_CANCEL_UNCONFIRMED", StringFormat("site=orphan_sym sym=%s ord=%llu rc=%s", orders[i].symbol, orders[i].ticket, TSB::RCToString(ocr.code)));
+                  else if(ocr.code == RC_SKIPPED)
+                     CheckReverseAfterSkippedCancel(orders[i].symbol, tp_key, (orders[i].side == ES_Short), orders[i].magic, orders[i].ticket, "ORPHAN_SYM");
                  }
               }
             else
               {
                PositionInfo orphan_pos;
-               if(!FindPositionByKey(orders[i].symbol, tp_key, orphan_pos) && m_inner.LastReadOk())
+               const bool found_orphan_parent = FindPositionByKey(orders[i].symbol, tp_key, orphan_pos);
+               if((!found_orphan_parent || orphan_pos.magic != orders[i].magic) && m_inner.LastReadOk())
                  {
                   const RetInfo ocr = m_inner.CancelOrder(orders[i].ticket);
                   if(!AMP_IsCancelConfirmed(ocr))
                      Kernel_Log("AMP_TP_CANCEL_UNCONFIRMED", StringFormat("site=orphan_all sym=%s ord=%llu rc=%s", orders[i].symbol, orders[i].ticket, TSB::RCToString(ocr.code)));
+                  else if(ocr.code == RC_SKIPPED)
+                     CheckReverseAfterSkippedCancel(orders[i].symbol, tp_key, (orders[i].side == ES_Short), orders[i].magic, orders[i].ticket, "ORPHAN_ALL");
                  }
               }
            }
@@ -1631,22 +1929,62 @@ public:
                continue;
             int match_cnt = 0;
             int match_p = -1;
-            for(int p = 0; p < np; ++p)
+            if(m_pending_tp[j].entry_order_ticket > 0)
               {
-               if(tp_matched[p])
-                  continue;
-               if(out[p].symbol == m_pending_tp[j].symbol &&
-                  out[p].magic == m_pending_tp[j].magic &&
-                  out[p].is_long == m_pending_tp[j].pos_is_long)
+               for(int p = 0; p < np; ++p)
                  {
-                  match_cnt++;
-                  match_p = p;
+                  if(tp_matched[p])
+                     continue;
+                  if(out[p].symbol == m_pending_tp[j].symbol &&
+                     out[p].magic == m_pending_tp[j].magic &&
+                     out[p].is_long == m_pending_tp[j].pos_is_long &&
+                     (out[p].ticket == m_pending_tp[j].entry_order_ticket ||
+                      out[p].position_id == m_pending_tp[j].entry_order_ticket))
+                    {
+                     match_cnt = 1;
+                     match_p = p;
+                     break;
+                    }
+                 }
+              }
+            if(match_cnt == 0)
+              {
+               for(int p = 0; p < np; ++p)
+                 {
+                  if(tp_matched[p])
+                     continue;
+                  const ulong cand_k = TSB::PositionKey(out[p]);
+                  bool claimed = false;
+                  for(int q = 0; q < ArraySize(m_pending_tp); ++q)
+                    {
+                     if(q != j && m_pending_tp[q].pos_key > 0 && m_pending_tp[q].pos_key == cand_k)
+                       { claimed = true; break; }
+                    }
+                  if(claimed)
+                     continue;
+                  if(out[p].symbol == m_pending_tp[j].symbol &&
+                     out[p].magic == m_pending_tp[j].magic &&
+                     out[p].is_long == m_pending_tp[j].pos_is_long)
+                    {
+                     match_cnt++;
+                     match_p = p;
+                    }
                  }
               }
             if(match_cnt == 1 && match_p >= 0)
               {
-               m_pending_tp[j].pos_key = TSB::PositionKey(out[match_p]);
-               unres_changed = true;
+               const ulong resolved_k = TSB::PositionKey(out[match_p]);
+               bool already_owned = false;
+               for(int q = 0; q < ArraySize(m_pending_tp); ++q)
+                 {
+                  if(q != j && m_pending_tp[q].pos_key == resolved_k)
+                    { already_owned = true; break; }
+                 }
+               if(!already_owned)
+                 {
+                  m_pending_tp[j].pos_key = resolved_k;
+                  unres_changed = true;
+                 }
               }
             else if(m_pending_tp[j].created_time <= 0 && unres_now > 0)
               {
@@ -1872,6 +2210,84 @@ public:
       return(ResolveTPKeyFromOrder(ord));
      }
 
+   // Read-only loader of persisted A| (order_ticket, pos_key) pairs for disabled-mode orphan sweeps.
+   void LoadPersistedTicketsReadOnly(const ulong magic_base, ulong &out_tickets[], ulong &out_keys[],
+                                     const string symbol_hint = "", const string instance_id_hint = "") const
+     {
+      ArrayResize(out_tickets, 0);
+      ArrayResize(out_keys, 0);
+      if(!StateStore_HasStore() || magic_base == 0)
+         return;
+      const string eff_sym  = (symbol_hint != "" ? symbol_hint : (m_cfg.symbol != "" ? m_cfg.symbol : "ALL"));
+      const string eff_inst = (instance_id_hint != "" ? instance_id_hint : m_cfg.instance_id);
+      const string key = ("AMP_TP_" + StateStore_MakeKey(eff_sym, magic_base, Platform_GetAccountIdentity(), eff_inst));
+      if(key == "" || !StateStore_Exists(key))
+         return;
+      string payload = "";
+      if(!StateStore_Load(key, payload) || payload == "")
+         return;
+      string lines[];
+      const int nl = StringSplit(payload, '\n', lines);
+      string crc_body = "";
+      bool has_ver = false, has_crc = false, has_end = false, end_is_last = true;
+      uint file_crc = 0;
+      ulong tmp_t[];
+      ulong tmp_k[];
+      for(int i = 0; i < nl; ++i)
+        {
+         string line = lines[i];
+         StringReplace(line, "\r", "");
+         if(line == "")
+            continue;
+         if(has_end)
+           {
+            end_is_last = false;
+            break;
+           }
+         if(StringFind(line, "CRC=") == 0)
+           {
+            has_crc = true;
+            file_crc = (uint)StringToInteger(StringSubstr(line, 4));
+            continue;
+           }
+         if(line == "END=1")
+           {
+            has_end = true;
+            continue;
+           }
+         crc_body += line + "\n";
+         if(line == "V=1")
+           {
+            has_ver = true;
+            continue;
+           }
+         string cols[];
+         if(StringSplit(line, '|', cols) >= 7 && cols[0] == "A")
+           {
+            const ulong pk = (ulong)StringToInteger(cols[1]);
+            const ulong ot = (ulong)StringToInteger(cols[2]);
+            if(pk > 0 && ot > 0)
+              {
+               const int sz = ArraySize(tmp_t);
+               ArrayResize(tmp_t, sz + 1);
+               ArrayResize(tmp_k, sz + 1);
+               tmp_t[sz] = ot;
+               tmp_k[sz] = pk;
+              }
+           }
+        }
+      if(!has_ver || !has_crc || !has_end || !end_is_last || TSB_FNV1a(crc_body) != file_crc)
+         return;
+      const int n_out = ArraySize(tmp_t);
+      ArrayResize(out_tickets, n_out);
+      ArrayResize(out_keys, n_out);
+      for(int j = 0; j < n_out; ++j)
+        {
+         out_tickets[j] = tmp_t[j];
+         out_keys[j]    = tmp_k[j];
+        }
+     }
+
    bool GetDealInfo(const ulong deal_ticket, DealInfo &out)
      {
       out.Reset();
@@ -1890,27 +2306,37 @@ public:
 
 static CPlatformAdapterAMP g_amp_adapter;
 
-inline void AMP_Unbind(const ulong magic_base = 0, const bool cancel_resting_tps = false)
+inline void AMP_Unbind(const ulong magic_base = 0, const bool cancel_resting_tps = false, const bool only_orphans = false)
   {
    if(g_platform_adapter == GetPointer(g_amp_adapter))
      {
       if(cancel_resting_tps)
-         g_amp_adapter.CancelAllOwnedRestingTPs(magic_base);
+         g_amp_adapter.CancelAllOwnedRestingTPs(magic_base, only_orphans);
       Platform_SetAdapter(g_amp_adapter.Inner());
       g_amp_adapter.ClearInner();
      }
   }
 
-static bool  g_amp_disabled_sweep_pending = false;
-static ulong g_amp_disabled_sweep_magic   = 0;
+static bool     g_amp_disabled_sweep_pending  = false;
+static ulong    g_amp_disabled_sweep_magic    = 0;
+static string   g_amp_disabled_sweep_sym      = "";
+static string   g_amp_disabled_sweep_inst     = "";
+static datetime g_amp_disabled_sweep_last_try = 0;
+static ulong    g_amp_disabled_sweep_last_ms  = 0;
 
 inline void AMP_ResetDisabledSweepState()
   {
-   g_amp_disabled_sweep_pending = false;
-   g_amp_disabled_sweep_magic   = 0;
+   g_amp_disabled_sweep_pending  = false;
+   g_amp_disabled_sweep_magic    = 0;
+   g_amp_disabled_sweep_sym      = "";
+   g_amp_disabled_sweep_inst     = "";
+   g_amp_disabled_sweep_last_try = 0;
+   g_amp_disabled_sweep_last_ms  = 0;
   }
 
-inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base)
+inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base,
+                                                const string symbol_hint = "",
+                                                const string instance_id_hint = "")
   {
    if(!Platform_HasAdapter() || magic_base == 0)
       return;
@@ -1918,6 +2344,8 @@ inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base)
      {
       g_amp_disabled_sweep_pending = true;
       g_amp_disabled_sweep_magic   = magic_base;
+      g_amp_disabled_sweep_sym     = symbol_hint;
+      g_amp_disabled_sweep_inst    = instance_id_hint;
       return;
      }
    OrderInfo orders[];
@@ -1926,12 +2354,16 @@ inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base)
      {
       g_amp_disabled_sweep_pending = true;
       g_amp_disabled_sweep_magic   = magic_base;
+      g_amp_disabled_sweep_sym     = symbol_hint;
+      g_amp_disabled_sweep_inst    = instance_id_hint;
       return;
      }
    if(no <= 0)
      {
       g_amp_disabled_sweep_pending = false;
       g_amp_disabled_sweep_magic   = 0;
+      g_amp_disabled_sweep_sym     = "";
+      g_amp_disabled_sweep_inst    = "";
       return;
      }
    PositionInfo positions[];
@@ -1940,17 +2372,34 @@ inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base)
      {
       g_amp_disabled_sweep_pending = true;
       g_amp_disabled_sweep_magic   = magic_base;
+      g_amp_disabled_sweep_sym     = symbol_hint;
+      g_amp_disabled_sweep_inst    = instance_id_hint;
       return;
      }
+   ulong persisted_tickets[];
+   ulong persisted_keys[];
+   g_amp_adapter.LoadPersistedTicketsReadOnly(magic_base, persisted_tickets, persisted_keys, symbol_hint, instance_id_hint);
+   const int n_pers = ArraySize(persisted_tickets);
    bool all_ok = true;
    for(int i = 0; i < no; ++i)
      {
-      if(!g_amp_adapter.IsTrackedTPOrder(orders[i]))
+      ulong pers_key = 0;
+      for(int k = 0; k < n_pers; ++k)
+        {
+         if(persisted_tickets[k] == orders[i].ticket)
+           {
+            pers_key = persisted_keys[k];
+            break;
+           }
+        }
+      if(!g_amp_adapter.IsTrackedTPOrder(orders[i]) && pers_key == 0)
          continue;
       if(!TSB::IsOwnedMagic(orders[i].magic, magic_base))
          continue;
       // V463-05: Preserve live resting TPs protecting an open parent position; cancel orphans only.
-      const ulong tp_key = g_amp_adapter.ResolveTrackedTPKey(orders[i]);
+      ulong tp_key = g_amp_adapter.ResolveTrackedTPKey(orders[i]);
+      if(tp_key == 0)
+         tp_key = pers_key;
       bool has_parent = false;
       for(int p = 0; p < np; ++p)
         {
@@ -1973,11 +2422,15 @@ inline void AMP_SweepOrphanRestingTPsIfDisabled(const ulong magic_base)
      {
       g_amp_disabled_sweep_pending = false;
       g_amp_disabled_sweep_magic   = 0;
+      g_amp_disabled_sweep_sym     = "";
+      g_amp_disabled_sweep_inst    = "";
      }
    else
      {
       g_amp_disabled_sweep_pending = true;
       g_amp_disabled_sweep_magic   = magic_base;
+      g_amp_disabled_sweep_sym     = symbol_hint;
+      g_amp_disabled_sweep_inst    = instance_id_hint;
      }
   }
 
@@ -1985,7 +2438,23 @@ inline void AMP_RetryDisabledOrphanSweepIfPending()
   {
    if(!g_amp_disabled_sweep_pending || g_amp_disabled_sweep_magic == 0)
       return;
-   AMP_SweepOrphanRestingTPsIfDisabled(g_amp_disabled_sweep_magic);
+   const datetime now_t = Platform_GetServerTime();
+   if(now_t > 0)
+     {
+      if(g_amp_disabled_sweep_last_try > 0 && now_t >= g_amp_disabled_sweep_last_try &&
+         (now_t - g_amp_disabled_sweep_last_try) < 5)
+         return;
+      g_amp_disabled_sweep_last_try = now_t;
+     }
+   else
+     {
+      const ulong now_ms = Platform_GetTickCountMs();
+      if(g_amp_disabled_sweep_last_ms > 0 && now_ms >= g_amp_disabled_sweep_last_ms &&
+         (now_ms - g_amp_disabled_sweep_last_ms) < 5000)
+         return;
+      g_amp_disabled_sweep_last_ms = now_ms;
+     }
+   AMP_SweepOrphanRestingTPsIfDisabled(g_amp_disabled_sweep_magic, g_amp_disabled_sweep_sym, g_amp_disabled_sweep_inst);
   }
 
 inline void AMP_Bind(const AMPFuturesConfig &amp)

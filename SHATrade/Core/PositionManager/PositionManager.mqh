@@ -728,13 +728,17 @@ inline bool PM_Step(const string symbol,
          RetInfo mod_ret = Exec_AttachOrModify(positions[i].ticket, positions[i].symbol, dec.new_sl, dec.new_tp);
          if(mod_ret.code == RC_OK)
            {
+            const ulong pkey_t = TSB::PositionKey(positions[i]);
+            const int didx_pre = Exec_FindDeferredIndex(pkey_t, positions[i].ticket, positions[i].symbol);
+            const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
+            const double prev_tp_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].tp_at_defer : 0.0);
             // V464-07: Sync deferred baseline before reconcile so own trail/BE move never triggers manual_override.
             Exec_SyncDeferredAfterOwnModify(positions[i].ticket, positions[i].position_id,
                                             positions[i].symbol, dec.new_sl, dec.new_tp);
-            const ulong pkey_t = TSB::PositionKey(positions[i]);
             ReconcileReport rep;
             const bool recon_ok = Exec_Reconcile(rep);
             loop_reconciled = true;
+            const double sl_tol = MathMax(1e-8, (mkt.meta.tick_size > 0.0 ? mkt.meta.tick_size : mkt.meta.point) * 0.5);
             bool trail_confirmed = false;
             if(recon_ok)
               {
@@ -745,9 +749,19 @@ inline bool PM_Step(const string symbol,
                   if(post_pos[pp].ticket == positions[i].ticket ||
                      TSB::PositionKey(post_pos[pp]) == pkey_t)
                     {
-                     trail_confirmed = (post_pos[pp].sl > 0.0 && MathAbs(post_pos[pp].sl - dec.new_sl) <= 1e-4);
+                     trail_confirmed = (post_pos[pp].sl > 0.0 && MathAbs(post_pos[pp].sl - dec.new_sl) <= sl_tol);
                      break;
                     }
+                 }
+              }
+            if(!trail_confirmed && didx_pre >= 0)
+              {
+               const int didx_post = Exec_FindDeferredIndex(pkey_t, positions[i].ticket, positions[i].symbol);
+               if(didx_post >= 0)
+                 {
+                  g_oms_deferred[didx_post].sl_at_defer = prev_sl_at_defer;
+                  g_oms_deferred[didx_post].tp_at_defer = prev_tp_at_defer;
+                  g_oms_deferred_rev++;
                  }
               }
             const int post_t_idx = PM_GetOrCreateTrackIndex(positions[i]);

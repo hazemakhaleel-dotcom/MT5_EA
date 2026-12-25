@@ -318,7 +318,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
               }
             const double eff_tp = (State_IsKillActive() ? matched_tp : (norm_tp > 0.0 ? norm_tp : matched_tp));
             const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
-            if(mod.code == RC_OK)
+            if(mod.code == RC_OK || (mod.code == RC_SKIPPED && mod.reason == RR_NoChanges))
               {
                // P1-EX4: Confirm post-fill bracket via live readback (fail-closed) before declaring attached.
                PositionInfo ver_pos[];
@@ -331,8 +331,11 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                     {
                      if(ver_pos[vk].ticket == pos_ticket || TSB::PositionKey(ver_pos[vk]) == pos_key)
                        {
-                        const bool sl_ok = (eff_sl <= 0.0 || (ver_pos[vk].sl > 0.0 && MathAbs(ver_pos[vk].sl - eff_sl) <= 1e-4));
-                        const bool tp_ok = (eff_tp <= 0.0 || (ver_pos[vk].tp > 0.0 && MathAbs(ver_pos[vk].tp - eff_tp) <= 1e-4));
+                        const double ver_step = (post_mkt.meta.tick_size > 0.0 ? post_mkt.meta.tick_size
+                                                 : (mkt.meta.tick_size > 0.0 ? mkt.meta.tick_size : mkt.meta.point));
+                        const double ver_tol = MathMax(1e-8, ver_step * 0.5);
+                        const bool sl_ok = (eff_sl <= 0.0 || (ver_pos[vk].sl > 0.0 && MathAbs(ver_pos[vk].sl - eff_sl) <= ver_tol));
+                        const bool tp_ok = (eff_tp <= 0.0 || (ver_pos[vk].tp > 0.0 && MathAbs(ver_pos[vk].tp - eff_tp) <= ver_tol));
                         verified = (sl_ok && tp_ok);
                         break;
                        }
@@ -359,7 +362,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                   eff_sl = matched_sl;
               }
             const RetInfo mod_sl = Platform_ModifyPosition(pos_ticket, eff_sl, matched_tp);
-            if(mod_sl.code == RC_OK)
+            if(mod_sl.code == RC_OK || (mod_sl.code == RC_SKIPPED && mod_sl.reason == RR_NoChanges))
               {
                PositionInfo ver_sl[];
                int nver_sl = 0;
@@ -369,7 +372,10 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                     {
                      if(ver_sl[vk].ticket == pos_ticket || TSB::PositionKey(ver_sl[vk]) == pos_key)
                        {
-                        if(ver_sl[vk].sl > 0.0 && MathAbs(ver_sl[vk].sl - eff_sl) <= 1e-4)
+                        const double sl_step = (post_mkt.meta.tick_size > 0.0 ? post_mkt.meta.tick_size
+                                                : (mkt.meta.tick_size > 0.0 ? mkt.meta.tick_size : mkt.meta.point));
+                        const double sl_tol = MathMax(1e-8, sl_step * 0.5);
+                        if(ver_sl[vk].sl > 0.0 && MathAbs(ver_sl[vk].sl - eff_sl) <= sl_tol)
                            matched_sl = eff_sl;
                         break;
                        }

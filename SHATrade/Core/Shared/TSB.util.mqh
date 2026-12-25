@@ -88,6 +88,11 @@ namespace TSB
          const uint ch = StringGetCharacter(raw, i);
          h ^= (ch & 0xFFu);
          h *= 16777619u;
+         if(ch > 0xFFu)
+           {
+            h ^= ((ch >> 8) & 0xFFu);
+            h *= 16777619u;
+           }
          const bool ok = ((ch >= '0' && ch <= '9') ||
                           (ch >= 'A' && ch <= 'Z') ||
                           (ch >= 'a' && ch <= 'z') ||
@@ -101,6 +106,27 @@ namespace TSB
       if(replaced)
          out += StringFormat("_%04X", (h & 0xFFFFu));
       return(out);
+     }
+
+   inline bool ParseUlong(const string raw, ulong &out)
+     {
+      out = 0;
+      const int n = StringLen(raw);
+      if(n <= 0)
+         return(false);
+      ulong acc = 0;
+      for(int i = 0; i < n; ++i)
+        {
+         const uint ch = StringGetCharacter(raw, i);
+         if(ch < '0' || ch > '9')
+            return(false);
+         const ulong d = (ulong)(ch - '0');
+         if(acc > ((ULONG_MAX - d) / 10))
+            return(false);
+         acc = acc * 10 + d;
+        }
+      out = acc;
+      return(true);
      }
 
    inline string RCToString(const RC code)

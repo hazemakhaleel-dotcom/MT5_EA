@@ -378,7 +378,8 @@ public:
       out_adv.strategy_tag = "EMA_CROSS";
 
       if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid ||
-         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) || mkt.bid <= 0.0 || mkt.ask <= 0.0 ||
+         mkt.ask < mkt.bid)
         {
          out_adv.reason = XR_Signal;
          return(true);

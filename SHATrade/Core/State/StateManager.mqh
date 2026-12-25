@@ -109,7 +109,7 @@ inline bool State_Init(const StateConfig &cfg,
   {
    g_state_cfg = cfg;
    g_state_telemetry.Reset();
-   if(initial_equity > 0.0)
+   if(TSB::IsFinite(initial_equity) && initial_equity > 0.0)
      {
       g_state_telemetry.day_start_equity = initial_equity;
       g_state_telemetry.peak_equity      = initial_equity;
@@ -136,13 +136,13 @@ inline void State_RestorePersisted(const long saved_day_key,
                                    const string pause_reason,
                                    const datetime now)
   {
-   if(saved_peak_eq > g_state_telemetry.peak_equity)
+   if(TSB::IsFinite(saved_peak_eq) && saved_peak_eq > g_state_telemetry.peak_equity)
       g_state_telemetry.peak_equity = saved_peak_eq;
 
    const long cur_day_key = (now > 0 ? State_DayKey(now) : 0);
-   if(saved_day_key > 0 && saved_day_start_eq > 0.0)
+   if(saved_day_key > 0 && TSB::IsFinite(saved_day_start_eq) && saved_day_start_eq > 0.0)
      {
-      if(cur_day_key <= 0 || cur_day_key == saved_day_key)
+      if(cur_day_key <= 0 || cur_day_key <= saved_day_key)
         {
          g_state_telemetry.current_day_key  = saved_day_key;
          g_state_telemetry.day_start_equity = saved_day_start_eq;
@@ -258,7 +258,7 @@ inline void State_UpdateAccount(const double equity, const datetime now)
 // Explicit manual reset API for latched HF_TotalDDReached and peak-equity high-water mark.
 inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
   {
-   g_state_telemetry.peak_equity  = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
+   g_state_telemetry.peak_equity  = (TSB::IsFinite(new_peak_equity) && new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
    g_state_telemetry.total_dd_pct = 0.0;
    State_ClearHealth(HF_TotalDDReached);
    g_state_persist_rev++;
@@ -266,6 +266,8 @@ inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
 
 inline void State_RecordSlippage(const double slip_units)
   {
+   if(!TSB::IsFinite(slip_units))
+      return;
    g_state_telemetry.slippage_fills++;
    g_state_telemetry.cum_slippage_units += slip_units;
   }
@@ -323,11 +325,14 @@ inline void State_RecordExec(const RetInfo &ret, const bool bracket_ok = true)
 inline void State_RecordExit(const double realized_pnl = 0.0)
   {
    g_state_telemetry.exits_sent++;
-   g_state_telemetry.cum_pnl += realized_pnl;
+   if(TSB::IsFinite(realized_pnl))
+      g_state_telemetry.cum_pnl += realized_pnl;
   }
 
 inline void State_RecordRealizedPnL(const double pnl)
   {
+   if(!TSB::IsFinite(pnl))
+      return;
    g_state_telemetry.cum_pnl += pnl;
   }
 

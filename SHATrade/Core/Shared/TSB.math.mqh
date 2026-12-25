@@ -67,17 +67,20 @@ namespace TSB
 
    inline double PointsToOffset(const double points, const double point, const bool add)
      {
-      if(point <= 0.0)
+      if(!IsFinite(points) || !IsFinite(point) || point <= 0.0)
          return(0.0);
       const double delta = points * point;
+      if(!IsFinite(delta))
+         return(0.0);
       return(add ? delta : -delta);
      }
 
    inline double PriceToPoints(const double from, const double to, const double point)
      {
-      if(point <= 0.0)
+      if(!IsFinite(from) || !IsFinite(to) || !IsFinite(point) || point <= 0.0)
          return(0.0);
-      return((to - from) / point);
+      const double res = (to - from) / point;
+      return(IsFinite(res) ? res : 0.0);
      }
 
    inline double Clamp(const double value, const double lo, const double hi)

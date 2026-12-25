@@ -61,7 +61,9 @@ inline void Exec_RecordAsyncOrder(const ulong order_ticket,
                                   const string symbol,
                                   const ulong magic,
                                   const bool is_long,
-                                  const double residual_vol)
+                                  const double residual_vol,
+                                  const double target_pos_vol = 0.0,
+                                  const bool target_is_reduction = false)
   {
    if(symbol == "")
       return;
@@ -72,7 +74,9 @@ inline void Exec_RecordAsyncOrder(const ulong order_ticket,
         {
          if(g_oms_async_orders[i].order_ticket == order_ticket)
            {
-            g_oms_async_orders[i].residual_vol = residual_vol;
+            g_oms_async_orders[i].residual_vol        = residual_vol;
+            g_oms_async_orders[i].target_pos_vol      = target_pos_vol;
+            g_oms_async_orders[i].target_is_reduction = target_is_reduction;
             return;
            }
         }
@@ -84,12 +88,14 @@ inline void Exec_RecordAsyncOrder(const ulong order_ticket,
      }
    ArrayResize(g_oms_async_orders, n + 1);
    g_oms_async_orders[n].Reset();
-   g_oms_async_orders[n].order_ticket = order_ticket;
-   g_oms_async_orders[n].symbol       = symbol;
-   g_oms_async_orders[n].magic        = magic;
-   g_oms_async_orders[n].is_long      = is_long;
-   g_oms_async_orders[n].residual_vol = residual_vol;
-   g_oms_async_orders[n].created_time = Platform_GetServerTime();
+   g_oms_async_orders[n].order_ticket        = order_ticket;
+   g_oms_async_orders[n].symbol              = symbol;
+   g_oms_async_orders[n].magic               = magic;
+   g_oms_async_orders[n].is_long             = is_long;
+   g_oms_async_orders[n].residual_vol        = residual_vol;
+   g_oms_async_orders[n].target_pos_vol      = target_pos_vol;
+   g_oms_async_orders[n].target_is_reduction = target_is_reduction;
+   g_oms_async_orders[n].created_time        = Platform_GetServerTime();
   }
 
 inline int Exec_AsyncOrderCount()
@@ -117,19 +123,54 @@ inline int Exec_ReconcileAsyncOrders(const OrderInfo &broker_orders[],
             if(broker_orders[bo].ticket == g_oms_async_orders[i].order_ticket)
               { resolved = true; break; }
            }
-         for(int p = 0; !resolved && p < ArraySize(broker_pos); ++p)
+         if(!resolved && g_oms_async_orders[i].target_is_reduction)
            {
-            if(broker_pos[p].ticket == g_oms_async_orders[i].order_ticket ||
-               broker_pos[p].position_id == g_oms_async_orders[i].order_ticket)
+            // V465-05: Netting opposite-side partial reduction / exact close resolves when opposite exposure drops to <= target_pos_vol.
+            double opp_vol = 0.0;
+            for(int p = 0; p < ArraySize(broker_pos); ++p)
+              {
+               if(broker_pos[p].symbol == g_oms_async_orders[i].symbol &&
+                  (g_oms_async_orders[i].magic == 0 || broker_pos[p].magic == g_oms_async_orders[i].magic) &&
+                  broker_pos[p].is_long != g_oms_async_orders[i].is_long)
+                  opp_vol += broker_pos[p].volume;
+              }
+            if(opp_vol <= g_oms_async_orders[i].target_pos_vol + 1e-6)
                resolved = true;
+           }
+         else if(!resolved && g_oms_async_orders[i].target_pos_vol > 0.0)
+           {
+            // V465-05: Partial-fill / netting scale-in / flip resolves only when same-side exposure reaches target_pos_vol.
+            double sum_vol = 0.0;
+            for(int p = 0; p < ArraySize(broker_pos); ++p)
+              {
+               if(broker_pos[p].symbol == g_oms_async_orders[i].symbol &&
+                  (g_oms_async_orders[i].magic == 0 || broker_pos[p].magic == g_oms_async_orders[i].magic) &&
+                  broker_pos[p].is_long == g_oms_async_orders[i].is_long)
+                  sum_vol += broker_pos[p].volume;
+              }
+            if(sum_vol >= g_oms_async_orders[i].target_pos_vol - 1e-6)
+               resolved = true;
+           }
+         else
+           {
+            for(int p = 0; !resolved && p < ArraySize(broker_pos); ++p)
+              {
+               if(broker_pos[p].ticket == g_oms_async_orders[i].order_ticket ||
+                  broker_pos[p].position_id == g_oms_async_orders[i].order_ticket)
+                  resolved = true;
+              }
            }
         }
       else
         {
          for(int o = 0; o < ArraySize(broker_orders); ++o)
            {
+            const bool ord_long = (broker_orders[o].side == ES_Long);
             if(broker_orders[o].symbol == g_oms_async_orders[i].symbol &&
-               broker_orders[o].magic == g_oms_async_orders[i].magic)
+               broker_orders[o].magic == g_oms_async_orders[i].magic &&
+               ord_long == g_oms_async_orders[i].is_long &&
+               (g_oms_async_orders[i].residual_vol <= 0.0 ||
+                MathAbs(broker_orders[o].volume - g_oms_async_orders[i].residual_vol) <= 1e-6))
               { resolved = true; break; }
            }
         }
@@ -392,14 +433,14 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
    if(desired_sl > 0.0)
      {
       const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
-      // V463-19: Require protective-side SL when open_price is known so wrong-side/corrupt SL cannot clear defer.
+      // V463-19: Require protective-side SL when open_price is known and no prior SL existed at defer.
       const bool side_valid      = (open_price <= 0.0 ||
                                     (is_long ? (actual_sl < open_price + tol) : (actual_sl > open_price - tol)));
-      // V464-07: When an SL already existed at defer, require manual SL edits to tighten (not widen) protection.
+      // V464-07: When an SL already existed at defer, allow tightening (including in-profit BE/trail past open_price).
       const bool tight_valid     = (sl_at_defer <= 0.0 ||
                                     (is_long ? (actual_sl >= sl_at_defer - tol) : (actual_sl <= sl_at_defer + tol)));
       const bool externally_set  = (actual_sl > 0.0 && side_valid && tight_valid && sl_at_defer <= 0.0);
-      const bool externally_mod  = (actual_sl > 0.0 && side_valid && tight_valid && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
+      const bool externally_mod  = (actual_sl > 0.0 && tight_valid && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
          manual_override = true;
       sl_ok = (matches_desired || externally_set || externally_mod);
@@ -452,7 +493,6 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int b = 0; b < b_count; ++b)
      {
       next[b] = broker[b];
-      const ulong pkey = TSB::PositionKey(broker[b]);
       const int idx    = cached_idx[b];
 
       int def_idx = Exec_FindDeferredIndex(broker[b].ticket, broker[b].position_id, broker[b].symbol);
@@ -901,7 +941,7 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
         }
       if(d.ticket > 0)
         {
-         const int existing = Exec_FindDeferredIndex(d.ticket, 0, d.symbol);
+         const int existing = Exec_FindDeferredIndex(d.ticket, d.position_id, d.symbol);
          if(existing >= 0)
            {
             g_oms_deferred[existing] = d; // Keep-last: newer persisted state supersedes older row.

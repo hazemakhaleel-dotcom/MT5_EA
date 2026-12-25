@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.64"
-#property description "SHATrade v4.6.4 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.65"
+#property description "SHATrade v4.6.5 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -26,7 +26,7 @@ void BuildAMPConfig(AMPFuturesConfig &amp)
    amp.magic_base              = TSB::MagicBase(INP_KernelMagicBase);
    amp.symbol                  = (INP_KernelSymbol != "" ? INP_KernelSymbol : _Symbol);
    amp.instance_id             = (INP_InstanceId != "" ? INP_InstanceId
-                                  : ("C" + IntegerToString((long)ChartID()) + "_TF" + IntegerToString((int)Period())));
+                                  : ("C" + IntegerToString((long)ChartID())));
    amp.persist_state           = (INP_KernelPersistState && MQLInfoInteger(MQL_TESTER) == 0);
   }
 
@@ -48,7 +48,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.magic_base               = INP_KernelMagicBase;
    cfg.filter_magic             = INP_KernelFilterMagic;
    cfg.instance_id              = (INP_InstanceId != "" ? INP_InstanceId
-                                   : ("C" + IntegerToString((long)ChartID()) + "_TF" + IntegerToString((int)Period())));
+                                   : ("C" + IntegerToString((long)ChartID())));
 
    cfg.market_cfg.default_bars          = INP_MarketDefaultBars;
    cfg.market_cfg.meta_cache_sec        = INP_MarketMetaCacheSec;
@@ -144,6 +144,22 @@ bool ValidateInputs()
   {
    if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
       return(false);
+   if(INP_KernelAssetClass != AC_Auto && INP_KernelAssetClass != AC_Forex &&
+      INP_KernelAssetClass != AC_Futures && INP_KernelAssetClass != AC_Stocks)
+      return(false);
+   if(INP_KernelDistanceUnit != DU_Auto && INP_KernelDistanceUnit != DU_Points &&
+      INP_KernelDistanceUnit != DU_Ticks)
+      return(false);
+   if(INP_ExecPreferredFilling != ORDER_FILLING_FOK &&
+      INP_ExecPreferredFilling != ORDER_FILLING_IOC &&
+      INP_ExecPreferredFilling != ORDER_FILLING_RETURN)
+      return(false);
+   if(INP_PMTrailMode != PM_TRAIL_NONE && INP_PMTrailMode != PM_TRAIL_BE_ONLY &&
+      INP_PMTrailMode != PM_TRAIL_FIXED && INP_PMTrailMode != PM_TRAIL_ATR &&
+      INP_PMTrailMode != PM_TRAIL_PERCENT)
+      return(false);
+   if(INP_PMTriggerPriceMode != TPM_BidAsk && INP_PMTriggerPriceMode != TPM_LastOrBidAsk)
+      return(false);
    if(!TSB::IsFinite(INP_RiskPerTradePct) || INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
       return(false);
    if(!TSB::IsFinite(INP_MinRiskReward) || INP_MinRiskReward < 0.0)
@@ -156,7 +172,7 @@ bool ValidateInputs()
       return(false);
    if(!TSB::IsFinite(INP_RiskRoundTurnCost) || INP_RiskRoundTurnCost < 0.0)
       return(false);
-   if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
+   if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0 || INP_PortfolioMaxOpenRiskPct > 100.0)
       return(false);
    if(INP_KernelUseTimer && (INP_KernelTimerMs <= 0 || INP_KernelTimerMs > 60000))
       return(false);
@@ -167,7 +183,7 @@ bool ValidateInputs()
       return(false);
    if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
       return(false);
-   if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
+   if(INP_KernelMagicBase > (ulong)(LONG_MAX - TSB_MAGIC_SPAN))
       return(false);
    if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
       return(false);
@@ -262,6 +278,25 @@ bool ValidateInputs()
       if(!Market_IsCutoffConfigValid(tmp_mcfg))
          return(false);
      }
+   if(INP_KernelStartKill && INP_KernelClearKillOnStart)
+      return(false);
+   const bool any_rec = (INP_KernelClearKillOnStart || INP_KernelResetTotalDDOnStart || INP_KernelResetErrorStormOnStart);
+   if(any_rec && INP_KernelRecoveryNonce == "")
+      return(false);
+   if(INP_KernelRecoveryNonce != "")
+     {
+      const int nlen = StringLen(INP_KernelRecoveryNonce);
+      if(nlen > 32)
+         return(false);
+      for(int ni = 0; ni < nlen; ++ni)
+        {
+         const ushort ch = StringGetCharacter(INP_KernelRecoveryNonce, ni);
+         const bool ok_ch = ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+                             (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '-');
+         if(!ok_ch)
+            return(false);
+        }
+     }
    return(true);
   }
 
@@ -270,6 +305,15 @@ int OnInit()
    if(!ValidateInputs())
      {
       Print("SHATrade OnInit rejected: invalid input parameters");
+      if(INP_KernelMagicBase > 0 && INP_KernelMagicBase <= (ulong)(LONG_MAX - TSB_MAGIC_SPAN))
+        {
+         const string sw_sym  = (INP_KernelSymbol != "" ? INP_KernelSymbol : _Symbol);
+         const string sw_inst = (INP_InstanceId != "" ? INP_InstanceId : ("C" + IntegerToString((long)ChartID())));
+         PlatformMT5_Bind();
+         AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(INP_KernelMagicBase), sw_sym, sw_inst);
+         AMP_ResetDisabledSweepState();
+         PlatformMT5_Unbind();
+        }
       return(INIT_PARAMETERS_INCORRECT);
      }
 
@@ -277,34 +321,35 @@ int OnInit()
 
    KernelConfig cfg;
    BuildKernelConfig(cfg);
+   int amp_tz_offset_min = 0;
    if(INP_AMPEnable)
      {
       AMPFuturesConfig amp;
       BuildAMPConfig(amp);
+      amp_tz_offset_min = amp.server_to_ct_offset_min;
       AMP_ApplyConfig(cfg, amp);
       AMP_Bind(amp);
       if(!amp.use_resting_limit_tp)
-         AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base));
-      Kernel_Log("AMP_TZ_OFFSET_ACTIVE", StringFormat("offset_min=%d cutoff=%s flatten=%s dst_note=verify_US_EU_DST",
-                 amp.server_to_ct_offset_min, INP_AMPEntryCutoff, INP_AMPFlatten));
+         AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base), amp.symbol, amp.instance_id);
      }
    else
      {
-      AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base));
+      const string sw_sym = (cfg.symbol != "" ? cfg.symbol : _Symbol);
+      AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(cfg.magic_base), sw_sym, cfg.instance_id);
      }
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
-      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
-      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
@@ -312,15 +357,39 @@ int OnInit()
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
-      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true);
+      AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
+   if(INP_AMPEnable)
+      Kernel_Log("AMP_TZ_OFFSET_ACTIVE", StringFormat("offset_min=%d cutoff=%s flatten=%s dst_note=verify_US_EU_DST",
+                 amp_tz_offset_min, INP_AMPEntryCutoff, INP_AMPFlatten));
 
-   if(INP_KernelClearKillOnStart)
-      Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
-   if(INP_KernelResetTotalDDOnStart)
-      Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
+   const bool any_rec = (INP_KernelClearKillOnStart || INP_KernelResetTotalDDOnStart || INP_KernelResetErrorStormOnStart);
+   if(any_rec)
+     {
+      if(INP_KernelRecoveryNonce != "" && INP_KernelRecoveryNonce != Kernel_GetLastRecoveryNonce())
+        {
+         if(Kernel_IsStateCorrupt() && !INP_KernelClearKillOnStart)
+           {
+            Kernel_Log("RECOVERY_BLOCKED_QUARANTINE", StringFormat("nonce=%s require=ClearKillOnStart", INP_KernelRecoveryNonce));
+           }
+         else
+           {
+            Kernel_SetLastRecoveryNonce(INP_KernelRecoveryNonce);
+            if(INP_KernelClearKillOnStart)
+               Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
+            if(INP_KernelResetTotalDDOnStart)
+               Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
+            if(INP_KernelResetErrorStormOnStart)
+               Kernel_ResetErrorStorm("OPERATOR_INPUT_RESET");
+           }
+        }
+      else
+        {
+         Kernel_Log("RECOVERY_NONCE_CONSUMED", StringFormat("nonce=%s", INP_KernelRecoveryNonce));
+        }
+     }
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
       Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
@@ -337,12 +406,15 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   const bool is_full_remove = (reason == REASON_REMOVE || reason == REASON_CHARTCLOSE ||
+                                reason == REASON_PROGRAM);
+   const bool is_orphan_only = (reason == REASON_CLOSE || reason == REASON_ACCOUNT ||
+                                reason == REASON_INITFAILED);
+   const bool sweep_tps      = (is_full_remove || is_orphan_only);
+   AMP_Unbind(Kernel_MagicBase(), sweep_tps, is_orphan_only);
    Kernel_Deinit(reason);
    Signals_ClearAll();
-   const bool sweep_tps = (reason == REASON_REMOVE || reason == REASON_CHARTCLOSE ||
-                           reason == REASON_CLOSE || reason == REASON_ACCOUNT ||
-                           reason == REASON_PROGRAM || reason == REASON_INITFAILED);
-   AMP_Unbind(Kernel_MagicBase(), sweep_tps);
+   PlatformMT5_Unbind();
   }
 
 void OnTick()

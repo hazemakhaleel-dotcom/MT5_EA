@@ -60,6 +60,11 @@ inline void Risk_Bootstrap(RiskContext &ctx,
       ctx.equity      = equity;
       ctx.margin_free = margin_free;
      }
+   else
+     {
+      ctx.equity      = 0.0;
+      ctx.margin_free = 0.0;
+     }
   }
 
 // Pure, unit-testable order validation and sizing using supplied SymbolMeta.
@@ -137,6 +142,11 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
    if(!TSB::IsFinite(sig.entry_price) || !TSB::IsFinite(sig.sl_price) || !TSB::IsFinite(sig.tp_price))
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
+      return(decision);
+     }
+   if(sig.tp_price < 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "TP_INVALID");
       return(decision);
      }
    const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
@@ -348,9 +358,11 @@ inline bool Risk_CheckMarginVerified(const string symbol,
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
                                       const EntrySignal &sig,
                                       double &margin_used_out,
-                                      const double margin_budget_override = -1.0)
+                                      const double margin_budget_override,
+                                      double &eff_entry_price_out)
   {
-   margin_used_out = 0.0;
+   margin_used_out     = 0.0;
+   eff_entry_price_out = sig.entry_price;
    SymbolMeta meta;
    if(!Market_GetCachedMeta(sig.symbol, Platform_GetServerTime(), meta))
      {
@@ -397,7 +409,10 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
             return(stale_px);
            }
          if(drift > spread + meta.point * 1e-6)
+           {
             eff_sig.entry_price = live_ref;
+            eff_entry_price_out = live_ref;
+           }
         }
       else
         {
@@ -475,10 +490,20 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
    return(decision);
   }
 
+inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
+                                      const EntrySignal &sig,
+                                      double &margin_used_out,
+                                      const double margin_budget_override = -1.0)
+  {
+   double dummy_entry = sig.entry_price;
+   return(Risk_BuildOrder(rc, sig, margin_used_out, margin_budget_override, dummy_entry));
+  }
+
 inline SizingDecision Risk_BuildOrder(const RiskContext &rc, const EntrySignal &sig)
   {
    double margin_used = 0.0;
-   return(Risk_BuildOrder(rc, sig, margin_used));
+   double dummy_entry = sig.entry_price;
+   return(Risk_BuildOrder(rc, sig, margin_used, -1.0, dummy_entry));
   }
 
 inline int Risk_BuildIntents(const RiskContext &rc,
@@ -531,8 +556,9 @@ inline int Risk_BuildIntents(const RiskContext &rc,
       if(signals[idx].side != ES_Long && signals[idx].side != ES_Short)
          continue;
 
-      double margin_used = 0.0;
-      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used, remaining_budget);
+      double margin_used  = 0.0;
+      double eff_entry_px = signals[idx].entry_price;
+      SizingDecision sz = Risk_BuildOrder(live_rc, signals[idx], margin_used, remaining_budget, eff_entry_px);
       if(sz.ret.code != RC_OK)
         {
          if(sz.ret.code == RC_RETRYABLE)
@@ -550,12 +576,12 @@ inline int Risk_BuildIntents(const RiskContext &rc,
         {
          // V464-26: Track remaining margin budget cleanly without redundant double-decrement.
          remaining_budget    = MathMax(0.0, remaining_budget - margin_used);
-         live_rc.margin_free = MathMax(0.0, live_rc.margin_free - margin_used);
         }
 
       out_intents[count].Reset();
-      out_intents[count].sig     = signals[idx];
-      out_intents[count].sizing  = sz;
+      out_intents[count].sig             = signals[idx];
+      out_intents[count].sig.entry_price = eff_entry_px;
+      out_intents[count].sizing          = sz;
       ulong resolved_magic = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
       if(signals[idx].magic > 0)
         {

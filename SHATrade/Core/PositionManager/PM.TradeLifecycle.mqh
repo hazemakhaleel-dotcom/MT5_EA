@@ -257,7 +257,11 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       if(live[k].ticket == ticket || TSB::PositionKey(live[k]) == pkey)
         {
          still_open = true;
-         const double lvl_tol = 1e-5;
+         SymbolMeta pm_meta;
+         const bool has_pm_meta = (Market_GetCachedMeta(sym, now, pm_meta) || Platform_GetSymbolMeta(sym, pm_meta));
+         const double lvl_tol = (has_pm_meta
+                                 ? MathMax(1e-8, (pm_meta.tick_size > 0.0 ? pm_meta.tick_size : pm_meta.point) * 0.5)
+                                 : 1e-8);
          if(sl_only_mode)
            {
             if(live[k].sl > 0.0)
@@ -300,7 +304,10 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
          Exec_SyncCachedSL(pkey, (applied_sl > 0.0 ? applied_sl : sl));
          const int didx_u = Exec_FindDeferredIndex(pkey, ticket, sym);
          if(didx_u >= 0)
+           {
             g_oms_deferred[didx_u].sl_at_defer = (applied_sl > 0.0 ? applied_sl : sl);
+            g_oms_deferred_rev++;
+           }
         }
       else
          Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
@@ -398,15 +405,29 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
 
       double eff_sl = (sl > 0.0 ? sl : pos.sl);
-      // P1-EX3: Never widen an existing protective SL during deferred re-arm (e.g. manual tighten).
+      // P1-EX3: Never widen an existing protective SL during deferred re-arm (e.g. manual tighten / in-profit BE).
       if(pos.sl > 0.0 && eff_sl > 0.0)
         {
          const bool would_widen = (pos.is_long ? (eff_sl < pos.sl - 1e-9) : (eff_sl > pos.sl + 1e-9));
          if(would_widen)
+           {
             eff_sl = pos.sl;
+            const bool quote_protective = (pos.is_long ? (mkt.bid > 0.0 && pos.sl < mkt.bid)
+                                                       : (mkt.ask > 0.0 && pos.sl > mkt.ask));
+            if(quote_protective)
+              {
+               const int didx_sl = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
+               if(didx_sl >= 0 && MathAbs(g_oms_deferred[didx_sl].desired_sl - pos.sl) > 1e-8)
+                 {
+                  g_oms_deferred[didx_sl].desired_sl = pos.sl;
+                  g_oms_deferred_rev++;
+                 }
+              }
+           }
         }
       // P1-EX3 / V462-23: Preserve externally modified broker TP, otherwise apply desired_tp.
-      const bool tp_ext_changed = (pos.tp > 0.0 && MathAbs(pos.tp - pos.tp_at_defer) > 1e-5);
+      const double tp_tol = MathMax(1e-8, (mkt.meta.tick_size > 0.0 ? mkt.meta.tick_size : mkt.meta.point) * 0.5);
+      const bool tp_ext_changed = (pos.tp > 0.0 && MathAbs(pos.tp - pos.tp_at_defer) > tp_tol);
       const double eff_tp = (tp_dropped_in_profit ? 0.0 : (tp_ext_changed ? pos.tp : (tp > 0.0 ? tp : pos.tp)));
       const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
       const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
@@ -457,7 +478,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             const int didx_pre = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
             const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
             if(didx_pre >= 0 && g_oms_deferred[didx_pre].desired_tp > 0.0)
+              {
                g_oms_deferred[didx_pre].sl_at_defer = TSB::NormalizePrice(sl, mkt.meta.tick_size, mkt.meta.digits);
+               g_oms_deferred_rev++;
+              }
             RetInfo sl_ver;
             if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, sl_ver))
               {

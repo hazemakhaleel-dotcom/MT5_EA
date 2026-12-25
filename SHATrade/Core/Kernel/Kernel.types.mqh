@@ -95,6 +95,7 @@ struct KernelConfig
       portfolio_max_open_risk_pct = 2.0;
       state_cfg.max_daily_dd_pct  = 3.0;
       state_cfg.kill_on_daily_dd  = true;
+      state_cfg.max_total_dd_pct  = 10.0;
       state_cfg.kill_on_total_dd  = true;
       exec_pol.allow_deferred_sl  = false;
      }

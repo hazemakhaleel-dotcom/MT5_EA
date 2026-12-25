@@ -70,7 +70,8 @@ enum RetReason
    RR_NoChanges           = 4,
    RR_PositionClosed      = 5,
    RR_InvalidStopsOrPrice = 6,
-   RR_MarketClosed        = 7
+   RR_MarketClosed        = 7,
+   RR_OrderNotFound       = 8
   };
 
 struct RetInfo

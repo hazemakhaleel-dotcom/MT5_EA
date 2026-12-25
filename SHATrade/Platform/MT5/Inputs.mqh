@@ -19,8 +19,10 @@ input bool             INP_KernelLogToFile         = false;          // Mirror l
 input bool             INP_KernelPersistState      = true;           // Persist latches & tracks to state/*.dat
 input bool             INP_KernelStartPaused       = true;           // Start paused (safe live default)
 input bool             INP_KernelStartKill         = false;          // Start with Kill switch active
-input bool             INP_KernelClearKillOnStart  = false;          // One-shot clear latched Kill & broker halt on start
-input bool             INP_KernelResetTotalDDOnStart = false;        // One-shot reset persisted total DD high-water mark
+input bool             INP_KernelClearKillOnStart  = false;          // One-shot clear latched Kill & broker halt (needs Nonce)
+input bool             INP_KernelResetTotalDDOnStart = false;        // One-shot reset persisted total DD HWM (needs Nonce)
+input bool             INP_KernelResetErrorStormOnStart = false;     // One-shot clear latched ErrorStorm (needs Nonce)
+input string           INP_KernelRecoveryNonce     = "";             // Unique one-shot token for Start recovery flags
 input ulong            INP_KernelMagicBase         = 900000;         // Magic base (span=100 per chart)
 input bool             INP_KernelFilterMagic       = true;           // Manage only EA magic trades
 input string           INP_InstanceId              = "";             // Optional chart instance ID (isolates state file)
@@ -119,7 +121,7 @@ input bool              INP_AMPApplyMarginCutoff   = true;          // Apply AMP
 input string            INP_AMPEntryCutoff         = "15:30";       // AMP entry cutoff HH:MM (CT)
 input string            INP_AMPFlatten             = "15:45";       // AMP hard flatten HH:MM (CT)
 input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-480 EET)
-input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>1.0)
+input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>=1.0)
 input double            INP_AMPMinMarginPerCtr     = 0.0;           // Min margin floor per contract
 input bool              INP_AMPUseRestingLimitTP   = false;         // Use Limit TP instead of MIT TP
 

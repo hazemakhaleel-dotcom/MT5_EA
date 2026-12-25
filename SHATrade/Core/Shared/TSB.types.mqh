@@ -219,7 +219,7 @@ struct MarketSnapshot
       spread_pts            = 0.0;
       spread_units          = 0.0;
       broker_session_open   = false;
-      broker_session_known  = true;
+      broker_session_known  = false;
       session_open          = false;
       entry_window_open     = false;
       flatten_window_active = false;
@@ -397,7 +397,7 @@ struct OrderInfo
      {
       ticket     = 0;
       symbol     = "";
-      side       = ES_Long;
+      side       = ES_None;
       kind       = OK_Limit;
       volume     = 0.0;
       price_open = 0.0;

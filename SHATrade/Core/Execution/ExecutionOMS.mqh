@@ -86,6 +86,18 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       return(report);
      }
 
+   switch(req.sig.order_kind)
+     {
+      case OK_Market:
+      case OK_Limit:
+      case OK_Stop:
+         break;
+      default:
+         report.ret = RetMake(RC_FATAL, 0, "UNSUPPORTED_ORDER_TYPE");
+         Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=UNSUPPORTED_ORDER_TYPE kind=%d",
+                    req.sig.symbol, (int)req.sig.order_kind));
+         return(report);
+     }
    const bool      is_long         = (req.sig.side == ES_Long);
    const OrderKind o_kind          = Exec_ResolveOrderKind(req.sig);
    const bool      is_pending      = Exec_IsPendingOrderKind(o_kind);
@@ -236,7 +248,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
               }
             if(pre_open[pe].is_long == is_long)
               {
-               if(defer_sl && eff_send_sl <= 0.0 && pre_open[pe].sl > 0.0)
+               if(eff_send_sl <= 0.0 && pre_open[pe].sl > 0.0)
                   eff_send_sl = pre_open[pe].sl;
                else if(!defer_sl && eff_send_sl > 0.0 && pre_open[pe].sl > 0.0)
                  {
@@ -245,7 +257,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                   else if(!is_long && pre_open[pe].sl < eff_send_sl)
                      eff_send_sl = pre_open[pe].sl;
                  }
-               if(defer_tp && eff_send_tp <= 0.0 && pre_open[pe].tp > 0.0)
+               if(eff_send_tp <= 0.0 && pre_open[pe].tp > 0.0)
                   eff_send_tp = pre_open[pe].tp;
               }
            }
@@ -380,17 +392,63 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    if(last_res.partial_fill)
      {
       const double rem_vol = MathMax(0.0, req.lots - report.volume_filled);
-      if(rem_vol > 1e-9)
-         Exec_RecordAsyncOrder(report.order_ticket, req.sig.symbol, req.magic, is_long, rem_vol);
+      if(rem_vol > 1e-9 && (is_pending || pol.filling == FP_RETURN || last_res.has_resting_remainder))
+        {
+         double pre_same_vol = 0.0;
+         double pre_opp_vol  = 0.0;
+         for(int pe = 0; pe < pre_count; ++pe)
+           {
+            if(mkt.account_mode == AM_Hedging && pre_open[pe].magic != req.magic)
+               continue;
+            if(pre_open[pe].is_long == is_long)
+               pre_same_vol += pre_open[pe].volume;
+            else
+               pre_opp_vol += pre_open[pe].volume;
+           }
+         double target_vol = 0.0;
+         bool   target_red = false;
+         if(!is_pending)
+           {
+            if(mkt.account_mode != AM_Hedging && pre_opp_vol > 1e-9)
+              {
+               const double net_after = pre_same_vol - pre_opp_vol + req.lots;
+               if(net_after > 1e-6)
+                  target_vol = net_after; // Netting flip to same side
+               else
+                 {
+                  target_red = true;
+                  target_vol = MathMax(0.0, -net_after); // Netting partial reduction or exact close (0.0)
+                 }
+              }
+            else
+               target_vol = pre_same_vol + req.lots;
+           }
+         const ulong rec_magic = (mkt.account_mode != AM_Hedging ? 0 : req.magic);
+         Exec_RecordAsyncOrder(report.order_ticket, req.sig.symbol, rec_magic, is_long, rem_vol, target_vol, target_red);
+        }
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
      }
 
+   bool is_netting_partial_red = false;
+   bool netting_partial_had_sl = false;
+   if(!is_pending && mkt.account_mode != AM_Hedging)
+     {
+      for(int pe = 0; pe < pre_count; ++pe)
+        {
+         if(pre_open[pe].is_long != is_long && (req.lots + 1e-9) < pre_open[pe].volume)
+           {
+            is_netting_partial_red = true;
+            netting_partial_had_sl = (pre_open[pe].sl > 0.0);
+            break;
+           }
+        }
+     }
    const bool unverified_async = (last_res.accepted_async &&
                                   (report.position_ticket == 0 || report.volume_filled <= 0.0));
-   if(is_pending || (!has_bracket && !last_res.bracket_deferred && !unverified_async))
+   if(is_pending || is_netting_partial_red || (!has_bracket && !last_res.bracket_deferred && !unverified_async))
      {
-      report.bracket_status = BRK_NONE;
+      report.bracket_status = (is_netting_partial_red && netting_partial_had_sl ? BRK_OK : BRK_NONE);
       return(report);
      }
    if(!defer_bracket && !last_res.bracket_deferred && !unverified_async)
