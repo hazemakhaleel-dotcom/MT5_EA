@@ -147,6 +147,7 @@ inline void PM_RestoreFlattenLatchFor(const string sym, const ExitReason reason,
    PM_SetFlattenLatchFor(sym, reason, label);
   }
 
+// Legacy single-symbol state-restore helper (v1 payloads); clears per-symbol latch map and restores global latch.
 inline void PM_RestoreFlattenLatch(const bool latched, const ExitReason reason, const string label)
   {
    ArrayResize(g_pm_fl_syms, 0);
@@ -215,11 +216,6 @@ inline double PM_InitialRiskDistFromPos(const PositionInfo &pos)
       return(0.0);
    const bool loss_side = (pos.is_long ? (ref_sl < pos.open_price) : (ref_sl > pos.open_price));
    return(loss_side ? MathAbs(pos.open_price - ref_sl) : 0.0);
-  }
-
-inline bool PM_IsLossSideSL(const PositionInfo &pos)
-  {
-   return(PM_InitialRiskDistFromPos(pos) > 0.0);
   }
 
 inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
@@ -438,7 +434,7 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
          g_pm_fb_syms[idx] = symbol;
          g_pm_fb_sec[idx]  = 2;
         }
-      if(fr.msg == "CLOSE_SETTLING_ASYNC")
+      if(fr.reason == RR_AcceptedAsync)
         {
          g_pm_fb_next[idx] = clock_now + 1;
          g_pm_fb_sec[idx]  = 2;
@@ -579,7 +575,7 @@ inline bool PM_Step(const string symbol,
                res.worked = true;
                if(em_ret.code == RC_OK)
                   res.exits_executed++;
-               else if(em_ret.code != RC_SKIPPED && em_ret.msg != "CLOSE_SETTLING_ASYNC")
+               else if(em_ret.code != RC_SKIPPED && em_ret.reason != RR_AcceptedAsync)
                   State_RecordError(em_ret);
                ReconcileReport rep;
                Exec_Reconcile(rep);
@@ -610,8 +606,27 @@ inline bool PM_Step(const string symbol,
    if(max_exit_bars > 0 && symbol != "")
       have_shared_exit_bars = Market_GetBars(symbol, tf, max_exit_bars, shared_exit_bars);
 
+   bool loop_reconciled = false;
    for(int i = 0; i < np; ++i)
      {
+      if(loop_reconciled)
+        {
+         PositionInfo fresh_pos[];
+         const int n_fresh = Exec_GetCachedPositions(symbol, fresh_pos);
+         const ulong cur_k = TSB::PositionKey(positions[i]);
+         bool still_present = false;
+         for(int fi = 0; fi < n_fresh; ++fi)
+           {
+            if(TSB::PositionKey(fresh_pos[fi]) == cur_k || fresh_pos[fi].ticket == positions[i].ticket)
+              {
+               positions[i] = fresh_pos[fi];
+               still_present = true;
+               break;
+              }
+           }
+         if(!still_present)
+            continue;
+        }
       bool skip_trail = false;
 
       // P0-3: Edge-triggered per-ticket audit warning if an owned position is naked without deferred tracking.
@@ -643,10 +658,11 @@ inline bool PM_Step(const string symbol,
            {
             if(rearm_ret.code == RC_OK)
                res.exits_executed++;
-            else if(rearm_ret.code != RC_SKIPPED && rearm_ret.msg != "CLOSE_SETTLING_ASYNC")
+            else if(rearm_ret.code != RC_SKIPPED && rearm_ret.reason != RR_AcceptedAsync)
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);
+            loop_reconciled = true;
             if(State_IsKillActive())
                break;
             continue;
@@ -656,8 +672,24 @@ inline bool PM_Step(const string symbol,
             res.rearms_executed++;
             ReconcileReport rep;
             Exec_Reconcile(rep);
+            loop_reconciled = true;
             // P0-5: Never trail on the stale pre-rearm snapshot (sl/tp are pre-rearm, often 0.0).
             skip_trail = true;
+            PositionInfo post_rearm[];
+            const int npr = Exec_GetCachedPositions(symbol, post_rearm);
+            bool found_post = false;
+            for(int k = 0; k < npr; ++k)
+              {
+               const ulong cur_pkey = TSB::PositionKey(positions[i]);
+               if(TSB::PositionKey(post_rearm[k]) == cur_pkey || post_rearm[k].ticket == positions[i].ticket)
+                 {
+                  positions[i] = post_rearm[k];
+                  found_post = true;
+                  break;
+                 }
+              }
+            if(!found_post)
+               continue;
            }
          else
            {
@@ -673,6 +705,7 @@ inline bool PM_Step(const string symbol,
       if(Signals_AdviseExit(positions[i], tf, mkt, shared_exit_bars, use_shared_bars, adv) && adv.exit_now)
         {
          PM_ProcessStrategyExit(positions[i], adv, mkt, cfg.allow_hedging, res);
+         loop_reconciled = true;
          continue;
         }
 
@@ -698,6 +731,7 @@ inline bool PM_Step(const string symbol,
             const ulong pkey_t = TSB::PositionKey(positions[i]);
             ReconcileReport rep;
             const bool recon_ok = Exec_Reconcile(rep);
+            loop_reconciled = true;
             bool trail_confirmed = false;
             if(recon_ok)
               {

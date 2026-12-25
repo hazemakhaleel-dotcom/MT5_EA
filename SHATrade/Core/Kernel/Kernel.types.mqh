@@ -10,6 +10,7 @@
 #include "../Execution/Execution.types.mqh"
 #include "../PositionManager/PM.types.mqh"
 
+// Core defaults in Reset() are permissive for unit/programmatic tests; live deployments use MT5 Inputs.mqh & presets/*.set.
 struct KernelConfig
   {
    string           symbol;

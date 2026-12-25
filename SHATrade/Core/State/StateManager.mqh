@@ -246,6 +246,9 @@ inline void State_UpdateAccount(const double equity, const datetime now)
       State_AddHealth(HF_TotalDDReached);
       if(g_state_cfg.kill_on_total_dd && !g_state_telemetry.kill_active)
         {
+         if(g_state_telemetry.exits_sent == 0 && g_state_telemetry.entries_sent == 0)
+            Kernel_Log("STATE_WITHDRAWAL_DD_SUSPECT", StringFormat("eq=%.2f peak=%.2f dd=%.2f%% note=use_Kernel_ResetTotalDD_if_cashflow",
+                         equity, g_state_telemetry.peak_equity, g_state_telemetry.total_dd_pct));
          State_SetKill(true, "TOTAL_DD_REACHED");
          Kernel_Log("KILL_ON", "reason=TOTAL_DD_REACHED");
         }

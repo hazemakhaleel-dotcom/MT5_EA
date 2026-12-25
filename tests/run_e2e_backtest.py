@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.6.2 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.6.3 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 138 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 148 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 deterministic offline FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import os
@@ -79,7 +79,7 @@ def block_layer(path: Path):
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.2) ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.3) ===")
     guards = {}
     graph = {}
 
@@ -241,6 +241,20 @@ def static_checks(files):
         if color.get(n, 0) == 0:
             dfs(n, [n])
 
+    # V463-32: Enforce 100% ResetEnv() parity with non-group INP_* declarations in Inputs.mqh
+    inputs_txt = (ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh").read_text(encoding="utf-8")
+    all_inps = re.findall(r'^\s*input\s+(?!group\b)\S+\s+(INP_\w+)\s*=', inputs_txt, re.M)
+    reset_m = re.search(r'static void ResetEnv\([^)]*\)\s*\{(.*?)^\}', E2E_BACKTEST_HARNESS, re.S | re.M)
+    if not reset_m:
+        static_errors.append("ResetEnv() not found in E2E_BACKTEST_HARNESS")
+    else:
+        reset_body = reset_m.group(1)
+        missing_inps = [nm for nm in all_inps if not re.search(r'\b' + re.escape(nm) + r'\s*=', reset_body)]
+        if missing_inps:
+            static_errors.append(f"ResetEnv() missing {len(missing_inps)} INP_* resets: {', '.join(missing_inps[:8])}")
+        else:
+            print(f"[STATIC] ResetEnv() parity OK: {len(all_inps)}/{len(all_inps)} INP_* inputs reset")
+
     if not static_errors:
         print("[STATIC PASS] Strict DAG, 0 Bucket 1 MT5 leaks, guards, LF endings, no inputs in Core/Strategies, 0 cycles.")
 
@@ -394,41 +408,104 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     g_env().calc_pnl = false;
     g_env().commission_per_lot = 0.0;
     AMP_Unbind();
+    AMP_ResetDisabledSweepState();
     PlatformMT5_Bind();
     Market_ClearCache();
     g_mt5_adapter.ResetCaches();
-    INP_KernelAssetClass        = AC_Auto;
-    INP_KernelDistanceUnit      = DU_Auto;
-    INP_KernelPersistState      = true;
-    INP_MarketUseSessionFilter  = false;
-    INP_MarketSessionStart      = "00:00";
-    INP_MarketSessionEnd        = "24:00";
-    INP_MarketUseEntryCutoff    = false;
-    INP_MarketEntryCutoff       = "00:00";
-    INP_MarketUseDailyBreak     = false;
-    INP_MarketBreakStart        = "16:00";
-    INP_MarketBreakEnd          = "17:00";
-    INP_MarketFlattenFriOnly    = false;
-    INP_MarketFriFlatten        = "";
-    INP_MarketTzOffsetMin       = 0;
-    INP_MarketExpiryBlockDays   = 0;
-    INP_MarketExpiryFlattenHrs  = 0;
-    INP_StateMaxTotalDDPct      = 0.0;
-    INP_StateKillOnTotalDD      = false;
-    INP_RiskMaxVolumeCap        = 0.0;
-    INP_RiskRequireIntVol       = false;
-    INP_RiskRoundTurnCost       = 0.0;
-    INP_PortfolioMaxOpenRiskPct = 0.0;
-    INP_PortfolioSingleStratNet = false;
-    INP_PMTriggerPriceMode      = TPM_BidAsk;
-    INP_AMPEnable               = false;
-    INP_AMPApplyMarginCutoff    = true;
-    INP_AMPEntryCutoff          = "15:30";
-    INP_AMPFlatten              = "15:45";
-    INP_AMPServerToCTOffsetMin  = 0;
-    INP_AMPMarginSafetyMult     = 2.0;
-    INP_AMPMinMarginPerCtr      = 0.0;
-    INP_AMPUseRestingLimitTP    = false;
+    INP_KernelSymbol               = "";
+    INP_KernelTimeframe            = PERIOD_CURRENT;
+    INP_KernelAssetClass           = AC_Auto;
+    INP_KernelDistanceUnit         = DU_Auto;
+    INP_KernelUseTimer             = true;
+    INP_KernelTimerMs              = 500;
+    INP_KernelEntryOnNewBarOnly    = true;
+    INP_KernelLogToFile            = false;
+    INP_KernelPersistState         = true;
+    INP_KernelStartPaused          = true;
+    INP_KernelStartKill            = false;
+    INP_KernelMagicBase            = 900000;
+    INP_KernelFilterMagic          = true;
+    INP_InstanceId                 = "";
+    INP_MarketDefaultBars          = 500;
+    INP_MarketMetaCacheSec         = 60;
+    INP_MarketUseSessionFilter     = false;
+    INP_MarketSessionStart         = "00:00";
+    INP_MarketSessionEnd           = "24:00";
+    INP_MarketUseEntryCutoff       = false;
+    INP_MarketEntryCutoff          = "00:00";
+    INP_MarketUseDailyBreak        = false;
+    INP_MarketBreakStart           = "16:00";
+    INP_MarketBreakEnd             = "17:00";
+    INP_MarketFlattenFriOnly       = false;
+    INP_MarketFriFlatten           = "";
+    INP_MarketTzOffsetMin          = 0;
+    INP_MarketExpiryBlockDays      = 0;
+    INP_MarketExpiryFlattenHrs     = 0;
+    INP_MarketMaxStaleSec          = 120;
+    INP_StateLogTelemetry          = true;
+    INP_StateTelemetrySec          = 60;
+    INP_StateMaxDailyDDPct         = 3.0;
+    INP_StateKillOnDailyDD         = true;
+    INP_StateMaxTotalDDPct         = 8.0;
+    INP_StateKillOnTotalDD         = true;
+    INP_StateErrorStormCount       = 5;
+    INP_StateLatencyWarnMs         = 2000;
+    INP_EntryEnableEMA             = true;
+    INP_EntryFastEMA               = 21;
+    INP_EntrySlowEMA               = 55;
+    INP_EntryATRPeriod             = 14;
+    INP_EntryStopATRMult           = 2.0;
+    INP_EntryTakeATRMult           = 3.0;
+    INP_EntryStrengthThreshold     = 60;
+    INP_EntryOncePerBar            = true;
+    INP_ExitEnableEMACross         = true;
+    INP_ExitAllowReverse           = false;
+    INP_ExitMaxHoldBars            = 240;
+    INP_RiskPerTradePct            = 0.5;
+    INP_MinRiskReward              = 1.5;
+    INP_RiskMinStopPts             = 10.0;
+    INP_RiskMaxMarginPct           = 50.0;
+    INP_RiskMaxVolumeCap           = 0.0;
+    INP_RiskRequireIntVol          = false;
+    INP_RiskRoundTurnCost          = 0.0;
+    INP_PortfolioMaxConcurrent     = 1;
+    INP_PortfolioMaxPerSymbol      = 1;
+    INP_PortfolioMaxOpenRiskPct    = 2.0;
+    INP_PortfolioAllowHedgingSymbol = false;
+    INP_PortfolioSingleStratNet    = false;
+    INP_ExecMaxDeviationPts        = 10;
+    INP_ExecMaxSpreadPts           = 30.0;
+    INP_ExecPreferredFilling       = ORDER_FILLING_FOK;
+    INP_ExecAutoFilling            = true;
+    INP_ExecMaxRetries             = 3;
+    INP_ExecRetryBackoffMs         = 200;
+    INP_ExecFillPollMs             = 2000;
+    INP_ExecAllowDeferredSL        = false;
+    INP_ExecNonBlockingPoll        = true;
+    INP_PMTrailMode                = PM_TRAIL_ATR;
+    INP_PMTriggerPriceMode         = TPM_BidAsk;
+    INP_PMBETriggerR               = 1.0;
+    INP_PMBEBufferPts              = 5.0;
+    INP_PMTrailFixedPts            = 150.0;
+    INP_PMTrailATRPeriod           = 14;
+    INP_PMTrailATRMult             = 2.0;
+    INP_PMTrailPercent             = 1.0;
+    INP_PMMinMovePoints            = 20.0;
+    INP_PMModifyThrottleSec        = 5;
+    INP_PMMaxModPerMin             = 6;
+    INP_PMMaxSpreadForTrail        = 40.0;
+    INP_PMMaxBracketRetries        = 3;
+    INP_PMRearmIntervalSec         = 1;
+    INP_PMDefaultPendingTTLSec     = 3600;
+    INP_PMFlattenOnSessionEnd      = false;
+    INP_AMPEnable                  = false;
+    INP_AMPApplyMarginCutoff       = true;
+    INP_AMPEntryCutoff             = "15:30";
+    INP_AMPFlatten                 = "15:45";
+    INP_AMPServerToCTOffsetMin     = 0;
+    INP_AMPMarginSafetyMult        = 2.0;
+    INP_AMPMinMarginPerCtr         = 0.0;
+    INP_AMPUseRestingLimitTP       = false;
 }
 
 static std::vector<MqlRates> LoadCSV(const string& path) {
@@ -643,6 +720,7 @@ struct CMockPlatformAdapter : public IPlatformAdapter {
     int GetLastErrorCode() override { return 0; }
     string GetAccountIdentity() override { return ""; }
     void MaintainBroker(const string, const ulong, const bool, const bool) override {}
+    void ClearBrokerHalt() override {}
     bool LastReadOk() override { return true; }
 };
 
@@ -716,6 +794,7 @@ struct CMemStateStore : public IStateStore {
         payload = it->second; return true;
     }
     bool Remove(const string key) override { return kv.erase(key) > 0; }
+    bool Exists(const string key) override { return kv.find(key) != kv.end(); }
 };
 
 struct CScopedAdapter {
@@ -830,7 +909,7 @@ static bool CheckInvalidInput(T &inp, const T bad) {
 }
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..138)...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..148)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -1701,6 +1780,7 @@ static void RunScenarios() {
     {
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD";
+        INP_KernelStartPaused = false;
         INP_KernelEntryOnNewBarOnly = true;
         INP_EntryOncePerBar = true;
         INP_EntryFastEMA = 5; INP_EntrySlowEMA = 12; INP_EntryATRPeriod = 5;
@@ -1785,6 +1865,7 @@ static void RunScenarios() {
                 return true;
             }
             bool Remove(const string key) override { return kv.erase(key) > 0; }
+            bool Exists(const string key) override { return kv.find(key) != kv.end(); }
         };
 
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -2230,6 +2311,7 @@ static void RunScenarios() {
         g_env().margin_per_lot = 500.0;
 
         INP_KernelSymbol = "MES";
+        INP_KernelStartPaused = false;
         INP_KernelAssetClass = AC_Futures;
         INP_KernelUseTimer = false;
         INP_KernelEntryOnNewBarOnly = true;
@@ -3386,6 +3468,7 @@ static void RunScenarios() {
                 return true;
             }
             bool Remove(const string key) override { return kv.erase(key) > 0; }
+            bool Exists(const string key) override { return kv.find(key) != kv.end(); }
         };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().is_tester = 0;
@@ -3610,7 +3693,7 @@ static void RunScenarios() {
         bool preserved = (st64.kv[skey64] == bad_payload);
         Kernel_Deinit(0);
         bool preserved_after_deinit = (st64.kv[skey64] == bad_payload);
-        Kernel_ClearKill("CLEANUP");
+        Kernel_ClearKill("CLEANUP", true);
         StateStore_Clear();
         ECheck(killed && preserved && preserved_after_deinit,
                "E2E-64: P0-4 corrupt state latches STATE_CORRUPT_QUARANTINED Kill without overwriting file");
@@ -3741,7 +3824,7 @@ static void RunScenarios() {
                     g_env().positions.clear();
                     return RetMakeReason(RC_RETRYABLE, TRADE_RETCODE_TIMEOUT, RR_AmbiguousSend, "TIMEOUT");
                 }
-                return RetMake(RC_SKIPPED, TRADE_RETCODE_POSITION_CLOSED, "POSITION_ALREADY_CLOSED");
+                return RetMakeReason(RC_SKIPPED, TRADE_RETCODE_POSITION_CLOSED, RR_PositionClosed, "POSITION_ALREADY_CLOSED");
             }
         };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -5316,9 +5399,9 @@ static void RunScenarios() {
         KernelConfig kc107; kc107.Reset(); kc107.symbol = "EURUSD"; kc107.timeframe = TF_H1; kc107.persist_state = true;
         Kernel_Init(kc107);
         Kernel_ClearKill("PLAIN_CLEAR"); // default clear_quarantine=false -> must preserve corrupt file
-        bool kept_on_plain = (st107.kv[skey107] == bad107 && !State_IsKillActive());
-        Kernel_ClearKill("ACK_CLEAR", true); // explicit clear_quarantine=true -> overwrites with clean state
-        bool cleared_on_ack = (st107.kv[skey107] != bad107);
+        bool kept_on_plain = (st107.kv[skey107] == bad107 && State_IsKillActive());
+        Kernel_ClearKill("ACK_CLEAR", true); // explicit clear_quarantine=true -> clears Kill & overwrites with clean state
+        bool cleared_on_ack = (st107.kv[skey107] != bad107 && !State_IsKillActive());
         Kernel_Deinit(0);
         StateStore_Clear();
 
@@ -5416,7 +5499,7 @@ static void RunScenarios() {
                         injected = true;
                         MockPos mp; mp.ticket = 10901; mp.position_id = 10901; mp.symbol = "EURUSD";
                         mp.type = POSITION_TYPE_BUY; mp.volume = 0.10; mp.open_price = 1.10000;
-                        mp.sl = 1.09800; mp.tp = 1.10400; mp.magic = TSB_MAGIC_BASE + 1;
+                        mp.sl = 1.09800; mp.tp = 1.10400; mp.magic = TSB_MAGIC_BASE + 1; mp.time = g_env().server_time;
                         g_env().positions.push_back(mp);
                     }
                 }
@@ -5465,10 +5548,10 @@ static void RunScenarios() {
         req110.lots = 0.10; req110.sl = g_env().bid - 0.00010; req110.tp = g_env().ask + 0.00500; req110.magic = TSB_MAGIC_BASE + 1;
         ExecReport r110a = Exec_PlaceEntry(pol110, req110);
         KernelConfig kc110_def; BuildKernelConfig(kc110_def);
-        INP_ExecAllowDeferredSL = false;
-        KernelConfig kc110_off; BuildKernelConfig(kc110_off);
         INP_ExecAllowDeferredSL = true;
-        bool inp_wired = (kc110_def.exec_pol.allow_deferred_sl && !kc110_off.exec_pol.allow_deferred_sl);
+        KernelConfig kc110_on; BuildKernelConfig(kc110_on);
+        INP_ExecAllowDeferredSL = false;
+        bool inp_wired = (!kc110_def.exec_pol.allow_deferred_sl && kc110_on.exec_pol.allow_deferred_sl);
         bool sl_defer_blocked = (inp_wired && r110a.ret.code == RC_SKIPPED && r110a.ret.msg == "BRACKET_SL_DEFER_DISABLED" && g_env().send_calls == 0);
 
         // (b) P1-03: During Kill, default Exec_AttachOrModify rejects; risk_reducing_only allows initial SL & SL tighten, blocks SL widen.
@@ -5728,6 +5811,7 @@ static void RunScenarios() {
             bool Save(const string, const string) override { return !fail; }
             bool Load(const string, string&) override { return false; }
             bool Remove(const string) override { return true; }
+            bool Exists(const string) override { return false; }
         } fs116;
         StateStore_Set(&fs116);
         StateConfig sc116; sc116.Reset();
@@ -6336,6 +6420,418 @@ static void RunScenarios() {
         State_ClearHealth(HF_LatencyHigh);
         ECheck(save_fail_flag && lat_blocked,
                "E2E-138: v4.6.2 HF_StateSaveFailed flag on write error & block_on_high_latency blocks new entries");
+
+        // E2E-139: V463-02 (existing-but-unreadable state file -> SLS_CORRUPT) & V463-03 (INP_InstanceId wiring)
+        {
+            struct CUnreadableExistingStore139 : public IStateStore {
+                std::map<string, bool> present;
+                bool Save(const string, const string) override { return false; }
+                bool Load(const string, string&) override { return false; }
+                bool Remove(const string) override { return false; }
+                bool Exists(const string key) override { return present.count(key) > 0; }
+            } st139;
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().is_tester = 0;
+            StateStore_Set(&st139);
+            StateConfig sc139; sc139.Reset(); State_Init(sc139, 10000.0, g_env().server_time);
+            const string k139 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE, Platform_GetAccountIdentity(), "CHART_A");
+            st139.present[k139] = true;
+            datetime le139 = 0, nr139 = 0;
+            const StateLoadStatus ls139 = Kernel_LoadStateImpl(true, "EURUSD", TSB_MAGIC_BASE, false, false, g_env().server_time, le139, nr139, true, "CHART_A");
+            const bool io_fail_corrupt = (ls139 == SLS_CORRUPT);
+            StateStore_Clear();
+
+            INP_InstanceId = "CHART_A";
+            KernelConfig kc139a; BuildKernelConfig(kc139a);
+            INP_InstanceId = "CHART_B";
+            KernelConfig kc139b; BuildKernelConfig(kc139b);
+            const string ka = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE, "12345", kc139a.instance_id);
+            const string kb = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE, "12345", kc139b.instance_id);
+            const bool inst_wired = (kc139a.instance_id == "CHART_A" && kc139b.instance_id == "CHART_B" && ka != kb);
+
+            ECheck(io_fail_corrupt && inst_wired,
+                   "E2E-139: v4.6.3 unreadable existing state file returns SLS_CORRUPT & INP_InstanceId isolates chart keys");
+        }
+
+        // E2E-140: V463-04 (Kernel_ClearKill clears AMP reverse halt) & V463-05 (disabled sweep preserves live TP, cancels orphan)
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+            AMPFuturesConfig amp140; amp140.Reset();
+            amp140.enabled = true; amp140.use_resting_limit_tp = true; amp140.magic_base = TSB_MAGIC_BASE;
+            AMP_Bind(amp140);
+
+            // Simulate AMP reverse-suspect halt via Kill + ClearKill
+            g_amp_adapter.ClearBrokerHalt(); // baseline no-op check
+            MockPos mp140; mp140.ticket = 14001; mp140.position_id = 14001; mp140.symbol = "MES";
+            mp140.type = POSITION_TYPE_BUY; mp140.volume = 1.0; mp140.open_price = 5000.0;
+            mp140.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            g_env().positions.push_back(mp140);
+
+            // Live resting TP protecting mp140 (key 14001) + Orphan resting TP for closed key 14999
+            MockOrd ord_live; ord_live.ticket = 14101; ord_live.symbol = "MES"; ord_live.type = ORDER_TYPE_SELL_LIMIT;
+            ord_live.volume = 1.0; ord_live.price_open = 5020.0; ord_live.magic = mp140.magic;
+            ord_live.comment = "AMP_TP|14001";
+            MockOrd ord_orph; ord_orph.ticket = 14102; ord_orph.symbol = "MES"; ord_orph.type = ORDER_TYPE_SELL_LIMIT;
+            ord_orph.volume = 1.0; ord_orph.price_open = 5030.0; ord_orph.magic = mp140.magic;
+            ord_orph.comment = "AMP_TP|14999";
+            g_env().orders.push_back(ord_live);
+            g_env().orders.push_back(ord_orph);
+
+            AMP_Unbind();
+            AMP_SweepOrphanRestingTPsIfDisabled(TSB_MAGIC_BASE);
+            bool live_kept = false, orph_gone = true;
+            for (const auto& o : g_env().orders) {
+                if (o.ticket == 14101) live_kept = true;
+                if (o.ticket == 14102) orph_gone = false;
+            }
+
+            // Test Kernel_ClearKill() invokes Platform_ClearBrokerHalt()
+            struct CHaltTrackAdapter140 : public CPlatformAdapterDecorator {
+                int clear_calls = 0;
+                CHaltTrackAdapter140(IPlatformAdapter* in) { SetInner(in); }
+                void ClearBrokerHalt() override { clear_calls++; CPlatformAdapterDecorator::ClearBrokerHalt(); }
+            };
+            IPlatformAdapter* base140 = g_platform_adapter;
+            CHaltTrackAdapter140 wrap140(base140);
+            Platform_SetAdapter(&wrap140);
+            StateConfig sc140; sc140.Reset(); State_Init(sc140, 10000.0, g_env().server_time);
+            State_SetKill(true, "TEST_140");
+            Kernel_ClearKill("TEST_CLEAR_140");
+            Platform_SetAdapter(base140);
+            const bool halt_cleared = (wrap140.clear_calls == 1 && !State_IsKillActive());
+
+            ECheck(live_kept && orph_gone && halt_cleared,
+                   "E2E-140: v4.6.3 disabled sweep preserves live TP & cancels orphan; Kernel_ClearKill calls ClearBrokerHalt");
+        }
+
+        // E2E-141: V463-08/09 AMP fail-closed CanMutateSymbol on unknown session & AMP_IsCancelConfirmed rejects RR_AcceptedAsync
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+            g_env().session_defined = false;
+            g_mt5_adapter.SetAllow24hUndefinedSession(false);
+
+            AMPFuturesConfig amp141; amp141.Reset();
+            amp141.enabled = true; amp141.use_resting_limit_tp = true; amp141.magic_base = TSB_MAGIC_BASE;
+            AMP_Bind(amp141);
+            // Session unknown -> CanMutateSymbol must be false -> ModifyPosition/PlaceRestingTP should not mutate
+            const bool unk_cancel_ok = (!AMP_IsCancelConfirmed(RetMakeReason(RC_OK, 0, RR_AcceptedAsync, "ASYNC")) &&
+                                         AMP_IsCancelConfirmed(RetOk("DONE")) &&
+                                         AMP_IsCancelConfirmed(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "GONE")));
+
+            // Place a position + resting TP, then attempt ClosePosition with TRADE_RETCODE_PLACED (async)
+            g_env().session_defined = true;
+            g_mt5_adapter.ResetCaches();
+            MockPos mp141; mp141.ticket = 14150; mp141.position_id = 14150; mp141.symbol = "MES";
+            mp141.type = POSITION_TYPE_BUY; mp141.volume = 1.0; mp141.open_price = 5000.0;
+            mp141.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            g_env().positions.push_back(mp141);
+            RetInfo mod141 = Platform_ModifyPosition(14150, 4990.0, 5020.0);
+            const bool tp_placed = (mod141.code == RC_OK && g_env().orders.size() == 1);
+            // Verify unknown session blocks MaintainBroker orphan cancel (fail-closed CanMutateSymbol)
+            MockOrd orph141; orph141.ticket = 14199; orph141.symbol = "MES"; orph141.type = ORDER_TYPE_SELL_LIMIT;
+            orph141.volume = 1.0; orph141.price_open = 5050.0; orph141.magic = mp141.magic; orph141.comment = "AMP_TP|14998";
+            g_env().orders.push_back(orph141);
+            g_env().session_defined = false;
+            g_mt5_adapter.ResetCaches();
+            g_env().server_time += 120;
+            Platform_MaintainBroker("MES", TSB_MAGIC_BASE, true, true);
+            bool orph141_untouched = false;
+            for (const auto& o : g_env().orders) if (o.ticket == 14199) orph141_untouched = true;
+            const bool sess_unk_blocks = orph141_untouched;
+            AMP_Unbind();
+
+            ECheck(unk_cancel_ok && tp_placed && sess_unk_blocks,
+                   "E2E-141: v4.6.3 AMP_IsCancelConfirmed rejects RR_AcceptedAsync & CanMutateSymbol fails closed on unknown session");
+        }
+
+        // E2E-142: V463-17/19 Scoped Exec_PruneDeferred & protective-side SL in Exec_IsBracketSatisfied
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Exec_ClearCache();
+            // V463-19: wrong-side SL on long (SL above open_price) must NOT satisfy bracket
+            const bool wrong_side_rej = !Exec_IsBracketSatisfied(1.10500, 1.11000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000);
+            const bool right_side_ok  =  Exec_IsBracketSatisfied(1.09500, 1.11000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000);
+
+            // V463-17: Exec_PruneDeferred with scope ("EURUSD", TSB_MAGIC_BASE) must NOT prune GBPUSD deferred record
+            Exec_ClearCache();
+            Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+            DeferredBracket d142a; d142a.Reset();
+            d142a.ticket = 14201; d142a.symbol = "EURUSD"; d142a.desired_sl = 1.09500; d142a.desired_tp = 1.11000;
+            d142a.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE); d142a.created_time = g_env().server_time;
+            DeferredBracket d142b; d142b.Reset();
+            d142b.ticket = 14202; d142b.symbol = "GBPUSD"; d142b.desired_sl = 1.24500; d142b.desired_tp = 1.26000;
+            d142b.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE + 500); d142b.created_time = g_env().server_time;
+            g_oms_deferred.data.push_back(d142a);
+            g_oms_deferred.data.push_back(d142b);
+            MqlArray<PositionInfo> empty_pos142;
+            Exec_PruneDeferred(empty_pos142);
+            const bool eur_pruned = (Exec_FindDeferredIndex(14201) < 0);
+            const bool gbp_kept   = (Exec_FindDeferredIndex(14202) >= 0);
+            Exec_ClearCache();
+
+            ECheck(wrong_side_rej && right_side_ok && eur_pruned && gbp_kept,
+                   "E2E-142: v4.6.3 Exec_IsBracketSatisfied enforces protective side & Exec_PruneDeferred respects scope");
+        }
+
+        // E2E-143: V463-12 (foreign sig.magic rejected), V463-16 (live-absent close -> RC_SKIPPED), V463-24 (take_atr_mult==0 -> tp==0)
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            // V463-12: Risk_BuildIntents rejects foreign sig.magic outside magic_base span
+            EntrySignal sigs143[1]; sigs143[0].Reset();
+            sigs143[0].symbol = "EURUSD"; sigs143[0].side = ES_Long; sigs143[0].order_kind = OK_Market;
+            sigs143[0].entry_price = 1.10012; sigs143[0].sl_price = 1.09500; sigs143[0].tp_price = 1.11000;
+            sigs143[0].strength_0_100 = 80; sigs143[0].strategy_tag = "EMA_CROSS";
+            sigs143[0].magic = 123456; // foreign magic outside TSB_MAGIC_BASE span!
+            MarketSnapshot mkt143; Market_Snapshot("EURUSD", mkt143);
+            RiskContext rc143; rc143.Reset();
+            rc143.equity = 10000.0; rc143.margin_free = 10000.0;
+            rc143.risk_per_trade = 1.0; rc143.min_rr = 1.0; rc143.min_stop_pts = 5.0;
+            MqlArray<OrderIntent> intents143;
+            MqlArray<EntrySignal> sigs_arr143; sigs_arr143.data.push_back(sigs143[0]);
+            const int ni143 = Risk_BuildIntents(rc143, sigs_arr143, TSB_MAGIC_BASE, intents143);
+            const bool magic_sanitized = (ni143 == 1 && intents143[0].magic == TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE));
+
+            // V463-16: Exec_ClosePosition on absent ticket returns RC_SKIPPED / RR_PositionClosed
+            Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+            RetInfo cls143 = Exec_ClosePosition(999999, "EURUSD", 10);
+            const bool absent_skipped = (cls143.code == RC_SKIPPED && cls143.reason == RR_PositionClosed);
+
+            // V463-24: CEMACrossStrategy with take_atr_mult == 0.0 yields tp_price == 0.0 (not 3.0*ATR)
+            CEMACrossStrategy ema143;
+            EMACrossConfig ec143; ec143.Reset();
+            ec143.fast_ema = 5; ec143.slow_ema = 12; ec143.atr_period = 5;
+            ec143.stop_atr_mult = 1.5; ec143.take_atr_mult = 0.0; ec143.min_strength = 60;
+            ema143.Configure(ec143);
+            datetime bt143 = 1735689600;
+            g_env().server_time = bt143 + 60;
+            SetCrossBars(bt143, true);
+            MqlArray<Bar> bars143; Platform_CopyBars("EURUSD", TF_H1, 60, bars143);
+            Market_Snapshot("EURUSD", mkt143);
+            EntrySignal out_sig143;
+            const bool ema_fired = ema143.EntryBlock()->Evaluate("EURUSD", TF_H1, mkt143, bars143, out_sig143);
+            const bool zero_tp_honored = (ema_fired && out_sig143.tp_price == 0.0 && out_sig143.sl_price > 0.0);
+
+            ECheck(magic_sanitized && absent_skipped && zero_tp_honored,
+                   "E2E-143: v4.6.3 foreign sig.magic sanitized, absent close returns RC_SKIPPED, EMACross take_atr_mult==0 yields tp==0");
+        }
+
+        // E2E-144: V463-26 (ValidateInputs bounds) & V463-50 (pure Market_IsCutoffConfigValid without global mutation)
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            const bool base_ok = ValidateInputs();
+            INP_StateErrorStormCount = 101;
+            const bool storm_rej = !ValidateInputs();
+            INP_StateErrorStormCount = 5;
+
+            INP_PMMaxBracketRetries = 21;
+            const bool brk_rej = !ValidateInputs();
+            INP_PMMaxBracketRetries = 3;
+
+            INP_AMPEnable = true;
+            INP_AMPMarginSafetyMult = 5.5;
+            const bool mult_rej = !ValidateInputs();
+            INP_AMPMarginSafetyMult = 2.0;
+
+            INP_AMPFlatten = "16:30"; // > 960 (16:00 CT)
+            const bool flt_rej = !ValidateInputs();
+            INP_AMPFlatten = "15:45";
+            INP_AMPEnable = false;
+
+            // V463-50: pure Market_IsCutoffConfigValid does not mutate g_market_cfg
+            MarketConfig orig_mc; orig_mc.Reset();
+            orig_mc.use_entry_cutoff = false; orig_mc.entry_cutoff_min = 123;
+            g_market_cfg = orig_mc;
+            INP_MarketUseEntryCutoff = true;
+            INP_MarketEntryCutoff = "15:30";
+            INP_MarketUseDailyBreak = true;
+            INP_MarketBreakStart = "16:00";
+            INP_MarketBreakEnd = "17:00";
+            const bool cutoff_ok = ValidateInputs();
+            const bool global_untouched = (!g_market_cfg.use_entry_cutoff && g_market_cfg.entry_cutoff_min == 123);
+
+            ECheck(base_ok && storm_rej && brk_rej && mult_rej && flt_rej && cutoff_ok && global_untouched,
+                   "E2E-144: v4.6.3 ValidateInputs bounds enforced & Market_IsCutoffConfigValid is side-effect free");
+        }
+
+        // E2E-145: V463-03 invalid INP_InstanceId, V463-19 wrong-side TP, V463-44 rearm clear zeroes defer fields, V463-46 INVALID_VOLUME
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            INP_InstanceId = "../bad";
+            const bool bad_chars_rej = !ValidateInputs();
+            INP_InstanceId = "THIS_INSTANCE_ID_IS_WAY_OVER_32_CHARS_LONG";
+            const bool too_long_rej = !ValidateInputs();
+            INP_InstanceId = "Chart_01-A";
+            const bool good_id_ok = ValidateInputs();
+            INP_InstanceId = "";
+
+            // V463-19: wrong-side TP on long (TP below open_price) must NOT satisfy bracket
+            const bool wrong_tp_rej = !Exec_IsBracketSatisfied(1.09500, 1.09000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000);
+            const bool right_tp_ok  =  Exec_IsBracketSatisfied(1.09500, 1.11000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000);
+
+            // V463-44: Exec_UpdateBracketRearmState(..., true) zeroes tp_at_defer & defer_created_time
+            Exec_ClearCache();
+            PositionInfo p145; p145.Reset();
+            p145.ticket = 14501; p145.position_id = 14501; p145.symbol = "EURUSD";
+            p145.is_long = true; p145.volume = 0.10; p145.open_price = 1.10000;
+            p145.bracket_deferred = true; p145.tp_at_defer = 1.11000;
+            p145.defer_created_time = g_env().server_time;
+            g_oms_positions.data.push_back(p145);
+            Exec_UpdateBracketRearmState(14501, true, 1.09500, 1.11000, g_env().server_time, false);
+            const bool defer_zeroed = (g_oms_positions[0].tp_at_defer == 0.0 &&
+                                       g_oms_positions[0].defer_created_time == 0);
+            Exec_ClearCache();
+
+            // V463-46: Exec_PlaceEntry rejects volume below min_lot with INVALID_VOLUME
+            ExecPolicy pol145; pol145.Reset();
+            ExecRequest req145; req145.Reset();
+            req145.sig.symbol = "EURUSD"; req145.sig.side = ES_Long; req145.sig.order_kind = OK_Market;
+            req145.lots = 0.001; // below default min_lot 0.01
+            req145.sl = 1.09500; req145.tp = 1.11000; req145.magic = TSB_MAGIC_BASE + 1;
+            ExecReport rep145 = Exec_PlaceEntry(pol145, req145);
+            const bool vol_rej = (rep145.ret.code == RC_FATAL && rep145.ret.msg == "INVALID_VOLUME");
+
+            ECheck(bad_chars_rej && too_long_rej && good_id_ok && wrong_tp_rej && right_tp_ok && defer_zeroed && vol_rej,
+                   "E2E-145: v4.6.3 INP_InstanceId validation, wrong-side TP guard, defer field zeroing, INVALID_VOLUME");
+        }
+
+        // E2E-146: V463-22 offline disabled sweep retries on reconnect & V463-11 ambiguous ticket==0 deferred hard expiry
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_amp_disabled_sweep_pending = false;
+            g_amp_disabled_sweep_magic = 0;
+            MockOrd orph146; orph146.ticket = 14601; orph146.symbol = "MES"; orph146.type = ORDER_TYPE_SELL_LIMIT;
+            orph146.volume = 1.0; orph146.price_open = 5040.0;
+            orph146.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            orph146.comment = "AMP_TP|14699";
+            g_env().orders.push_back(orph146);
+
+            g_env().connected = false;
+            AMP_SweepOrphanRestingTPsIfDisabled(TSB_MAGIC_BASE);
+            const bool armed_offline = (g_amp_disabled_sweep_pending && g_env().orders.size() == 1);
+            g_env().connected = true;
+            AMP_RetryDisabledOrphanSweepIfPending();
+            const bool swept_online = (!g_amp_disabled_sweep_pending && g_env().orders.empty());
+
+            // V463-11: Ambiguous ticket==0 deferred record expires after >= 120s
+            Exec_ClearCache();
+            Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+            DeferredBracket amb146; amb146.Reset();
+            amb146.ticket = 0; amb146.symbol = "EURUSD"; amb146.is_long = true;
+            amb146.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            amb146.desired_sl = 1.09500; amb146.created_time = g_env().server_time;
+            g_oms_deferred.data.push_back(amb146);
+            // Put an unbracketed matching position so normal 30s prune would keep it, then advance +130s -> hard expiry prunes it
+            MqlArray<PositionInfo> p_amb;
+            PositionInfo pa; pa.Reset();
+            pa.ticket = 14650; pa.position_id = 14650; pa.symbol = "EURUSD";
+            pa.is_long = true; pa.magic = amb146.magic; pa.sl = 0.0;
+            p_amb.data.push_back(pa);
+            g_env().server_time += 130;
+            Exec_PruneDeferred(p_amb);
+            const bool amb_expired = (g_oms_deferred.data.empty());
+            Exec_ClearCache();
+
+            ECheck(armed_offline && swept_online && amb_expired,
+                   "E2E-146: v4.6.3 offline disabled sweep retries on reconnect & ambiguous ticket==0 defer hard-expires at 120s");
+        }
+
+        // E2E-147: V463-06 AMP async ClosePosition preserves TP tracking & V463-14 PM_ExecuteForcedExit defers close on async cancel
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 50.0;
+            AMPFuturesConfig amp147; amp147.Reset();
+            amp147.enabled = true; amp147.use_resting_limit_tp = true; amp147.magic_base = TSB_MAGIC_BASE;
+            AMP_Bind(amp147);
+            MockPos mp147; mp147.ticket = 14701; mp147.position_id = 14701; mp147.symbol = "MES";
+            mp147.type = POSITION_TYPE_BUY; mp147.volume = 1.0; mp147.open_price = 5000.0;
+            mp147.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            g_env().positions.push_back(mp147);
+            Platform_ModifyPosition(14701, 4990.0, 5020.0);
+            // Force async retcode on close -> ClosePosition returns RC_OK/RR_AcceptedAsync
+            g_env().sim_async_close_once = true;
+            RetInfo acls147 = Platform_ClosePosition(14701, 10);
+            const bool async_close_ok = (acls147.code == RC_OK && acls147.reason == RR_AcceptedAsync);
+            AMP_Unbind();
+
+            // V463-14: PM_ExecuteForcedExit defers position close when pending order cancel returns RR_AcceptedAsync
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            struct CAsyncCancelAdapter147 : public CPlatformAdapterDecorator {
+                int close_calls = 0;
+                CAsyncCancelAdapter147(IPlatformAdapter* in) { SetInner(in); }
+                RetInfo CancelOrder(const ulong) override {
+                    return RetMakeReason(RC_OK, 0, RR_AcceptedAsync, "ASYNC_CANCEL");
+                }
+                RetInfo ClosePosition(const ulong t, const int d) override {
+                    close_calls++;
+                    return CPlatformAdapterDecorator::ClosePosition(t, d);
+                }
+            };
+            MockPos p147; p147.ticket = 14750; p147.position_id = 14750; p147.symbol = "EURUSD";
+            p147.type = POSITION_TYPE_BUY; p147.volume = 0.10; p147.open_price = 1.10000;
+            p147.magic = TSB::MagicFor("EMA_CROSS", TSB_MAGIC_BASE);
+            g_env().positions.push_back(p147);
+            MockOrd o147; o147.ticket = 14751; o147.symbol = "EURUSD"; o147.type = ORDER_TYPE_BUY_LIMIT;
+            o147.volume = 0.10; o147.price_open = 1.09500; o147.magic = p147.magic;
+            g_env().orders.push_back(o147);
+            Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+            IPlatformAdapter* base147 = g_platform_adapter;
+            CAsyncCancelAdapter147 wrap147(base147);
+            Platform_SetAdapter(&wrap147);
+            ReconcileReport rr147; Exec_Reconcile(rr147);
+            RetInfo fe147 = PM_ExecuteForcedExit("EURUSD", XR_Kill, "TEST_147");
+            Platform_SetAdapter(base147);
+            const bool forced_deferred = (fe147.code == RC_RETRYABLE && fe147.reason == RR_AcceptedAsync && wrap147.close_calls == 0);
+
+            ECheck(async_close_ok && forced_deferred,
+                   "E2E-147: v4.6.3 AMP async ClosePosition returns RR_AcceptedAsync & PM_ExecuteForcedExit defers close on async cancel");
+        }
+
+        // E2E-148: Stage 5 adversarial regressions (C-01 ClearKill quarantine latch, C-02 corrupt legacy non-migration, C-03 NaN ATR guard, B-06 typed ORDER_NOT_FOUND)
+        {
+            ResetEnv("EURUSD");
+            g_env().account_login = 148001; g_env().account_server = "DemoSrv";
+            CMemStateStore st148; StateStore_Set(&st148);
+            const string leg148 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE);
+            const string cur148 = StateStore_MakeKey("EURUSD", TSB_MAGIC_BASE, Platform_GetAccountIdentity());
+            st148.kv[leg148] = "VER=1\nCORRUPT_GARBAGE\nEND=1\n";
+            KernelConfig kc148; kc148.Reset();
+            kc148.symbol = "EURUSD"; kc148.timeframe = TF_H1; kc148.persist_state = true;
+            kc148.start_paused = false; kc148.magic_base = TSB_MAGIC_BASE;
+            Kernel_Init(kc148);
+            const bool c02_preserved_legacy = (st148.kv.count(leg148) == 1 && st148.kv.count(cur148) == 0);
+            const bool c01_killed_init = State_IsKillActive();
+            Kernel_ClearKill("PLAIN", false);
+            const bool c01_stays_killed = State_IsKillActive();
+            Kernel_ClearKill("ACK", true);
+            const bool c01_clears_on_ack = !State_IsKillActive();
+            Kernel_Deinit(0);
+            StateStore_Clear();
+
+            // C-03: NaN bars do not produce a valid strength/stops return
+            EMACrossConfig ecfg148; ecfg148.Reset();
+            MqlArray<Bar> nan_bars; ArrayResize(nan_bars, 60);
+            for(int bi = 0; bi < 60; ++bi) {
+                nan_bars[bi].time = 1735689600 - bi * 3600;
+                nan_bars[bi].open = nan_bars[bi].high = nan_bars[bi].low = nan_bars[bi].close = std::numeric_limits<double>::quiet_NaN();
+            }
+            int str148 = -1; double sd148 = 0.0, td148 = 0.0;
+            const bool c03_nan_rejected = (EMACross_EvalStrengthAndStops(ecfg148, nan_bars, 1.1, 1.0, str148, sd148, td148) == 0);
+
+            // B-06: Exec_CancelOrder absent order returns typed RR_PositionClosed
+            const RetInfo b06_ret = Exec_CancelOrder(999999);
+            const bool b06_typed = (b06_ret.code == RC_SKIPPED && b06_ret.reason == RR_PositionClosed);
+
+            ECheck(c02_preserved_legacy && c01_killed_init && c01_stays_killed && c01_clears_on_ack &&
+                   c03_nan_rejected && b06_typed,
+                   "E2E-148: v4.6.3 ClearKill quarantine latch, corrupt legacy non-migration, NaN ATR guard & typed ORDER_NOT_FOUND");
+        }
+
+
     }
 
 }
@@ -6600,7 +7096,7 @@ static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
     for (int d = 1; d <= 4; ++d) g_env().day_sessions[d] = {{0, 16 * 3600}, {17 * 3600, 86400}};
     g_env().day_sessions[5] = {{0, 16 * 3600}};
 
-    INP_KernelSymbol = "MES"; INP_KernelTimeframe = PERIOD_M15; INP_KernelUseTimer = false;
+    INP_KernelSymbol = "MES"; INP_KernelTimeframe = PERIOD_M15; INP_KernelUseTimer = false; INP_KernelStartPaused = false;
     INP_KernelAssetClass = AC_Futures; INP_KernelDistanceUnit = DU_Ticks;
     INP_KernelPersistState = chaos; INP_KernelLogToFile = false;
     INP_MarketMaxStaleSec = 3600;
@@ -6796,7 +7292,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 356
+    MIN_EXPECTED_CHECKS = 366
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

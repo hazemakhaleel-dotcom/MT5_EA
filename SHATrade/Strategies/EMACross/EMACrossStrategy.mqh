@@ -133,7 +133,8 @@ inline bool EMACross_EvalCross(const EMACrossConfig &cfg,
    if(!TSB::CalcEMAPair(bars, cfg.fast_ema, fast1, fast2) ||
       !TSB::CalcEMAPair(bars, cfg.slow_ema, slow1, slow2))
       return(false);
-   if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
+   if(!TSB::IsFinite(fast1) || !TSB::IsFinite(slow1) || !TSB::IsFinite(fast2) || !TSB::IsFinite(slow2) ||
+      fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
       return(false);
    bull_cross = (fast2 <= slow2 && fast1 > slow1);
    bear_cross = (fast2 >= slow2 && fast1 < slow1);
@@ -152,14 +153,15 @@ inline int EMACross_EvalStrengthAndStops(const EMACrossConfig &cfg,
    stop_dist_out = 0.0;
    take_dist_out = 0.0;
    const double atr1 = TSB::CalcATR(bars, cfg.atr_period, 1);
-   if(atr1 <= 0.0)
+   if(!TSB::IsFinite(atr1) || atr1 <= 0.0)
       return(0);
+   // EMA crossover strength scales linearly with ATR-normalized EMA separation in [60..95] (0 ATR -> 60, >=1 ATR -> 95).
    const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
    strength_out           = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
    if(strength_out < cfg.min_strength)
       return(-1);
    stop_dist_out = atr1 * (cfg.stop_atr_mult > 0.0 ? cfg.stop_atr_mult : 2.0);
-   take_dist_out = atr1 * (cfg.take_atr_mult > 0.0 ? cfg.take_atr_mult : 3.0);
+   take_dist_out = (cfg.take_atr_mult > 0.0 ? atr1 * cfg.take_atr_mult : 0.0);
    return(1);
   }
 
@@ -260,14 +262,14 @@ public:
          out_sig.side        = ES_Long;
          out_sig.entry_price = TSB::NormalizePrice(mkt.ask, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.ask - stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price    = TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = (take_dist > 0.0 ? TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
         }
       else
         {
          out_sig.side        = ES_Short;
          out_sig.entry_price = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = (take_dist > 0.0 ? TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
         }
 
       const bool geom_ok = (bull_cross

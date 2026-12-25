@@ -109,31 +109,56 @@ inline void Market_EndCycleCache()
    g_cycle_bar0_time       = 0;
   }
 
-inline void Market_Configure(const MarketConfig &cfg)
+inline void Market_ComputeSchedule(const MarketConfig &cfg,
+                                   int &start_m,
+                                   int &end_m,
+                                   bool &full_day,
+                                   int &brk_start_m,
+                                   int &brk_end_m,
+                                   int &cutoff_m,
+                                   int &cutoff_end_m,
+                                   bool &cutoff_valid)
   {
-   g_market_cfg        = cfg;
-   g_sched_start_m     = (int)TSB::Clamp((double)cfg.session_start_min, 0.0, 1439.0);
-   g_sched_end_m       = (cfg.session_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.session_end_min, 0.0, 1439.0));
-   g_sched_full_day    = (!cfg.use_session_filter || (g_sched_start_m <= 0 && g_sched_end_m >= 1440));
-   g_sched_brk_start_m = (int)TSB::Clamp((double)cfg.daily_break_start_min, 0.0, 1439.0);
-   g_sched_brk_end_m   = (cfg.daily_break_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.daily_break_end_min, 0.0, 1439.0));
-   g_sched_cutoff_m    = (int)TSB::Clamp((double)cfg.entry_cutoff_min, 0.0, 1439.0);
-   g_sched_cutoff_end_m = (cfg.use_session_filter ? g_sched_end_m : 1440);
+   start_m      = (int)TSB::Clamp((double)cfg.session_start_min, 0.0, 1439.0);
+   end_m        = (cfg.session_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.session_end_min, 0.0, 1439.0));
+   full_day     = (!cfg.use_session_filter || (start_m <= 0 && end_m >= 1440));
+   brk_start_m  = (int)TSB::Clamp((double)cfg.daily_break_start_min, 0.0, 1439.0);
+   brk_end_m    = (cfg.daily_break_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.daily_break_end_min, 0.0, 1439.0));
+   cutoff_m     = (int)TSB::Clamp((double)cfg.entry_cutoff_min, 0.0, 1439.0);
+   cutoff_end_m = (cfg.use_session_filter ? end_m : 1440);
    if(cfg.use_daily_break)
      {
-      if(!cfg.use_session_filter || g_sched_full_day ||
-         (g_sched_cutoff_m != g_sched_cutoff_end_m && Market_InMinuteRange(g_sched_brk_start_m, g_sched_cutoff_m, g_sched_cutoff_end_m)))
-         g_sched_cutoff_end_m = g_sched_brk_start_m;
+      if(!cfg.use_session_filter || full_day ||
+         (cutoff_m != cutoff_end_m && Market_InMinuteRange(brk_start_m, cutoff_m, cutoff_end_m)))
+         cutoff_end_m = brk_start_m;
      }
    const bool cutoff_inside_break = (cfg.use_daily_break &&
-                                     Market_InMinuteRange(g_sched_cutoff_m, g_sched_brk_start_m, g_sched_brk_end_m));
-   g_sched_cutoff_valid = (!cutoff_inside_break &&
-                           (!cfg.use_session_filter || g_sched_full_day ||
-                            Market_InMinuteRange(g_sched_cutoff_m, g_sched_start_m, g_sched_cutoff_end_m)));
+                                     Market_InMinuteRange(cutoff_m, brk_start_m, brk_end_m));
+   cutoff_valid = (!cutoff_inside_break &&
+                   (!cfg.use_session_filter || full_day ||
+                    Market_InMinuteRange(cutoff_m, start_m, cutoff_end_m)));
+  }
+
+inline void Market_Configure(const MarketConfig &cfg)
+  {
+   g_market_cfg = cfg;
+   Market_ComputeSchedule(cfg, g_sched_start_m, g_sched_end_m, g_sched_full_day,
+                          g_sched_brk_start_m, g_sched_brk_end_m,
+                          g_sched_cutoff_m, g_sched_cutoff_end_m, g_sched_cutoff_valid);
    if(cfg.use_entry_cutoff && !g_sched_cutoff_valid)
       Kernel_Log("MARKET_CUTOFF_INVALID", StringFormat("cutoff_min=%d start=%d end=%d brk=%d..%d",
                  g_sched_cutoff_m, g_sched_start_m, g_sched_end_m, g_sched_brk_start_m, g_sched_brk_end_m));
-   g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
+   g_sched_fri_m = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
+  }
+
+inline bool Market_IsCutoffConfigValid(const MarketConfig &cfg)
+  {
+   if(!cfg.use_entry_cutoff)
+      return(true);
+   int sm = 0, em = 0, bsm = 0, bem = 0, cm = 0, cem = 0;
+   bool fd = false, cv = false;
+   Market_ComputeSchedule(cfg, sm, em, fd, bsm, bem, cm, cem, cv);
+   return(cv);
   }
 
 inline bool Market_IsCutoffConfigValid()

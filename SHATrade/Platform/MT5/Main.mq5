@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.62"
-#property description "SHATrade v4.6.2 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.63"
+#property description "SHATrade v4.6.3 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -23,6 +23,7 @@ void BuildAMPConfig(AMPFuturesConfig &amp)
    amp.margin_safety_mult      = INP_AMPMarginSafetyMult;
    amp.min_margin_per_contract = INP_AMPMinMarginPerCtr;
    amp.use_resting_limit_tp    = INP_AMPUseRestingLimitTP;
+   amp.magic_base              = TSB::MagicBase(INP_KernelMagicBase);
   }
 
 void BuildKernelConfig(KernelConfig &cfg)
@@ -42,6 +43,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.start_kill               = INP_KernelStartKill;
    cfg.magic_base               = INP_KernelMagicBase;
    cfg.filter_magic             = INP_KernelFilterMagic;
+   cfg.instance_id              = INP_InstanceId;
 
    cfg.market_cfg.default_bars          = INP_MarketDefaultBars;
    cfg.market_cfg.meta_cache_sec        = INP_MarketMetaCacheSec;
@@ -164,6 +166,16 @@ bool ValidateInputs()
       return(false);
    if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
       return(false);
+   if(StringLen(INP_InstanceId) > 32)
+      return(false);
+   for(int ii = 0; ii < StringLen(INP_InstanceId); ++ii)
+     {
+      const ushort ch = StringGetCharacter(INP_InstanceId, ii);
+      const bool ok_ch = ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '-');
+      if(!ok_ch)
+         return(false);
+     }
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
       return(false);
    if(INP_PortfolioMaxConcurrent > 0 && INP_PortfolioMaxPerSymbol > INP_PortfolioMaxConcurrent)
@@ -180,12 +192,12 @@ bool ValidateInputs()
       return(false);
    if(INP_MarketFriFlatten != "" && Market_ParseHHMM(INP_MarketFriFlatten, -1) < 0)
       return(false);
-   if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
+   if(INP_StateErrorStormCount < 0 || INP_StateErrorStormCount > 100 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
       INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0)
       return(false);
-   if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
+   if(INP_PMMaxBracketRetries < 0 || INP_PMMaxBracketRetries > 20 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
       INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
       return(false);
    if(!TSB::IsFinite(INP_ExecMaxSpreadPts) || INP_ExecMaxSpreadPts < 0.0)
@@ -219,14 +231,14 @@ bool ValidateInputs()
    if((INP_EntryEnableEMA || INP_ExitEnableEMACross) && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
       return(false);
    if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||
-      !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 ||
+      !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 || INP_AMPMarginSafetyMult > 5.0 ||
       !TSB::IsFinite(INP_AMPMinMarginPerCtr) || INP_AMPMinMarginPerCtr < 0.0))
       return(false);
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff)
      {
       const int amp_cut = Market_ParseHHMM(INP_AMPEntryCutoff, -1);
       const int amp_flt = Market_ParseHHMM(INP_AMPFlatten, -1);
-      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
+      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt || amp_flt > 960)
          return(false);
      }
    if(INP_MarketUseEntryCutoff && !INP_AMPEnable)
@@ -240,8 +252,7 @@ bool ValidateInputs()
       tmp_mcfg.daily_break_end_min   = Market_ParseHHMM(INP_MarketBreakEnd, 1020, true);
       tmp_mcfg.use_entry_cutoff      = INP_MarketUseEntryCutoff;
       tmp_mcfg.entry_cutoff_min      = Market_ParseHHMM(INP_MarketEntryCutoff, 0);
-      Market_Configure(tmp_mcfg);
-      if(!Market_IsCutoffConfigValid())
+      if(!Market_IsCutoffConfigValid(tmp_mcfg))
          return(false);
      }
    return(true);
@@ -301,6 +312,8 @@ int OnInit()
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
       Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
+   if(INP_ExitMaxHoldBars > 0 && !INP_KernelFilterMagic)
+      Kernel_Log("MAXHOLD_UNSCOPED_WARN", "msg=INP_KernelFilterMagic_is_false_MaxHoldExit_applies_to_all_positions_on_symbol");
 
    if(cfg.use_timer && cfg.timer_ms > 0)
      {
@@ -324,11 +337,15 @@ void OnDeinit(const int reason)
 
 void OnTick()
   {
+   if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
+      AMP_RetryDisabledOrphanSweepIfPending();
    Kernel_Tick();
   }
 
 void OnTimer()
   {
+   if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
+      AMP_RetryDisabledOrphanSweepIfPending();
    Kernel_Timer();
   }
 

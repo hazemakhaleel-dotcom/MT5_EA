@@ -128,16 +128,18 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    if((sl > 0.0 && norm_sl <= 0.0) || (tp > 0.0 && norm_tp <= 0.0) || (norm_sl <= 0.0 && norm_tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
+   ulong live_ticket = ticket;
    if(g_exec_filter_magic || symbol != "")
      {
       // Fast path: verify ownership against OMS cache first to avoid full unfiltered broker scan on every trail modify.
       bool verified_owner = false;
-      const int cidx = (!g_oms_dirty ? Exec_FindCachedPosIndex(g_oms_positions, ticket) : -1);
+      const int cidx = (!g_oms_dirty ? Exec_FindCachedPosIndex(g_oms_positions, ticket, symbol) : -1);
       if(cidx >= 0)
         {
          if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(g_oms_positions[cidx].magic, g_exec_magic_base)) ||
             (symbol != "" && g_oms_positions[cidx].symbol != symbol))
             return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+         live_ticket    = g_oms_positions[cidx].ticket;
          verified_owner = true;
         }
       if(!verified_owner)
@@ -156,6 +158,7 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
                if((g_exec_filter_magic && g_exec_magic_base > 0 && !TSB::IsOwnedMagic(own_chk[k].magic, g_exec_magic_base)) ||
                   (symbol != "" && own_chk[k].symbol != symbol))
                   return(RetMake(RC_FATAL, 0, "OWNERSHIP_OR_SYMBOL_MISMATCH"));
+               live_ticket = own_chk[k].ticket;
                break;
               }
            }
@@ -172,11 +175,11 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
         {
          if(!risk_reducing_only)
             return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
-         if(!Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp))
+         if(!Exec_IsStrictlyRiskReducingSL(live_ticket, symbol, norm_sl, norm_tp))
             return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_NON_REDUCING"));
         }
 
-      last = Platform_ModifyPosition(ticket, norm_sl, norm_tp);
+      last = Platform_ModifyPosition(live_ticket, norm_sl, norm_tp);
       if(last.code == RC_OK || last.code == RC_SKIPPED)
         {
          if(last.code == RC_OK)
@@ -243,6 +246,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                break;
               }
            }
+         if(!has_orig_side)
+            return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
         }
      }
    else if(g_exec_filter_magic || symbol != "")
@@ -367,7 +372,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
            }
 
          if(g_exec_policy.non_blocking_poll)
-            return(RetMake(RC_RETRYABLE, 0, "CLOSE_SETTLING_ASYNC"));
+            return(RetMakeReason(RC_RETRYABLE, 0, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC"));
 
          had_retryable_close = true;
          last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
@@ -379,7 +384,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
       if(last.code == RC_SKIPPED)
         {
          // P1-19: If a prior close attempt timed out/retried and position is now gone, treat as recovered OK.
-         if(had_retryable_close && last.msg == "POSITION_ALREADY_CLOSED")
+         if(had_retryable_close && last.reason == RR_PositionClosed)
            {
             Exec_MarkDirty();
             return(RetOk("CLOSE_RECOVERED"));
@@ -433,7 +438,7 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
               }
            }
          if(!found_ord)
-            return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
+            return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "ORDER_NOT_FOUND"));
         }
      }
 
@@ -510,7 +515,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
      }
 
    const bool was_dirty = g_oms_dirty;
-   Exec_ReconcileDiff(g_oms_positions, broker_pos, out);
+   Exec_ReconcileDiff(g_oms_positions, broker_pos, out, symbol_filter, magic_base, filter_magic, true);
    Exec_ReconcileOrdersDiff(g_oms_orders, broker_ord, out);
    out.notes = StringFormat("pos=%d ord=%d adopted=%d purged=%d synced=%d unres=%d",
                             out.open_positions, out.open_orders,

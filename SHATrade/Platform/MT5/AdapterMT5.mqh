@@ -1290,6 +1290,10 @@ public:
      {
       return(m_last_read_ok);
      }
+
+   void ClearBrokerHalt()
+     {
+     }
   };
 
 class CStateStoreMT5 : public IStateStore
@@ -1354,6 +1358,14 @@ public:
       if(FileIsExist(dat_path) && !FileDelete(dat_path))
          ok = false;
       return(ok);
+     }
+
+   bool Exists(const string key)
+     {
+      if(key == "")
+         return(false);
+      const string dat_path = "state/" + key + ".dat";
+      return(FileIsExist(dat_path));
      }
   };
 

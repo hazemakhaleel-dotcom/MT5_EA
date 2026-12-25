@@ -50,12 +50,31 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_BRACKET_PRICE", req.sig.symbol));
       return(report);
      }
+   if(req.expiration > 0)
+     {
+      const datetime exp_now = Platform_GetServerTime();
+      if(exp_now > 0 && req.expiration <= exp_now)
+        {
+         report.ret = RetMake(RC_FATAL, 0, "INVALID_EXPIRATION");
+         Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_EXPIRATION", req.sig.symbol));
+         return(report);
+        }
+     }
 
    MarketSnapshot mkt;
    if(!Market_Snapshot(req.sig.symbol, mkt) || !mkt.data_valid)
      {
       report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "SNAPSHOT_UNAVAILABLE");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SNAPSHOT_UNAVAILABLE", req.sig.symbol));
+      return(report);
+     }
+
+   if((mkt.meta.min_lot > 0.0 && req.lots < mkt.meta.min_lot - 1e-9) ||
+      (mkt.meta.max_lot > 0.0 && req.lots > mkt.meta.max_lot + 1e-9))
+     {
+      report.ret = RetMake(RC_FATAL, 0, "INVALID_VOLUME");
+      Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=INVALID_VOLUME lots=%.4f min=%.4f max=%.4f",
+                 req.sig.symbol, req.lots, mkt.meta.min_lot, mkt.meta.max_lot));
       return(report);
      }
 
@@ -201,8 +220,24 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       send.price        = is_pending
                           ? norm_pending_px
                           : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
-      send.sl           = (defer_sl ? 0.0 : norm_sl);
-      send.tp           = (defer_tp ? 0.0 : norm_tp);
+      double defer_send_sl = 0.0;
+      double defer_send_tp = 0.0;
+      if((defer_sl || defer_tp) && !is_pending && mkt.account_mode != AM_Hedging)
+        {
+         // V463-20: Preserve existing netting position SL/TP instead of sending 0.0 on deferred scale-in.
+         for(int pe = 0; pe < pre_count; ++pe)
+           {
+            if(pre_open[pe].is_long == is_long)
+              {
+               if(defer_sl && defer_send_sl <= 0.0 && pre_open[pe].sl > 0.0)
+                  defer_send_sl = pre_open[pe].sl;
+               if(defer_tp && defer_send_tp <= 0.0 && pre_open[pe].tp > 0.0)
+                  defer_send_tp = pre_open[pe].tp;
+              }
+           }
+        }
+      send.sl           = (defer_sl ? defer_send_sl : norm_sl);
+      send.tp           = (defer_tp ? defer_send_tp : norm_tp);
       send.deviation    = Exec_DeviationToBrokerPoints(pol.deviation_pts, mkt.meta, pol.distance_unit);
       send.magic        = req.magic;
       send.comment      = req.comment;
@@ -230,7 +265,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                                        mkt.meta.tick_size, mkt.account_mode,
                                        pre_tickets, pre_keys, pre_volumes, pre_count,
                                        pre_order_tickets, last_res, report.ret,
-                                       defer_bracket, recovered_net_add))
+                                       defer_bracket, recovered_net_add, mkt.time))
             had_ambiguous_send = false;
          break;
         }
@@ -249,7 +284,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                                    mkt.account_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, report.ret,
-                                   defer_bracket, recovered_net_add))
+                                   defer_bracket, recovered_net_add, mkt.time))
         {
          break;
         }

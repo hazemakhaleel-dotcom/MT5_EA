@@ -11,7 +11,7 @@
 struct MaxHoldConfig
   {
    int   max_hold_bars;
-   ulong owned_magic;
+   ulong owned_magic; // 0 = unscoped (manages all magics unless INP_KernelFilterMagic=true binds magic_base)
 
    MaxHoldConfig()
      {

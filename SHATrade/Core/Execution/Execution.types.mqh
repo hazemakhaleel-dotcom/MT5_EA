@@ -176,7 +176,7 @@ struct ReconcileReport
    int    sltp_synced;
    int    mismatches;
    int    error_count;
-   bool   healed;
+   bool   healed;          // true when reconcile completed with zero unresolved errors (clean or auto-healed)
    string notes;
 
    ReconcileReport()

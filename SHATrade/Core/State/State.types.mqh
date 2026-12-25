@@ -7,6 +7,7 @@
 
 #include "../Shared/TSB.ids.mqh"
 
+// Core defaults in Reset() are neutral/unlatched for tests; live DD limits are set via Inputs.mqh & presets/*.set.
 struct StateConfig
   {
    bool   log_telemetry;

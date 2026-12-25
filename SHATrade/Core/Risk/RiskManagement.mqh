@@ -555,7 +555,15 @@ inline int Risk_BuildIntents(const RiskContext &rc,
       out_intents[count].Reset();
       out_intents[count].sig     = signals[idx];
       out_intents[count].sizing  = sz;
-      out_intents[count].magic   = (signals[idx].magic > 0 ? signals[idx].magic : TSB::MagicFor(signals[idx].strategy_tag, magic_base));
+      ulong resolved_magic = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
+      if(signals[idx].magic > 0)
+        {
+         if(magic_base == 0 || TSB::IsOwnedMagic(signals[idx].magic, magic_base))
+            resolved_magic = signals[idx].magic;
+         else
+            Kernel_Log("RISK_UNOWNED_SIG_MAGIC", StringFormat("sym=%s magic=%llu base=%llu", signals[idx].symbol, signals[idx].magic, magic_base));
+        }
+      out_intents[count].magic   = resolved_magic;
       out_intents[count].comment = "SHA|" + signals[idx].strategy_tag;
       count++;
      }

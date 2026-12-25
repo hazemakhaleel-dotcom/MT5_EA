@@ -143,9 +143,11 @@ inline void Kernel_ClearKill(const string reason = "MANUAL", const bool clear_qu
       else
         {
          Kernel_Log("KERNEL_WARN", StringFormat("msg=CLEAR_KILL_CORRUPT_PRESERVED reason=%s", reason));
+         return;
         }
      }
    State_SetKill(false, "");
+   Platform_ClearBrokerHalt();
    PM_ResetForcedBackoff();
    Logger_SetTime(Platform_GetServerTime());
    Kernel_Log("KILL_OFF", StringFormat("reason=%s", reason));
@@ -493,7 +495,15 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       for(int ri = 0; ri < pm_res.reverse_count; ++ri)
         {
          if(pm_res.reverse_signals[ri].side == ES_Long || pm_res.reverse_signals[ri].side == ES_Short)
-            Kernel_MergeSignal(signals, sig_count, pm_res.reverse_signals[ri]);
+           {
+            EntrySignal rev_sig = pm_res.reverse_signals[ri];
+            if(rev_sig.magic > 0 && g_kernel_cfg.magic_base > 0 && !TSB::IsOwnedMagic(rev_sig.magic, g_kernel_cfg.magic_base))
+              {
+               Kernel_Log("KERNEL_UNOWNED_REV_MAGIC", StringFormat("sym=%s magic=%llu", rev_sig.symbol, rev_sig.magic));
+               rev_sig.magic = 0;
+              }
+            Kernel_MergeSignal(signals, sig_count, rev_sig);
+           }
         }
      }
 
@@ -666,9 +676,10 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                TSB::IsFinite(approved[i].sizing.lots) && approved[i].sizing.lots > 0.0)
               {
                double req_m = 0.0;
-               const double est_px = (approved[i].sig.entry_price > 0.0
-                                      ? approved[i].sig.entry_price
-                                      : (approved[i].sig.side == ES_Long ? loop_mkt.ask : loop_mkt.bid));
+               const double live_side_px = (approved[i].sig.side == ES_Long ? loop_mkt.ask : loop_mkt.bid);
+               const double est_px = ((approved[i].sig.order_kind == OK_Market && live_side_px > 0.0)
+                                      ? live_side_px
+                                      : (approved[i].sig.entry_price > 0.0 ? approved[i].sig.entry_price : live_side_px));
                if(est_px <= 0.0 ||
                   !Platform_CheckMargin(approved[i].sig.symbol, approved[i].sig.side, approved[i].sizing.lots, est_px, req_m) ||
                   !TSB::IsFinite(req_m) || req_m <= 0.0)

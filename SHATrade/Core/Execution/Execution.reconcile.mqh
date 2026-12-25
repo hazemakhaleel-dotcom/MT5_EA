@@ -64,13 +64,17 @@ inline bool Exec_IsDirty()
    return(g_oms_dirty);
   }
 
-inline int Exec_FindCachedPosIndex(const PositionInfo &cache[], const ulong ticket)
+inline int Exec_FindCachedPosIndex(const PositionInfo &cache[], const ulong ticket, const string symbol = "")
   {
    const int n = ArraySize(cache);
    for(int i = 0; i < n; ++i)
      {
       if(cache[i].ticket == ticket || (cache[i].position_id > 0 && cache[i].position_id == ticket))
+        {
+         if(symbol != "" && cache[i].symbol != "" && cache[i].symbol != symbol)
+            continue;
          return(i);
+        }
      }
    return(-1);
   }
@@ -86,14 +90,18 @@ inline int Exec_FindBrokerOrderIndex(const OrderInfo &orders[], const ulong tick
    return(-1);
   }
 
-inline int Exec_FindDeferredIndex(const ulong ticket, const ulong position_id = 0)
+inline int Exec_FindDeferredIndex(const ulong ticket, const ulong position_id = 0, const string symbol = "")
   {
    const int n = ArraySize(g_oms_deferred);
    for(int i = 0; i < n; ++i)
      {
       if((ticket > 0 && g_oms_deferred[i].ticket == ticket) ||
          (position_id > 0 && g_oms_deferred[i].ticket == position_id))
+        {
+         if(symbol != "" && g_oms_deferred[i].symbol != "" && g_oms_deferred[i].symbol != symbol)
+            continue;
          return(i);
+        }
      }
    return(-1);
   }
@@ -136,18 +144,37 @@ inline void Exec_RemoveDeferredAt(const int idx)
    g_oms_deferred_rev++;
   }
 
-inline void Exec_PruneDeferred(const PositionInfo &broker[])
+inline void Exec_PruneDeferred(const PositionInfo &broker[],
+                               const string symbol_filter = "",
+                               const ulong magic_base = 0,
+                               const bool filter_magic = false,
+                               const bool use_explicit_scope = false)
   {
+   const string eff_sym    = (use_explicit_scope ? symbol_filter : g_exec_symbol_filter);
+   const ulong  eff_magic  = (use_explicit_scope ? magic_base    : g_exec_magic_base);
+   const bool   eff_filter = (use_explicit_scope ? filter_magic  : g_exec_filter_magic);
    const int nd = ArraySize(g_oms_deferred);
    int write = 0;
    bool mutated = false;
    const datetime now_t = Platform_GetServerTime();
    for(int i = 0; i < nd; ++i)
      {
+      // V463-17: Never prune deferred records outside the active reconcile scope.
+      const bool in_scope = ((eff_sym == "" || g_oms_deferred[i].symbol == eff_sym) &&
+                             (!eff_filter || eff_magic == 0 || g_oms_deferred[i].magic == 0 ||
+                              TSB::IsOwnedMagic(g_oms_deferred[i].magic, eff_magic)));
+      if(!in_scope)
+        {
+         if(write != i)
+            g_oms_deferred[write] = g_oms_deferred[i];
+         write++;
+         continue;
+        }
       bool keep = false;
       if(g_oms_deferred[i].ticket > 0)
         {
-         keep = (Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket) >= 0);
+         const int bidx = Exec_FindCachedPosIndex(broker, g_oms_deferred[i].ticket, g_oms_deferred[i].symbol);
+         keep = (bidx >= 0 && (g_oms_deferred[i].symbol == "" || broker[bidx].symbol == g_oms_deferred[i].symbol));
         }
       else
         {
@@ -173,7 +200,11 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
                   break;
                  }
               }
-            if(has_unbracketed_match)
+            // V463-11: Hard ceiling so ambiguous colliding entries cannot pin rep.healed=false forever.
+            const bool hard_expired = ((g_oms_deferred[i].created_time > 0 && now_t > g_oms_deferred[i].created_time &&
+                                        ((long)now_t - (long)g_oms_deferred[i].created_time) >= 120) ||
+                                       g_oms_deferred[i].prune_ticks >= 120);
+            if(has_unbracketed_match && !hard_expired)
               {
                keep = true;
                if(g_oms_deferred[i].prune_ticks % 10 == 0)
@@ -181,6 +212,13 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
                              StringFormat("sym=%s magic=%llu long=%d ticks=%d",
                                           g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
                                           (g_oms_deferred[i].is_long ? 1 : 0), g_oms_deferred[i].prune_ticks));
+              }
+            else if(has_unbracketed_match && hard_expired)
+              {
+               Kernel_Log("DEFER_UNRESOLVED_EXPIRED_ESCALATE",
+                          StringFormat("sym=%s magic=%llu long=%d ticks=%d",
+                                       g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
+                                       (g_oms_deferred[i].is_long ? 1 : 0), g_oms_deferred[i].prune_ticks));
               }
             else
               {
@@ -212,7 +250,9 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
                                     const double desired_sl,
                                     const double desired_tp,
                                     const double sl_at_defer,
-                                    const double tp_at_defer)
+                                    const double tp_at_defer,
+                                    const bool   is_long = true,
+                                    const double open_price = 0.0)
   {
    const double tol = 1e-8;
    bool sl_ok = true;
@@ -220,8 +260,11 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
    if(desired_sl > 0.0)
      {
       const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
-      const bool externally_set  = (actual_sl > 0.0 && sl_at_defer <= 0.0);
-      const bool externally_mod  = (actual_sl > 0.0 && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
+      // V463-19: Require protective-side SL when open_price is known so wrong-side/corrupt SL cannot clear defer.
+      const bool side_valid      = (open_price <= 0.0 ||
+                                    (is_long ? (actual_sl < open_price + tol) : (actual_sl > open_price - tol)));
+      const bool externally_set  = (actual_sl > 0.0 && side_valid && sl_at_defer <= 0.0);
+      const bool externally_mod  = (actual_sl > 0.0 && side_valid && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
          manual_override = true;
       sl_ok = (matches_desired || externally_set || externally_mod);
@@ -231,8 +274,11 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
    if(desired_tp > 0.0)
      {
       const bool matches_desired = (actual_tp > 0.0 && MathAbs(actual_tp - desired_tp) <= tol);
-      const bool externally_set  = (actual_tp > 0.0 && tp_at_defer <= 0.0);
-      const bool externally_mod  = (actual_tp > 0.0 && tp_at_defer > 0.0 && MathAbs(actual_tp - tp_at_defer) > tol);
+      // V463-19: Require protective-side TP when open_price is known so wrong-side TP cannot clear defer.
+      const bool tp_side_valid   = (open_price <= 0.0 ||
+                                    (is_long ? (actual_tp > open_price - tol) : (actual_tp < open_price + tol)));
+      const bool externally_set  = (actual_tp > 0.0 && tp_side_valid && tp_at_defer <= 0.0);
+      const bool externally_mod  = (actual_tp > 0.0 && tp_side_valid && tp_at_defer > 0.0 && MathAbs(actual_tp - tp_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
          manual_override = true;
       tp_ok = (matches_desired || externally_set || externally_mod);
@@ -245,7 +291,11 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
 // Pure diff: adopts orphans, purges ghosts, syncs external SL/TP, preserves deferred brackets.
 inline void Exec_ReconcileDiff(PositionInfo &cache[],
                                const PositionInfo &broker[],
-                               ReconcileReport &rep)
+                               ReconcileReport &rep,
+                               const string symbol_filter = "",
+                               const ulong magic_base = 0,
+                               const bool filter_magic = false,
+                               const bool use_explicit_scope = false)
   {
    const int b_count = ArraySize(broker);
    const int c_count = ArraySize(cache);
@@ -258,9 +308,9 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int b = 0; b < b_count; ++b)
      {
       const ulong pkey0 = TSB::PositionKey(broker[b]);
-      int ci = Exec_FindCachedPosIndex(cache, pkey0);
+      int ci = Exec_FindCachedPosIndex(cache, pkey0, broker[b].symbol);
       if(ci < 0 && broker[b].ticket != pkey0)
-         ci = Exec_FindCachedPosIndex(cache, broker[b].ticket);
+         ci = Exec_FindCachedPosIndex(cache, broker[b].ticket, broker[b].symbol);
       cached_idx[b] = ci;
      }
 
@@ -270,10 +320,10 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
       const ulong pkey = TSB::PositionKey(broker[b]);
       const int idx    = cached_idx[b];
 
-      int def_idx = Exec_FindDeferredIndex(pkey);
+      int def_idx = Exec_FindDeferredIndex(pkey, 0, broker[b].symbol);
       if(def_idx < 0 && broker[b].ticket != pkey)
         {
-         def_idx = Exec_FindDeferredIndex(broker[b].ticket);
+         def_idx = Exec_FindDeferredIndex(broker[b].ticket, 0, broker[b].symbol);
          if(def_idx >= 0)
            {
             g_oms_deferred[def_idx].ticket = pkey;
@@ -357,11 +407,14 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
       if(next[b].bracket_deferred &&
          Exec_IsBracketSatisfied(next[b].sl, next[b].tp,
                                  next[b].desired_sl, next[b].desired_tp,
-                                 sl_at_defer, tp_at_defer))
+                                 sl_at_defer, tp_at_defer,
+                                 next[b].is_long, next[b].open_price))
         {
          next[b].bracket_deferred       = false;
          next[b].desired_sl             = 0.0;
          next[b].desired_tp             = 0.0;
+         next[b].tp_at_defer            = 0.0;
+         next[b].defer_created_time     = 0;
          next[b].bracket_rearm_failures = 0;
          next[b].last_rearm_time        = 0;
          if(def_idx >= 0)
@@ -372,15 +425,15 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
    for(int c = 0; c < c_count; ++c)
      {
       const ulong ckey = TSB::PositionKey(cache[c]);
-      if(Exec_FindCachedPosIndex(broker, ckey) < 0 &&
-         (cache[c].ticket == ckey || Exec_FindCachedPosIndex(broker, cache[c].ticket) < 0))
+      if(Exec_FindCachedPosIndex(broker, ckey, cache[c].symbol) < 0 &&
+         (cache[c].ticket == ckey || Exec_FindCachedPosIndex(broker, cache[c].ticket, cache[c].symbol) < 0))
         {
          rep.purged++;
          rep.mismatches++;
         }
      }
 
-   Exec_PruneDeferred(broker);
+   Exec_PruneDeferred(broker, symbol_filter, magic_base, filter_magic, use_explicit_scope);
 
    ArrayResize(cache, b_count);
    for(int i = 0; i < b_count; ++i)
@@ -634,6 +687,8 @@ inline void Exec_UpdateBracketRearmState(const ulong ticket,
          g_oms_positions[idx].bracket_deferred       = false;
          g_oms_positions[idx].desired_sl             = 0.0;
          g_oms_positions[idx].desired_tp             = 0.0;
+         g_oms_positions[idx].tp_at_defer            = 0.0;
+         g_oms_positions[idx].defer_created_time     = 0;
          g_oms_positions[idx].bracket_rearm_failures = 0;
          g_oms_positions[idx].last_rearm_time        = 0;
          if(applied_sl > 0.0)
@@ -694,7 +749,7 @@ inline void Exec_RestoreDeferredBrackets(const DeferredBracket &in[])
         }
       if(d.ticket > 0)
         {
-         const int existing = Exec_FindDeferredIndex(d.ticket);
+         const int existing = Exec_FindDeferredIndex(d.ticket, 0, d.symbol);
          if(existing >= 0)
            {
             g_oms_deferred[existing] = d; // Keep-last: newer persisted state supersedes older row.

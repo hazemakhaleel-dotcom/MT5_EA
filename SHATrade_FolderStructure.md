@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v4.6 — Two-Bucket Platform-Isolated Multi-Asset Layout)
+# SHATrade — Folder Structure (v4.6.3 — Two-Bucket Platform-Isolated Multi-Asset Layout)
 
 ```text
 SHATrade/
@@ -9,10 +9,10 @@ SHATrade/
 │  │  ├─ TSB.math.mqh                  # Round/Floor, DistanceUnit, NormalizePrice, CalcEMA/EMAPair/ATR
 │  │  ├─ TSB.util.mqh                  # MagicFor, IsOwnedMagic, PositionKey, pure UTC TimeISO/DayKey/DOW
 │  │  ├─ TSB.logger.mqh                # ILogSink interface + Kernel_Log (zero MT5 I/O)
-│  │  └─ TSB.persistence.mqh           # IStateStore port (Save/Load/Remove) + StateStore_* facade
+│  │  └─ TSB.persistence.mqh           # IStateStore port (Save/Load/Remove/Exists) + StateStore_* facade
 │  │
 │  ├─ Platform/                        # Layer 1: swappable platform port (no MT5 code!)
-│  │  └─ PlatformContract.mqh          # Inlined Send*/DealInfo; IPlatformAdapter (29), Decorator, Facade
+│  │  └─ PlatformContract.mqh          # Inlined Send*/DealInfo; IPlatformAdapter (30), Decorator, Facade
 │  │
 │  ├─ State/                           # Layer 2: telemetry, health mask, pause/kill (L0-only)
 │  │  ├─ State.types.mqh               # StateConfig (Total DD, TZ rollover), Telemetry (peak, tdd, slip)
@@ -50,7 +50,7 @@ SHATrade/
 │  └─ Kernel/                          # Layer 5: platform-neutral control plane
 │     ├─ Kernel.types.mqh              # KernelConfig, KernelContext, Kernel_ApplyAssetClassProfile
 │     ├─ Kernel.stateio.mqh            # Dirty-gated state save/restore (rev counters, serialize count)
-│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 16-deal ring
+│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 64-deal ring
 │
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
@@ -63,9 +63,9 @@ SHATrade/
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 93 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
+│     ├─ Inputs.mqh                    # 94 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.60, parses HH:MM strings, OnDeinit TP sweep)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.63, parses HH:MM strings, INP_InstanceId, OnDeinit TP sweep)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
@@ -83,7 +83,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 6 scripts + 118 E2E + 11 BTs (336 checks)
+├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 94/94 ResetEnv parity + 6 scripts + 148 E2E + 11 BTs (366 checks)
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

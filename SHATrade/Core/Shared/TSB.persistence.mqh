@@ -12,6 +12,7 @@ interface IStateStore
    bool Save(const string key, const string payload);
    bool Load(const string key, string &payload);
    bool Remove(const string key);
+   bool Exists(const string key);
   };
 
 static IStateStore *g_state_store = NULL;
@@ -51,6 +52,13 @@ inline bool StateStore_Remove(const string key)
    if(!StateStore_HasStore() || key == "")
       return(false);
    return(g_state_store.Remove(key));
+  }
+
+inline bool StateStore_Exists(const string key)
+  {
+   if(!StateStore_HasStore() || key == "")
+      return(false);
+   return(g_state_store.Exists(key));
   }
 
 inline string StateStore_MakeKey(const string symbol, const ulong magic_base)

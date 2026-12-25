@@ -158,6 +158,7 @@ interface IPlatformAdapter
    void              MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations);
    int               GetLastErrorCode();
    bool              LastReadOk();
+   void              ClearBrokerHalt();
   };
 
 // Reusable pass-through decorator base class so broker wrappers override only custom methods.
@@ -362,6 +363,12 @@ public:
    bool LastReadOk()
      {
       return(HasInner() ? m_inner.LastReadOk() : false);
+     }
+
+   void ClearBrokerHalt()
+     {
+      if(HasInner())
+         m_inner.ClearBrokerHalt();
      }
   };
 
@@ -645,6 +652,13 @@ inline bool Platform_LastReadOk()
    if(!Platform_HasAdapter())
       return(false);
    return(g_platform_adapter.LastReadOk());
+  }
+
+inline void Platform_ClearBrokerHalt()
+  {
+   if(!Platform_HasAdapter())
+      return;
+   g_platform_adapter.ClearBrokerHalt();
   }
 
 #endif // PLATFORM_CONTRACT_MQH

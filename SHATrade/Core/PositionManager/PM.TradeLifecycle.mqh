@@ -242,6 +242,8 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
                                           double &applied_sl,
                                           RetInfo &out_ret)
   {
+   const int didx_before = (sl_only_mode ? Exec_FindDeferredIndex(pkey, ticket, sym) : -1);
+   const bool had_desired_tp_before = (didx_before >= 0 && g_oms_deferred[didx_before].desired_tp > 0.0);
    ReconcileReport rep;
    if(!Exec_Reconcile(rep))
       return(false);
@@ -276,8 +278,8 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       bool keep_tp_deferred = false;
       if(still_open && sl_only_mode)
         {
-         const int didx_sl = Exec_FindDeferredIndex(pkey, ticket);
-         if(didx_sl >= 0 && g_oms_deferred[didx_sl].desired_tp > 0.0)
+         const int didx_sl = Exec_FindDeferredIndex(pkey, ticket, sym);
+         if((didx_sl >= 0 && g_oms_deferred[didx_sl].desired_tp > 0.0) || had_desired_tp_before)
            {
             bool has_live_tp = false;
             for(int k2 = 0; k2 < nl; ++k2)
@@ -295,7 +297,7 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       if(keep_tp_deferred)
         {
          Exec_SyncCachedSL(pkey, (applied_sl > 0.0 ? applied_sl : sl));
-         const int didx_u = Exec_FindDeferredIndex(pkey, ticket);
+         const int didx_u = Exec_FindDeferredIndex(pkey, ticket, sym);
          if(didx_u >= 0)
             g_oms_deferred[didx_u].sl_at_defer = (applied_sl > 0.0 ? applied_sl : sl);
         }
@@ -331,12 +333,14 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
    const long max_wait_sec = (long)MathMax(300, limit * MathMax(10, rearm_interval_sec) * 10);
-   const bool naked_wait_expired = (pos.sl <= 0.0 && pos.defer_created_time > 0 && now > pos.defer_created_time &&
-                                    ((long)now - (long)pos.defer_created_time) >= max_wait_sec);
+   const bool naked_wait_expired = (pos.sl <= 0.0 &&
+                                    ((pos.defer_created_time > 0 && now > pos.defer_created_time &&
+                                      ((long)now - (long)pos.defer_created_time) >= max_wait_sec) ||
+                                     ((pos.defer_created_time <= 0 || now <= pos.defer_created_time) && next_failures >= limit * 3)));
    if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
       mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
-      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, false);
+      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, true);
       if(naked_wait_expired)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_BAD_QUOTE_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
@@ -448,7 +452,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
            {
-            const int didx_pre = Exec_FindDeferredIndex(pkey, ticket);
+            const int didx_pre = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
             const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
             if(didx_pre >= 0 && g_oms_deferred[didx_pre].desired_tp > 0.0)
                g_oms_deferred[didx_pre].sl_at_defer = TSB::NormalizePrice(sl, mkt.meta.tick_size, mkt.meta.digits);
@@ -460,7 +464,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
               }
             else
               {
-               const int didx_post = Exec_FindDeferredIndex(pkey, ticket);
+               const int didx_post = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
                if(didx_post >= 0)
                   g_oms_deferred[didx_post].sl_at_defer = prev_sl_at_defer;
                Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
@@ -474,8 +478,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             return(sl_mod);
            }
          else if(sl_mod.code == RC_SKIPPED &&
-                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed ||
-                  sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
+                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed))
            {
             RetInfo confirmed_sl;
             if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, confirmed_sl))

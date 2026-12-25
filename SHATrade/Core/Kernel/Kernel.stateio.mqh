@@ -24,6 +24,7 @@ static datetime g_kernel_last_save_time        = 0;
 static ulong    g_kernel_last_save_fail_ts     = 0;
 static bool     g_kernel_last_save_fail_epoch  = false;
 static ulong    g_kernel_state_serialize_count = 0;
+static bool     g_kernel_logged_no_store       = false;
 
 inline void Kernel_ResetStateSaveCache()
   {
@@ -39,6 +40,7 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_save_fail_ts     = 0;
    g_kernel_last_save_fail_epoch  = false;
    g_kernel_state_serialize_count = 0;
+   g_kernel_logged_no_store       = false;
   }
 
 inline ulong Kernel_StateSerializeCount()
@@ -171,8 +173,17 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const datetime no_reentry_bar = 0,
                                  const string instance_id = "")
   {
-   if(!persist_state || !StateStore_HasStore() || symbol == "")
+   if(!persist_state || symbol == "")
       return;
+   if(!StateStore_HasStore())
+     {
+      if(!g_kernel_logged_no_store)
+        {
+         g_kernel_logged_no_store = true;
+         Kernel_Log("STATE_NO_STORE", StringFormat("sym=%s", symbol));
+        }
+      return;
+     }
 
    const ulong    cur_state_rev = State_PersistRev();
    const ulong    cur_pm_rev    = PM_TracksRev();
@@ -259,38 +270,53 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    const string acct_id = Platform_GetAccountIdentity();
    const string key     = StateStore_MakeKey(symbol, magic_base, acct_id, instance_id);
    string payload = "";
+   string pending_migrate_from = "";
    if(!StateStore_Load(key, payload))
      {
-      bool migrated = false;
+      // V463-02: Distinguish missing state file from existing-but-unreadable file (never reset Kill/DD latches on I/O error).
+      if(StateStore_Exists(key))
+        {
+         Kernel_Log("STATE_LOAD_IO_FAIL", StringFormat("key=%s", key));
+         return(SLS_CORRUPT);
+        }
+      // Load legacy candidate first; defer migration Save/Remove until CRC and schema validation succeed.
       if(instance_id != "")
         {
          const string no_inst_key = StateStore_MakeKey(symbol, magic_base, acct_id);
-         if(no_inst_key != key && StateStore_Load(no_inst_key, payload) && payload != "")
+         if(no_inst_key != key)
            {
-            if(StateStore_Save(key, payload))
+            if(StateStore_Load(no_inst_key, payload))
               {
-               if(!StateStore_Remove(no_inst_key))
-                  Kernel_Log("STATE_MIGRATE_CLEANUP_FAIL", StringFormat("legacy=%s", no_inst_key));
-               Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", no_inst_key, key));
+               if(payload == "")
+                  return(SLS_CORRUPT);
+               pending_migrate_from = no_inst_key;
               }
-            migrated = true;
+            else if(StateStore_Exists(no_inst_key))
+              {
+               Kernel_Log("STATE_LOAD_IO_FAIL", StringFormat("key=%s", no_inst_key));
+               return(SLS_CORRUPT);
+              }
            }
         }
-      if(!migrated && acct_id != "")
+      if(pending_migrate_from == "" && acct_id != "")
         {
          const string legacy_key = StateStore_MakeKey(symbol, magic_base);
-         if(legacy_key != key && StateStore_Load(legacy_key, payload) && payload != "")
+         if(legacy_key != key)
            {
-            if(StateStore_Save(key, payload))
+            if(StateStore_Load(legacy_key, payload))
               {
-               if(!StateStore_Remove(legacy_key))
-                  Kernel_Log("STATE_MIGRATE_CLEANUP_FAIL", StringFormat("legacy=%s", legacy_key));
-               Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", legacy_key, key));
+               if(payload == "")
+                  return(SLS_CORRUPT);
+               pending_migrate_from = legacy_key;
               }
-            migrated = true;
+            else if(StateStore_Exists(legacy_key))
+              {
+               Kernel_Log("STATE_LOAD_IO_FAIL", StringFormat("key=%s", legacy_key));
+               return(SLS_CORRUPT);
+              }
            }
         }
-      if(!migrated)
+      if(pending_migrate_from == "")
          return(SLS_MISSING);
      }
    if(payload == "")
@@ -479,6 +505,21 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       Kernel_Log("STATE_CORRUPT_SCHEMA", StringFormat("sym=%s dk=%d de=%d pe=%d k=%d p=%d skipped=%d",
                  symbol, (has_day_key?1:0), (has_day_eq?1:0), (has_peak_eq?1:0), (has_kill?1:0), (has_paused?1:0), skipped_rows));
       return(SLS_CORRUPT);
+     }
+
+   if(pending_migrate_from != "")
+     {
+      if(StateStore_Save(key, payload))
+        {
+         if(!StateStore_Remove(pending_migrate_from))
+            Kernel_Log("STATE_MIGRATE_CLEANUP_FAIL", StringFormat("legacy=%s", pending_migrate_from));
+         Kernel_Log("STATE_MIGRATED", StringFormat("from=%s to=%s", pending_migrate_from, key));
+        }
+      else
+        {
+         State_AddHealth(HF_StateSaveFailed);
+         Kernel_Log("STATE_MIGRATE_SAVE_FAIL", StringFormat("from=%s to=%s", pending_migrate_from, key));
+        }
      }
 
    // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.

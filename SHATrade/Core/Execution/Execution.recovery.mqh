@@ -54,7 +54,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                                       SendResult &last_res,
                                       RetInfo &out_ret,
                                       bool &defer_bracket,
-                                      bool &recovered_net_add)
+                                      bool &recovered_net_add,
+                                      const datetime send_start_time = 0)
   {
    if(!is_pending)
      {
@@ -84,6 +85,9 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
          const bool is_net_add = (pre_idx >= 0 && acct_mode != AM_Hedging &&
                                   (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9));
          if(!is_new_pos && !is_net_add)
+            continue;
+         if(is_new_pos && send_start_time > 0 && cur_pos[k].open_time > 0 &&
+            cur_pos[k].open_time < (send_start_time - 60))
             continue;
          const double delta_vol = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
          if(req.lots > 0.0 && delta_vol > req.lots + 1e-6)
@@ -165,7 +169,8 @@ inline bool Exec_PollAmbiguousRecovery(const ExecPolicy &pol,
                                        SendResult &last_res,
                                        RetInfo &out_ret,
                                        bool &defer_bracket,
-                                       bool &recovered_net_add)
+                                       bool &recovered_net_add,
+                                       const datetime send_start_time = 0)
   {
    const int polls = (pol.non_blocking_poll ? 1 : MathMax(1, MathMin(6, max_polls)));
    for(int p = 1; p <= polls; ++p)
@@ -175,7 +180,7 @@ inline bool Exec_PollAmbiguousRecovery(const ExecPolicy &pol,
                                    norm_sl, norm_tp, norm_pending_px, tick_size, acct_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, out_ret,
-                                   defer_bracket, recovered_net_add))
+                                   defer_bracket, recovered_net_add, send_start_time))
          return(true);
      }
    return(false);
@@ -207,7 +212,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                            : (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0));
    bool attached = !has_bracket;
 
-   for(int p = 0; p < 10; ++p)
+   const int max_poll_iters = (poll_ms == 0 ? 1 : (int)TSB::Clamp((double)(poll_ms / 200) + 1.0, 6.0, 25.0));
+   for(int p = 0; p < max_poll_iters; ++p)
      {
       PositionInfo open_pos[];
       int found = 0;
@@ -325,7 +331,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                      if(ver_pos[vk].ticket == pos_ticket || TSB::PositionKey(ver_pos[vk]) == pos_key)
                        {
                         const bool sl_ok = (eff_sl <= 0.0 || (ver_pos[vk].sl > 0.0 && MathAbs(ver_pos[vk].sl - eff_sl) <= 1e-4));
-                        verified = sl_ok;
+                        const bool tp_ok = (eff_tp <= 0.0 || (ver_pos[vk].tp > 0.0 && MathAbs(ver_pos[vk].tp - eff_tp) <= 1e-4));
+                        verified = (sl_ok && tp_ok);
                         break;
                        }
                     }

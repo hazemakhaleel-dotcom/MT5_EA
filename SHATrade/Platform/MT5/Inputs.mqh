@@ -21,6 +21,7 @@ input bool             INP_KernelStartPaused       = true;           // Start pa
 input bool             INP_KernelStartKill         = false;          // Start with Kill switch active
 input ulong            INP_KernelMagicBase         = 900000;         // Magic base (span=100 per chart)
 input bool             INP_KernelFilterMagic       = true;           // Manage only EA magic trades
+input string           INP_InstanceId              = "";             // Optional chart instance ID (isolates state file)
 
 input group "Market Data & Session"
 input int             INP_MarketDefaultBars       = 500;            // Default bars lookback
@@ -57,7 +58,7 @@ input int             INP_EntrySlowEMA            = 55;             // Slow EMA 
 input int             INP_EntryATRPeriod          = 14;             // ATR period for SL/TP
 input double          INP_EntryStopATRMult        = 2.0;            // Stop loss ATR multiplier
 input double          INP_EntryTakeATRMult        = 3.0;            // Take profit ATR multiplier
-input int             INP_EntryStrengthThreshold  = 60;             // Min EMA signal strength (0-100)
+input int             INP_EntryStrengthThreshold  = 60;             // Min EMA signal strength (0-100; EMA outputs 60..95)
 input bool            INP_EntryOncePerBar         = true;           // Emit at most one signal/bar
 
 input group "Exit Signals"

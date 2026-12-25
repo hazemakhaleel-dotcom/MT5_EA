@@ -265,16 +265,30 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    // Cancel pending orders first so nothing fills during flatten.
    OrderInfo orders[];
    const int no = Exec_GetCachedOrders(symbol, orders);
+   bool pending_cancel_async = false;
    for(int i = 0; i < no; ++i)
      {
       RetInfo cr = Exec_CancelOrder(orders[i].ticket);
       any_action = true;
-      if(cr.code != RC_OK && cr.code != RC_SKIPPED)
+      if(cr.reason == RR_AcceptedAsync)
+        {
+         pending_cancel_async = true;
+         any_settling = true;
+         if(first_err.code == RC_OK)
+            first_err = RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC");
+        }
+      else if(cr.code != RC_OK && cr.code != RC_SKIPPED)
         {
          State_RecordError(cr);
          if(first_err.code == RC_OK)
             first_err = cr;
         }
+     }
+   if(pending_cancel_async)
+     {
+      ReconcileReport rep_c;
+      Exec_Reconcile(rep_c);
+      return(RetMakeReason(RC_RETRYABLE, 0, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC"));
      }
 
    PositionInfo positions[];
@@ -291,7 +305,7 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
         }
       else if(clr.code != RC_SKIPPED)
         {
-         if(clr.msg == "CLOSE_SETTLING_ASYNC")
+         if(clr.reason == RR_AcceptedAsync)
             any_settling = true;
          else
             State_RecordError(clr);
@@ -307,7 +321,7 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
      }
 
    if(any_settling && first_err.code != RC_FATAL)
-      return(RetMake(RC_RETRYABLE, 0, "CLOSE_SETTLING_ASYNC"));
+      return(RetMakeReason(RC_RETRYABLE, 0, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC"));
    return(first_err);
   }
 
@@ -326,7 +340,7 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
    RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
    if(close_ret.code != RC_OK)
      {
-      if(close_ret.msg == "CLOSE_SETTLING_ASYNC")
+      if(close_ret.reason == RR_AcceptedAsync)
         {
          const ulong settle_win = (ulong)MathMax(1000, g_exec_policy.fill_poll_ms);
          PM_MarkCloseSettling(pos_key, now_ms, settle_win);
