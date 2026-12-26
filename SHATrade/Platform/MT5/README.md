@@ -38,6 +38,7 @@ flowchart LR
 1. Implement `IStrategy` inside `SHATrade/Strategies/<MyStrategy>/` (Bucket 1, zero MT5 APIs or `input` declarations).
 2. Add its standalone MT5 input group in `SHATrade/Platform/MT5/StrategyInputs/<MyStrategy>.inputs.mqh` and `#include` it from `Inputs.mqh`.
 3. Add an enum value to `ENUM_StrategyId` in `Inputs.mqh`, `#include` the strategy in `Main.mqh`, and add a `case` in `ValidateActiveStrategyInputs` and `RegisterActiveStrategy` inside `Main.mq5`.
-4. To compile a **standalone single-strategy `.ex5`** later for a proven strategy, create a thin launcher `.mq5` that includes shared framework inputs + only `StrategyInputs/<MyStrategy>.inputs.mqh`.
+4. Update [SHATrade_Guide.md](../../../SHATrade_Guide.md) with the new strategy and its input group (enforced automatically by `tests/run_e2e_backtest.py` and CI).
+5. To compile a **standalone single-strategy `.ex5`** later for a proven strategy, create a thin launcher `.mq5` that includes shared framework inputs + only `StrategyInputs/<MyStrategy>.inputs.mqh`.
 
 See the root [README.md](../../../README.md), [SHATrade_Architecture.md](../../../SHATrade_Architecture.md), and [SHATrade_Interfaces.md](../../../SHATrade_Interfaces.md) for the full 2-Bucket design, future `CCompositeStrategy` combiner design, and Cross-Platform Migration Guide.
