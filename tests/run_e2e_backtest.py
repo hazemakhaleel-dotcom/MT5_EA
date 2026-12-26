@@ -81,9 +81,29 @@ def block_layer(path: Path):
 
 
 def check_presets():
-    inputs_path = ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh"
-    inputs_text = inputs_path.read_text(encoding="utf-8")
-    declared_types = {name: typ for typ, name in re.findall(r"^\s*input\s+(?!group\b)([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*=", inputs_text, flags=re.M)}
+    inputs_path = (ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh").resolve()
+    mt5_dir = inputs_path.parent
+    input_files = []
+    seen = set()
+    queue = [inputs_path]
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen or not cur.is_file():
+            continue
+        seen.add(cur)
+        input_files.append(cur)
+        code = strip_comments(cur.read_text(encoding="utf-8"))
+        for inc in re.findall(r'^\s*#include\s+"([^"]+)"', code, flags=re.M):
+            target = (cur.parent / inc).resolve()
+            if mt5_dir in target.parents and target not in seen:
+                queue.append(target)
+    declared_types = {}
+    for inp_f in input_files:
+        code = strip_comments(inp_f.read_text(encoding="utf-8"))
+        for typ, name in re.findall(r"^\s*input\s+(?!group\b)([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*=", code, flags=re.M):
+            if name in declared_types:
+                sfail(f"{inp_f.relative_to(ROOT)}: duplicate input '{name}'")
+            declared_types[name] = typ
     hhmm_keys = {
         "INP_MarketSessionStart", "INP_MarketSessionEnd", "INP_MarketEntryCutoff",
         "INP_MarketBreakStart", "INP_MarketBreakEnd", "INP_MarketFriFlatten",
@@ -461,7 +481,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 335
+    MIN_EXPECTED_CHECKS = 336
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

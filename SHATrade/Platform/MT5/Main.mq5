@@ -111,29 +111,67 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.allow_hedging             = INP_PortfolioAllowHedgingSymbol;
   }
 
-void ConfigureDefaultPlugins()
+void ConfigureSharedExits(const ulong eff_magic)
   {
-   EMACrossConfig ema_cfg;
-   ema_cfg.enable_entry  = INP_EntryEnableEMA;
-   ema_cfg.fast_ema      = INP_EntryFastEMA;
-   ema_cfg.slow_ema      = INP_EntrySlowEMA;
-   ema_cfg.atr_period    = INP_EntryATRPeriod;
-   ema_cfg.stop_atr_mult = INP_EntryStopATRMult;
-   ema_cfg.take_atr_mult = INP_EntryTakeATRMult;
-   ema_cfg.min_strength  = INP_EntryStrengthThreshold;
-   ema_cfg.once_per_bar  = INP_EntryOncePerBar;
-   ema_cfg.enable_exit   = INP_ExitEnableEMACross;
-   ema_cfg.allow_reverse = INP_ExitAllowReverse;
-   g_strategy_ema.Configure(ema_cfg);
-
    MaxHoldConfig hold_cfg;
    hold_cfg.max_hold_bars = INP_ExitMaxHoldBars;
-   hold_cfg.owned_magic   = (INP_KernelFilterMagic ? TSB::MagicBase(INP_KernelMagicBase) : 0);
+   hold_cfg.owned_magic   = (INP_KernelFilterMagic ? eff_magic : 0);
    g_exit_max_hold.Configure(hold_cfg);
+  }
+
+bool ValidateEMACrossInputs()
+  {
+   if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
+      return(false);
+   if(!(INP_EntryStopATRMult >= 0.0) || (INP_EntryEnableEMA && !(INP_EntryStopATRMult > 0.0)) ||
+      !(INP_EntryTakeATRMult >= 0.0))
+      return(false);
+   if((INP_EntryEnableEMA || INP_ExitEnableEMACross) &&
+      (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
+      return(false);
+   return(true);
+  }
+
+bool ValidateActiveStrategyInputs(const ENUM_StrategyId strat_id)
+  {
+   switch(strat_id)
+     {
+      case STRAT_EMA_CROSS:
+         return(ValidateEMACrossInputs());
+      default:
+         return(false);
+     }
+  }
+
+bool RegisterActiveStrategy(const ENUM_StrategyId strat_id, const ulong eff_magic)
+  {
+   switch(strat_id)
+     {
+      case STRAT_EMA_CROSS:
+        {
+         EMACrossConfig ema_cfg;
+         ema_cfg.enable_entry  = INP_EntryEnableEMA;
+         ema_cfg.fast_ema      = INP_EntryFastEMA;
+         ema_cfg.slow_ema      = INP_EntrySlowEMA;
+         ema_cfg.atr_period    = INP_EntryATRPeriod;
+         ema_cfg.stop_atr_mult = INP_EntryStopATRMult;
+         ema_cfg.take_atr_mult = INP_EntryTakeATRMult;
+         ema_cfg.min_strength  = INP_EntryStrengthThreshold;
+         ema_cfg.once_per_bar  = INP_EntryOncePerBar;
+         ema_cfg.enable_exit   = INP_ExitEnableEMACross;
+         ema_cfg.allow_reverse = INP_ExitAllowReverse;
+         g_strategy_ema.Configure(ema_cfg);
+         return(Signals_RegisterStrategy(GetPointer(g_strategy_ema), eff_magic));
+        }
+      default:
+         return(false);
+     }
   }
 
 bool ValidateInputs()
   {
+   if(!ValidateActiveStrategyInputs(INP_StrategyId))
+      return(false);
    if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
       return(false);
    if(!(INP_RiskPerTradePct > 0.0 && INP_RiskPerTradePct <= 100.0) ||
@@ -148,8 +186,6 @@ bool ValidateInputs()
       INP_ExecRetryBackoffMs < 0 || INP_ExecRetryBackoffMs > 5000 ||
       INP_ExecMaxDeviationPts < 0 || INP_ExecMaxDeviationPts > 5000 ||
       INP_ExecFillPollMs < 0 || INP_ExecFillPollMs > 15000)
-      return(false);
-   if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
       return(false);
    if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
       return(false);
@@ -184,9 +220,6 @@ bool ValidateInputs()
       return(false);
    if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
       return(false);
-   if(!(INP_EntryStopATRMult >= 0.0) || (INP_EntryEnableEMA && !(INP_EntryStopATRMult > 0.0)) ||
-      !(INP_EntryTakeATRMult >= 0.0))
-      return(false);
    if(!(INP_PMBETriggerR >= 0.0) || !(INP_PMBEBufferPts >= 0.0) ||
       !(INP_PMTrailFixedPts >= 0.0) || !(INP_PMTrailATRMult >= 0.0) ||
       !(INP_PMTrailPercent >= 0.0) || !(INP_PMMinMovePoints >= 0.0))
@@ -194,9 +227,6 @@ bool ValidateInputs()
    if((INP_PMTrailMode == PM_TRAIL_FIXED && !(INP_PMTrailFixedPts > 0.0)) ||
       (INP_PMTrailMode == PM_TRAIL_ATR && !(INP_PMTrailATRMult > 0.0)) ||
       (INP_PMTrailMode == PM_TRAIL_PERCENT && !(INP_PMTrailPercent > 0.0)))
-      return(false);
-   if((INP_EntryEnableEMA || INP_ExitEnableEMACross) &&
-      (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
       return(false);
    if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||
       !(INP_AMPMarginSafetyMult >= 1.0) || !(INP_AMPMinMarginPerCtr >= 0.0)))
@@ -295,10 +325,11 @@ int OnInit()
       return(INIT_FAILED);
      }
 
-   ConfigureDefaultPlugins();
+   const ulong eff_magic = TSB::MagicBase(cfg.magic_base);
+   ConfigureSharedExits(eff_magic);
 
    Signals_ClearAll();
-   if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
+   if(!RegisterActiveStrategy(INP_StrategyId, eff_magic))
      {
       ReleaseInstanceLock();
       AMP_Unbind();
