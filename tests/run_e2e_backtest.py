@@ -80,7 +80,7 @@ def block_layer(path: Path):
     return None, None, None
 
 
-def check_presets():
+def collect_mt5_input_files():
     inputs_path = (ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh").resolve()
     mt5_dir = inputs_path.parent
     input_files = []
@@ -97,6 +97,88 @@ def check_presets():
             target = (cur.parent / inc).resolve()
             if mt5_dir in target.parents and target not in seen:
                 queue.append(target)
+    return input_files
+
+
+def extract_table_keys(text, heading_prefix):
+    lines = text.splitlines()
+    idx = next((i for i, ln in enumerate(lines) if ln.startswith(heading_prefix)), None)
+    if idx is None:
+        return None
+    keys = set()
+    for ln in lines[idx + 1:]:
+        stripped = ln.strip()
+        if stripped.startswith("#") or stripped == "---":
+            break
+        m = re.match(r"^\|\s*\*\*([^*]+)\*\*[^|]*\|", stripped)
+        if m:
+            keys.add(m.group(1).strip())
+    return keys
+
+
+def _check_set_sync(label, doc_keys, repo_keys):
+    if doc_keys is None:
+        sfail(f"SHATrade_Guide.md: missing section heading for {label}")
+        return
+    missing = sorted(repo_keys - doc_keys)
+    stale = sorted(doc_keys - repo_keys)
+    if missing:
+        sfail(f"SHATrade_Guide.md: missing {label}: {missing}")
+    if stale:
+        sfail(f"SHATrade_Guide.md: stale {label}: {stale}")
+
+
+def check_guide_sync(input_files):
+    guide = ROOT / "SHATrade_Guide.md"
+    if not guide.is_file():
+        sfail("SHATrade_Guide.md: file missing")
+        return
+    raw = guide.read_bytes()
+    if b"\r\n" in raw:
+        sfail("SHATrade_Guide.md: contains CRLF line endings")
+    text = raw.decode("utf-8")
+
+    opens = len(re.findall(r"^```mermaid\s*$", text, flags=re.M))
+    closes = len(re.findall(r"^```\s*$", text, flags=re.M))
+    if opens < 1 or opens != closes:
+        sfail(f"SHATrade_Guide.md: invalid Mermaid fences (opens={opens}, closes={closes})")
+    for m in re.finditer(r"```mermaid\n(.*?)```", text, flags=re.S):
+        if re.search(r"<[a-zA-Z/][^>]*>", m.group(1)):
+            sfail("SHATrade_Guide.md: HTML tag found inside Mermaid diagram")
+
+    for lnk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", text):
+        if lnk.startswith(("http://", "https://", "#")):
+            continue
+        target = lnk.split("#", 1)[0]
+        if target and not (ROOT / target).exists():
+            sfail(f"SHATrade_Guide.md: broken relative link '{lnk}'")
+
+    repo_groups = set()
+    for inp_f in input_files:
+        code = strip_comments(inp_f.read_text(encoding="utf-8"))
+        repo_groups.update(re.findall(r'^\s*input\s+group\s+"([^"]+)"', code, flags=re.M))
+    _check_set_sync("input groups", extract_table_keys(text, "### MT5 Input Groups at a Glance"), repo_groups)
+
+    repo_core = {d.name for d in (ROOT / "SHATrade" / "Core").iterdir() if d.is_dir()}
+    _check_set_sync("Core blocks", extract_table_keys(text, "#### Bucket 1 — Core Engine"), repo_core)
+
+    doc_strats_raw = extract_table_keys(text, "#### Bucket 1 — Plug-and-Play Strategies")
+    doc_strats = None if doc_strats_raw is None else {k.split("/")[0].strip() for k in doc_strats_raw}
+    repo_strats = {d.name for d in (ROOT / "SHATrade" / "Strategies").iterdir() if d.is_dir()}
+    _check_set_sync("Strategies", doc_strats, repo_strats)
+
+    brokers_dir = ROOT / "SHATrade" / "Platform" / "MT5" / "Brokers"
+    repo_b2 = {"Platform/MT5"} | ({p.stem for p in brokers_dir.glob("*.mqh")} if brokers_dir.is_dir() else set())
+    _check_set_sync("Bucket 2 modules", extract_table_keys(text, "#### Bucket 2 — Platform & Broker Shell"), repo_b2)
+
+    preset_dir = ROOT / "presets"
+    if preset_dir.is_dir():
+        for pf in sorted(preset_dir.glob("*.set")):
+            if f"presets/{pf.name}" not in text:
+                sfail(f"SHATrade_Guide.md: missing preset 'presets/{pf.name}'")
+
+
+def check_presets(input_files):
     declared_types = {}
     for inp_f in input_files:
         code = strip_comments(inp_f.read_text(encoding="utf-8"))
@@ -320,10 +402,12 @@ def static_checks(files):
         if color.get(n, 0) == 0:
             dfs(n, [n])
 
-    check_presets()
+    input_files = collect_mt5_input_files()
+    check_presets(input_files)
+    check_guide_sync(input_files)
 
     if not static_errors:
-        print("[STATIC PASS] Strict DAG, 0 Bucket 1 MT5 leaks, preset parity, guards, LF endings, no inputs in Core/Strategies, 0 cycles.")
+        print("[STATIC PASS] Strict DAG, 0 Bucket 1 MT5 leaks, preset parity, guide sync, guards, LF endings, no inputs in Core/Strategies, 0 cycles.")
 
 
 def mql5_to_cpp(code):
