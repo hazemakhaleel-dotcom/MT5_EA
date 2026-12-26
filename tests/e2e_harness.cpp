@@ -5496,6 +5496,7 @@ static void RunScenarios() {
         bool bad_reg_ok = (!RegisterActiveStrategy((ENUM_StrategyId)99, TSB_MAGIC_BASE) &&
                            Signals_EntryBlockCount() == 0);
         INP_StrategyId = STRAT_EMA_CROSS;
+        PlatformMT5_Bind();
         ECheck(valid_ok && bad_val_ok && bad_reg_ok,
                "E2E-117: Option 1B INP_StrategyId dispatches STRAT_EMA_CROSS and rejects invalid ID cleanly");
     }
