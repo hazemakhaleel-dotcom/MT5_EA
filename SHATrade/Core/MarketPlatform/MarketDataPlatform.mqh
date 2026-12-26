@@ -109,23 +109,37 @@ inline void Market_EndCycleCache()
    g_cycle_bar0_time       = 0;
   }
 
-inline bool Market_IsCutoffConfigValid(const MarketConfig &cfg)
+inline void Market_ResolveScheduleBounds(const MarketConfig &cfg,
+                                         int &start_m,
+                                         int &end_m,
+                                         bool &full_day,
+                                         int &brk_start_m,
+                                         int &brk_end_m,
+                                         int &cutoff_m,
+                                         int &cutoff_end_m)
   {
-   if(!cfg.use_entry_cutoff)
-      return(true);
-   const int  start_m     = (int)TSB::Clamp((double)cfg.session_start_min, 0.0, 1439.0);
-   const int  end_m       = (cfg.session_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.session_end_min, 0.0, 1439.0));
-   const bool full_day    = (!cfg.use_session_filter || (start_m <= 0 && end_m >= 1440));
-   const int  brk_start_m = (int)TSB::Clamp((double)cfg.daily_break_start_min, 0.0, 1439.0);
-   const int  brk_end_m   = (cfg.daily_break_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.daily_break_end_min, 0.0, 1439.0));
-   const int  cutoff_m    = (int)TSB::Clamp((double)cfg.entry_cutoff_min, 0.0, 1439.0);
-   int cutoff_end_m       = (cfg.use_session_filter ? end_m : 1440);
+   start_m      = (int)TSB::Clamp((double)cfg.session_start_min, 0.0, 1439.0);
+   end_m        = (cfg.session_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.session_end_min, 0.0, 1439.0));
+   full_day     = (!cfg.use_session_filter || (start_m <= 0 && end_m >= 1440));
+   brk_start_m  = (int)TSB::Clamp((double)cfg.daily_break_start_min, 0.0, 1439.0);
+   brk_end_m    = (cfg.daily_break_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.daily_break_end_min, 0.0, 1439.0));
+   cutoff_m     = (int)TSB::Clamp((double)cfg.entry_cutoff_min, 0.0, 1439.0);
+   cutoff_end_m = (cfg.use_session_filter ? end_m : 1440);
    if(cfg.use_daily_break)
      {
       if(!cfg.use_session_filter || full_day ||
          (cutoff_m != cutoff_end_m && Market_InMinuteRange(brk_start_m, cutoff_m, cutoff_end_m)))
          cutoff_end_m = brk_start_m;
      }
+  }
+
+inline bool Market_IsCutoffConfigValid(const MarketConfig &cfg)
+  {
+   if(!cfg.use_entry_cutoff)
+      return(true);
+   int start_m = 0, end_m = 0, brk_start_m = 0, brk_end_m = 0, cutoff_m = 0, cutoff_end_m = 0;
+   bool full_day = false;
+   Market_ResolveScheduleBounds(cfg, start_m, end_m, full_day, brk_start_m, brk_end_m, cutoff_m, cutoff_end_m);
    if(cfg.use_daily_break && Market_InMinuteRange(cutoff_m, brk_start_m, brk_end_m))
       return(false);
    if(cutoff_m == cutoff_end_m)
@@ -133,24 +147,86 @@ inline bool Market_IsCutoffConfigValid(const MarketConfig &cfg)
    return(!cfg.use_session_filter || full_day || Market_InMinuteRange(cutoff_m, start_m, cutoff_end_m));
   }
 
+static long g_early_day_keys[];
+static int  g_early_mins[];
+
+// Validates and optionally parses CSV of "YYYY-MM-DD=HH:MM" exchange early-close overrides (max 32).
+inline bool Market_ParseEarlyCloseDates(const string csv,
+                                        long &out_day_keys[],
+                                        int &out_mins[],
+                                        const bool store = false)
+  {
+   if(store)
+     {
+      ArrayResize(out_day_keys, 0);
+      ArrayResize(out_mins, 0);
+     }
+   if(csv == "")
+      return(true);
+   string parts[];
+   const int np = StringSplit(csv, ',', parts);
+   int cnt = 0;
+   for(int i = 0; i < np; ++i)
+     {
+      const string raw_tok = parts[i];
+      int lo = 0, hi = StringLen(raw_tok) - 1;
+      while(lo <= hi && StringGetCharacter(raw_tok, lo) == ' ')
+         lo++;
+      while(hi >= lo && StringGetCharacter(raw_tok, hi) == ' ')
+         hi--;
+      if(lo > hi)
+         continue;
+      const string tok = StringSubstr(raw_tok, lo, hi - lo + 1);
+      const int eq = StringFind(tok, "=");
+      if(eq != 10)
+         return(false);
+      const string d = StringSubstr(tok, 0, 10);
+      const string t = StringSubstr(tok, 11);
+      if(StringGetCharacter(d, 4) != '-' || StringGetCharacter(d, 7) != '-' ||
+         !Market_IsAllDigits(StringSubstr(d, 0, 4)) ||
+         !Market_IsAllDigits(StringSubstr(d, 5, 2)) ||
+         !Market_IsAllDigits(StringSubstr(d, 8, 2)))
+         return(false);
+      const int yr = (int)StringToInteger(StringSubstr(d, 0, 4));
+      const int mo = (int)StringToInteger(StringSubstr(d, 5, 2));
+      const int da = (int)StringToInteger(StringSubstr(d, 8, 2));
+      if(yr < 1970 || yr > 2100 || mo < 1 || mo > 12 || da < 1 || da > 31)
+         return(false);
+      const int m = Market_ParseHHMM(t, -1);
+      if(m < 0 || cnt >= 32)
+         return(false);
+      if(store)
+        {
+         const long y   = (long)yr - (mo <= 2 ? 1 : 0);
+         const long era = (y >= 0 ? y : y - 399) / 400;
+         const long yoe = y - era * 400;
+         const long doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + da - 1;
+         const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+         ArrayResize(out_day_keys, cnt + 1);
+         ArrayResize(out_mins, cnt + 1);
+         out_day_keys[cnt] = era * 146097 + doe - 719468;
+         out_mins[cnt]     = m;
+        }
+      cnt++;
+     }
+   return(true);
+  }
+
+inline bool Market_AreEarlyCloseDatesValid(const string csv)
+  {
+   long dummy_k[];
+   int  dummy_m[];
+   return(Market_ParseEarlyCloseDates(csv, dummy_k, dummy_m, false));
+  }
+
 inline void Market_Configure(const MarketConfig &cfg)
   {
-   g_market_cfg        = cfg;
-   g_sched_start_m     = (int)TSB::Clamp((double)cfg.session_start_min, 0.0, 1439.0);
-   g_sched_end_m       = (cfg.session_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.session_end_min, 0.0, 1439.0));
-   g_sched_full_day    = (!cfg.use_session_filter || (g_sched_start_m <= 0 && g_sched_end_m >= 1440));
-   g_sched_brk_start_m = (int)TSB::Clamp((double)cfg.daily_break_start_min, 0.0, 1439.0);
-   g_sched_brk_end_m   = (cfg.daily_break_end_min >= 1440 ? 1440 : (int)TSB::Clamp((double)cfg.daily_break_end_min, 0.0, 1439.0));
-   g_sched_cutoff_m    = (int)TSB::Clamp((double)cfg.entry_cutoff_min, 0.0, 1439.0);
-   g_sched_cutoff_end_m = (cfg.use_session_filter ? g_sched_end_m : 1440);
-   if(cfg.use_daily_break)
-     {
-      if(!cfg.use_session_filter || g_sched_full_day ||
-         (g_sched_cutoff_m != g_sched_cutoff_end_m && Market_InMinuteRange(g_sched_brk_start_m, g_sched_cutoff_m, g_sched_cutoff_end_m)))
-         g_sched_cutoff_end_m = g_sched_brk_start_m;
-     }
+   g_market_cfg = cfg;
+   Market_ResolveScheduleBounds(cfg, g_sched_start_m, g_sched_end_m, g_sched_full_day,
+                                g_sched_brk_start_m, g_sched_brk_end_m, g_sched_cutoff_m, g_sched_cutoff_end_m);
    g_sched_cutoff_valid = Market_IsCutoffConfigValid(cfg);
    g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
+   Market_ParseEarlyCloseDates(cfg.early_close_dates, g_early_day_keys, g_early_mins, true);
   }
 
 inline void Market_ClearCache()
@@ -254,12 +330,6 @@ inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now,
    return(broker_open);
   }
 
-inline bool Market_GetBrokerSessionOpen(const string symbol, const datetime now)
-  {
-   bool known = true;
-   return(Market_GetBrokerSessionOpen(symbol, now, known));
-  }
-
 inline datetime Market_AdjustedTime(const datetime now)
   {
    if(now <= 0)
@@ -314,18 +384,45 @@ inline void Market_EvalSchedule(const datetime now,
       out_session_open = false;
      }
 
+   bool in_early_close = false;
+   const int n_ec = ArraySize(g_early_day_keys);
+   if(n_ec > 0 && adj > 0)
+     {
+      const long cur_dk = TSB::DayKey(adj);
+      for(int ec = 0; ec < n_ec; ++ec)
+        {
+         if(g_early_day_keys[ec] == cur_dk)
+           {
+            const int ec_m   = g_early_mins[ec];
+            const int ec_cut = (ec_m >= 15 ? (ec_m - 15) : 0);
+            const int ec_end = (dow != 5 && g_market_cfg.use_session_filter &&
+                                g_sched_start_m > g_sched_end_m && ec_m < g_sched_start_m)
+                               ? g_sched_start_m : 1440;
+            if(mod_min >= ec_cut && mod_min < ec_end)
+               out_entry_open = false;
+            if(mod_min >= ec_m && mod_min < ec_end)
+              {
+               in_early_close   = true;
+               out_session_open = false;
+               out_entry_open   = false;
+              }
+            break;
+           }
+        }
+     }
+
    if(g_market_cfg.flatten_friday_only)
      {
       if(g_sched_fri_m >= 0)
-         out_flatten_active = in_fri_window;
+         out_flatten_active = (in_fri_window || in_early_close);
       else if(g_market_cfg.use_session_filter)
-         out_flatten_active = (dow == 5 && !in_custom && (g_sched_start_m >= g_sched_end_m || mod_min >= g_sched_end_m));
+         out_flatten_active = (in_early_close || (dow == 5 && !in_custom && (g_sched_start_m >= g_sched_end_m || mod_min >= g_sched_end_m)));
       else
-         out_flatten_active = false;
+         out_flatten_active = in_early_close;
      }
    else
      {
-      out_flatten_active = (!in_custom || in_break || in_fri_window);
+      out_flatten_active = (!in_custom || in_break || in_fri_window || in_early_close);
      }
   }
 
@@ -372,6 +469,24 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
       return(false);
    Platform_RefreshDynamicLevels(symbol, out.meta);
 
+   if(g_cycle_cache_active && g_cycle_mode_valid)
+     {
+      out.account_mode = g_cycle_mode;
+     }
+   else
+     {
+      out.account_mode = Platform_GetAccountMode();
+      if(g_cycle_cache_active)
+        {
+         g_cycle_mode       = out.account_mode;
+         g_cycle_mode_valid = true;
+        }
+     }
+   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now, out.broker_session_known);
+   Market_EvalSchedule(server_now, out.broker_session_open,
+                       out.session_open, out.entry_window_open, out.flatten_window_active);
+   Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);
+
    TickInfo tick;
    if(!Platform_GetTick(symbol, tick))
      {
@@ -391,23 +506,6 @@ inline bool Market_Snapshot(const string symbol, MarketSnapshot &out, const date
                        ? TSB::PriceToPoints(tick.bid, tick.ask, out.meta.point) : 0.0);
    out.spread_units = (finite_quote && TSB::IsFinite(dist_unit) && dist_unit > 0.0
                        ? ((tick.ask - tick.bid) / dist_unit) : out.spread_pts);
-   if(g_cycle_cache_active && g_cycle_mode_valid)
-     {
-      out.account_mode = g_cycle_mode;
-     }
-   else
-     {
-      out.account_mode = Platform_GetAccountMode();
-      if(g_cycle_cache_active)
-        {
-         g_cycle_mode       = out.account_mode;
-         g_cycle_mode_valid = true;
-        }
-     }
-   out.broker_session_open = Market_GetBrokerSessionOpen(symbol, server_now, out.broker_session_known);
-   Market_EvalSchedule(server_now, out.broker_session_open,
-                       out.session_open, out.entry_window_open, out.flatten_window_active);
-   Market_EvalExpiry(out.meta, server_now, out.contract_expiring, out.expiry_flatten_active);
 
    bool stale = false;
    if(g_market_cfg.max_stale_sec > 0 && server_now > 0)
@@ -484,6 +582,27 @@ inline bool Market_GetBars(const string symbol,
       if(Platform_CopyBars(symbol, tf, 1, g_live_bar_buf) && ArraySize(g_live_bar_buf) >= 1 && g_live_bar_buf[0].time == cur_bar0)
         {
          g_bar_cache_bars[0]     = g_live_bar_buf[0];
+         g_bar_cache_cycle_fresh = g_cycle_cache_active;
+         ArrayResize(out, bars_count);
+         for(int i = 0; i < bars_count; ++i)
+            out[i] = g_bar_cache_bars[i];
+         return(true);
+        }
+     }
+
+   const int prev_sz = ArraySize(g_bar_cache_bars);
+   if(g_bar_cache_sym == symbol && g_bar_cache_tf == tf && prev_sz > bars_count)
+     {
+      if(Platform_CopyBars(symbol, tf, prev_sz, g_bar_cache_bars) && ArraySize(g_bar_cache_bars) >= bars_count)
+        {
+         g_bar_cache_bar0_time = g_bar_cache_bars[0].time;
+         if(g_cycle_cache_active && g_bar_cache_bars[0].time > 0)
+           {
+            g_cycle_bar0_valid = true;
+            g_cycle_bar0_sym   = symbol;
+            g_cycle_bar0_tf    = tf;
+            g_cycle_bar0_time  = g_bar_cache_bars[0].time;
+           }
          g_bar_cache_cycle_fresh = g_cycle_cache_active;
          ArrayResize(out, bars_count);
          for(int i = 0; i < bars_count; ++i)

@@ -45,13 +45,13 @@ struct AMPFuturesConfig
      }
   };
 
-// AMP/CQG posts periodic "Correction [synchronization]" balance deals with no magic/position/volume.
+// Filters zero-volume/no-magic/no-position sync deals (CQG balance deals are already filtered by AdapterMT5).
 inline bool AMP_IsSyncCorrectionDeal(const DealInfo &info)
   {
    return(info.magic == 0 && info.position_id == 0 && info.volume <= 0.0);
   }
 
-// Applies AMP CME Globex schedule & futures defaults; preserves explicit non-zero user expiry overrides.
+// Applies AMP CME Globex schedule & futures defaults; preserves explicit >0 overrides and -1 explicit opt-out.
 inline void AMP_ApplyConfig(KernelConfig &cfg, const AMPFuturesConfig &amp)
   {
    if(!amp.enabled)
@@ -59,10 +59,14 @@ inline void AMP_ApplyConfig(KernelConfig &cfg, const AMPFuturesConfig &amp)
 
    cfg.asset_class                     = AC_Futures;
    cfg.pm_cfg.trail.trigger_price_mode = TPM_LastOrBidAsk;
-   if(cfg.market_cfg.expiry_block_days <= 0)
+   if(cfg.market_cfg.expiry_block_days == 0)
       cfg.market_cfg.expiry_block_days = amp.expiry_block_days;
-   if(cfg.market_cfg.expiry_flatten_hours <= 0)
+   else if(cfg.market_cfg.expiry_block_days < 0)
+      cfg.market_cfg.expiry_block_days = 0;
+   if(cfg.market_cfg.expiry_flatten_hours == 0)
       cfg.market_cfg.expiry_flatten_hours = amp.expiry_flatten_hours;
+   else if(cfg.market_cfg.expiry_flatten_hours < 0)
+      cfg.market_cfg.expiry_flatten_hours = 0;
 
    if(amp.apply_margin_cutoff)
      {

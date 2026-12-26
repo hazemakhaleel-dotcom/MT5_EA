@@ -54,6 +54,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.market_cfg.daily_break_end_min   = Market_ParseHHMM(INP_MarketBreakEnd, 1020, true);
    cfg.market_cfg.flatten_friday_only   = INP_MarketFlattenFriOnly;
    cfg.market_cfg.friday_flatten_min    = Market_ParseHHMM(INP_MarketFriFlatten, -1);
+   cfg.market_cfg.early_close_dates     = INP_MarketEarlyCloseDates;
    cfg.market_cfg.session_tz_offset_min = INP_MarketTzOffsetMin;
    cfg.market_cfg.expiry_block_days     = INP_MarketExpiryBlockDays;
    cfg.market_cfg.expiry_flatten_hours  = INP_MarketExpiryFlattenHrs;
@@ -159,7 +160,20 @@ bool ValidateInputs()
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
-      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0 || INP_MarketMaxStaleSec < 0)
+      INP_MarketTzOffsetMin < -840 || INP_MarketTzOffsetMin > 840 ||
+      INP_MarketExpiryBlockDays < -1 || INP_MarketExpiryFlattenHrs < -1 || INP_MarketMaxStaleSec < 0)
+      return(false);
+   if(INP_MarketUseSessionFilter &&
+      (Market_ParseHHMM(INP_MarketSessionStart, -1) < 0 || Market_ParseHHMM(INP_MarketSessionEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketUseEntryCutoff && Market_ParseHHMM(INP_MarketEntryCutoff, -1) < 0)
+      return(false);
+   if(INP_MarketUseDailyBreak &&
+      (Market_ParseHHMM(INP_MarketBreakStart, -1) < 0 || Market_ParseHHMM(INP_MarketBreakEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketFriFlatten != "" && Market_ParseHHMM(INP_MarketFriFlatten, -1) < 0)
+      return(false);
+   if(!Market_AreEarlyCloseDatesValid(INP_MarketEarlyCloseDates))
       return(false);
    if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
       INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
@@ -191,13 +205,58 @@ bool ValidateInputs()
      {
       const int amp_cut = Market_ParseHHMM(INP_AMPEntryCutoff, -1);
       const int amp_flt = Market_ParseHHMM(INP_AMPFlatten, -1);
-      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
+      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt || amp_flt > 960)
          return(false);
      }
    KernelConfig vcfg;
    BuildKernelConfig(vcfg);
-   if(!INP_AMPEnable && !Market_IsCutoffConfigValid(vcfg.market_cfg))
+   if(INP_AMPEnable)
+     {
+      AMPFuturesConfig vamp;
+      BuildAMPConfig(vamp);
+      AMP_ApplyConfig(vcfg, vamp);
+     }
+   if(!Market_IsCutoffConfigValid(vcfg.market_cfg))
       return(false);
+   return(true);
+  }
+
+static string g_main_lock_var = "";
+
+void ReleaseInstanceLock()
+  {
+   if(g_main_lock_var == "")
+      return;
+   GlobalVariableDel(g_main_lock_var);
+   g_main_lock_var = "";
+  }
+
+bool AcquireInstanceLock(const string sym, const ulong magic_base)
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return(true);
+   const string pfx      = "SHAT_" + StringFormat("%08X", Kernel_StateFNV1a(Kernel_StateKey(sym, magic_base))) + "_";
+   const long   my_chart = ChartID();
+   const string my_var   = pfx + IntegerToString(my_chart);
+   for(int i = GlobalVariablesTotal() - 1; i >= 0; --i)
+     {
+      const string nm = GlobalVariableName(i);
+      if(StringFind(nm, pfx) != 0)
+         continue;
+      const long owner = StringToInteger(StringSubstr(nm, StringLen(pfx)));
+      if(owner > 0 && owner != my_chart)
+        {
+         if(ChartPeriod(owner) > 0)
+           {
+            PrintFormat("[SHATrade] DUPLICATE_INSTANCE_LOCK lock=%s owner_chart=%lld my_chart=%lld",
+                        nm, owner, my_chart);
+            return(false);
+           }
+         GlobalVariableDel(nm);
+        }
+     }
+   GlobalVariableTemp(my_var);
+   g_main_lock_var = my_var;
    return(true);
   }
 
@@ -220,11 +279,28 @@ int OnInit()
       AMP_ApplyConfig(cfg, amp);
       AMP_Bind(amp);
      }
+   else
+     {
+      if(cfg.market_cfg.expiry_block_days < 0)
+         cfg.market_cfg.expiry_block_days = 0;
+      if(cfg.market_cfg.expiry_flatten_hours < 0)
+         cfg.market_cfg.expiry_flatten_hours = 0;
+     }
+
+   const string eff_sym = (cfg.symbol != "" ? cfg.symbol : Platform_GetDefaultSymbol());
+   if(!AcquireInstanceLock(eff_sym, TSB::MagicBase(cfg.magic_base)))
+     {
+      AMP_Unbind();
+      PlatformMT5_Unbind();
+      return(INIT_FAILED);
+     }
+
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -232,6 +308,7 @@ int OnInit()
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -240,9 +317,24 @@ int OnInit()
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
+     }
+
+   if(cfg.persist_state && Platform_GetAccountIdentity() == "DEFAULT")
+      Kernel_Log("KERNEL_WARN", "msg=ACCOUNT_ID_DEFAULT_FALLBACK server/login unavailable; verify state isolation");
+
+   if(INP_KernelClearLatches)
+     {
+      Kernel_ClearKill("OPERATOR_RESET", true);
+      Kernel_ResetDailyDD("OPERATOR_RESET");
+      Kernel_ResetTotalDD("OPERATOR_RESET");
+      Kernel_ResetErrorStorm("OPERATOR_RESET");
+      State_SetPause(true, "OPERATOR_RESET_ACK");
+      Kernel_SaveState(true);
+      Kernel_Log("KERNEL_WARN", "msg=LATCHES_CLEARED paused until INP_KernelClearLatches=false");
      }
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
@@ -262,6 +354,7 @@ void OnDeinit(const int reason)
    EventKillTimer();
    Kernel_Deinit(reason);
    Signals_ClearAll();
+   ReleaseInstanceLock();
    AMP_Unbind();
    PlatformMT5_Unbind();
   }

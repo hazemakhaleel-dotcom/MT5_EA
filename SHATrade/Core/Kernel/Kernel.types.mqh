@@ -124,7 +124,13 @@ inline void Kernel_ApplyAssetClassProfile(KernelConfig &cfg)
    cfg.exec_pol.distance_unit            = cfg.distance_unit;
    cfg.pm_cfg.trail.distance_unit        = cfg.distance_unit;
    cfg.pm_cfg.allow_hedging              = cfg.portfolio_allow_hedging;
-   cfg.state_cfg.day_rollover_offset_min = cfg.market_cfg.session_tz_offset_min;
+   if(cfg.state_cfg.day_rollover_offset_min == 0)
+     {
+      int rollover_shift = cfg.market_cfg.session_tz_offset_min;
+      if(cfg.market_cfg.use_session_filter && cfg.market_cfg.session_start_min > cfg.market_cfg.session_end_min)
+         rollover_shift += (1440 - cfg.market_cfg.session_start_min);
+      cfg.state_cfg.day_rollover_offset_min = rollover_shift;
+     }
   }
 
 #endif // KERNEL_TYPES_MQH

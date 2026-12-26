@@ -27,6 +27,7 @@ struct MarketConfig
    int              expiry_block_days;
    int              expiry_flatten_hours;
    int              max_stale_sec;
+   string           early_close_dates;
 
    MarketConfig()
      {
@@ -52,6 +53,7 @@ struct MarketConfig
       expiry_block_days     = 0;
       expiry_flatten_hours  = 0;
       max_stale_sec         = 120;
+      early_close_dates     = "";
      }
   };
 

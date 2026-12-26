@@ -46,7 +46,10 @@ inline void Logger_SetTime(const datetime now)
 
 inline void Logger_Init(const string run_id, const bool to_file)
   {
+   const datetime prev_now = g_log_now;
    Logger_Deinit();
+   if(prev_now > 0)
+      g_log_now = prev_now;
    g_log_run_id = (run_id != "" ? run_id : "RUN");
    if(g_log_sink != NULL && CheckPointer(g_log_sink) != POINTER_INVALID)
       g_log_sink.Open(g_log_run_id, to_file);

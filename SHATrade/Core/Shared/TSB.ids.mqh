@@ -42,7 +42,8 @@ enum RetReason
    RR_MarketClosed   = 4,
    RR_OrderNotFound  = 5,
    RR_InvalidStops   = 6,
-   RR_NoMoney        = 7
+   RR_NoMoney        = 7,
+   RR_SpreadTooWide  = 8
   };
 
 enum AssetClass

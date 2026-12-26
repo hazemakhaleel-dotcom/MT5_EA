@@ -109,22 +109,11 @@ inline void PM_PruneTracks()
    if(nt == 0)
       return;
 
-   PositionInfo all_pos[];
-   const int np = Exec_GetCachedPositions("", all_pos);
    int write = 0;
 
    for(int i = 0; i < nt; ++i)
      {
-      bool alive = false;
-      for(int j = 0; j < np; ++j)
-        {
-         if(TSB::PositionKey(all_pos[j]) == g_pm_tracks[i].ticket || all_pos[j].ticket == g_pm_tracks[i].ticket)
-           {
-            alive = true;
-            break;
-           }
-        }
-      if(alive)
+      if(Exec_HasCachedTicket(g_pm_tracks[i].ticket))
         {
          if(write != i)
             g_pm_tracks[write] = g_pm_tracks[i];
@@ -364,8 +353,8 @@ inline bool PM_Step(const string symbol,
       Exec_Reconcile(rep);
      }
 
-   // Skip quote-dependent position actions on invalid/stale snapshots to avoid false re-arm/exit decisions.
-   if(!mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
+   // Skip broker-mutation/quote-dependent actions when broker session is closed or snapshot is invalid/stale.
+   if(broker_closed || !mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
      {
       PM_PruneTracks();
       return(res.worked);
@@ -378,15 +367,15 @@ inline bool PM_Step(const string symbol,
    if(np <= 0)
       return(res.worked);
 
-   double atr_value = 0.0;
-   if(cfg.trail.mode == PM_TRAIL_ATR && cfg.trail_atr_period > 0)
-      atr_value = PM_GetCachedATR(symbol, tf, cfg.trail_atr_period);
-
    Bar shared_exit_bars[];
    bool have_shared_exit_bars = false;
    const int max_exit_bars = Signals_MaxExitRequiredBars();
    if(max_exit_bars > 0 && symbol != "")
       have_shared_exit_bars = Market_GetBars(symbol, tf, max_exit_bars, shared_exit_bars);
+
+   double atr_value = 0.0;
+   if(cfg.trail.mode == PM_TRAIL_ATR && cfg.trail_atr_period > 0)
+      atr_value = PM_GetCachedATR(symbol, tf, cfg.trail_atr_period);
 
    for(int i = 0; i < np; ++i)
      {

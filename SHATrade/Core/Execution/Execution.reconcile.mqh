@@ -17,6 +17,7 @@ static DeferredBracket g_oms_deferred[];
 static ulong           g_oms_deferred_rev      = 0;
 static bool            g_oms_dirty             = true;
 static bool            g_oms_logged_disconnect = false;
+static bool            g_oms_defer_overflow    = false;
 static string          g_exec_symbol_filter    = "";
 static ulong           g_exec_magic_base       = TSB_MAGIC_BASE;
 static bool            g_exec_filter_magic     = true;
@@ -43,6 +44,7 @@ inline void Exec_ClearCache()
    g_oms_deferred_rev++;
    g_oms_dirty             = true;
    g_oms_logged_disconnect = false;
+   g_oms_defer_overflow    = false;
   }
 
 inline void Exec_MarkDirty()
@@ -115,7 +117,7 @@ inline void Exec_RemoveDeferredAt(const int idx)
    g_oms_deferred_rev++;
   }
 
-inline void Exec_PruneDeferred(const PositionInfo &broker[])
+inline void Exec_PruneDeferred(const PositionInfo &broker[], int &error_count_io)
   {
    const int nd = ArraySize(g_oms_deferred);
    int write = 0;
@@ -134,14 +136,17 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
          if(g_oms_deferred[i].created_time <= 0 && now_t > 0)
             g_oms_deferred[i].created_time = now_t;
          if(g_oms_deferred[i].created_time > 0 && now_t > 0)
-            keep = (((long)now_t - (long)g_oms_deferred[i].created_time) < 30);
+            keep = (((long)now_t - (long)g_oms_deferred[i].created_time) < 300);
          else
-            keep = (g_oms_deferred[i].prune_ticks < 60);
+            keep = (g_oms_deferred[i].prune_ticks < 600);
          if(!keep)
+           {
+            error_count_io++;
             Kernel_Log("DEFER_UNRESOLVED_EXPIRED",
                        StringFormat("sym=%s magic=%llu long=%d",
                                     g_oms_deferred[i].symbol, g_oms_deferred[i].magic,
                                     (g_oms_deferred[i].is_long ? 1 : 0)));
+           }
         }
       if(keep)
         {
@@ -155,6 +160,12 @@ inline void Exec_PruneDeferred(const PositionInfo &broker[])
       ArrayResize(g_oms_deferred, write);
       mutated = true;
      }
+   if(g_oms_defer_overflow)
+     {
+      error_count_io++;
+      if(ArraySize(g_oms_deferred) < 64)
+         g_oms_defer_overflow = false;
+     }
    if(mutated)
       g_oms_deferred_rev++;
   }
@@ -164,14 +175,18 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
                                     const double desired_sl,
                                     const double desired_tp,
                                     const double sl_at_defer,
-                                    const double tp_at_defer)
+                                    const double tp_at_defer,
+                                    const int side_dir = 0)
   {
    const double tol = 1e-8;
    bool sl_ok = true;
    bool manual_override = false;
    if(desired_sl > 0.0)
      {
-      const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
+      const bool tighter_sl = (actual_sl > 0.0 &&
+                               ((side_dir > 0 && actual_sl >= desired_sl - tol) ||
+                                (side_dir < 0 && actual_sl <= desired_sl + tol)));
+      const bool matches_desired = (tighter_sl || (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol));
       const bool externally_set  = (actual_sl > 0.0 && sl_at_defer <= 0.0);
       const bool externally_mod  = (actual_sl > 0.0 && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
@@ -308,7 +323,8 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
       if(next[b].bracket_deferred &&
          Exec_IsBracketSatisfied(next[b].sl, next[b].tp,
                                  next[b].desired_sl, next[b].desired_tp,
-                                 sl_at_defer, tp_at_defer))
+                                 sl_at_defer, tp_at_defer,
+                                 (next[b].is_long ? 1 : -1)))
         {
          next[b].bracket_deferred       = false;
          next[b].desired_sl             = 0.0;
@@ -331,7 +347,7 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
         }
      }
 
-   Exec_PruneDeferred(broker);
+   Exec_PruneDeferred(broker, rep.error_count);
 
    ArrayResize(cache, b_count);
    for(int i = 0; i < b_count; ++i)
@@ -526,6 +542,7 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
       def_idx = Exec_FindUnresolvedDeferredIndex(symbol, magic, is_long);
       if(def_idx < 0)
         {
+         g_oms_defer_overflow = true;
          Kernel_Log("DEFER_TABLE_FULL", StringFormat("sym=%s magic=%llu cap=64", symbol, magic));
          return;
         }
@@ -546,6 +563,7 @@ inline void Exec_MarkUnverifiedBracket(const string symbol,
    g_oms_deferred[def_idx].tp_at_defer     = 0.0;
    g_oms_deferred[def_idx].failures        = 0;
    g_oms_deferred[def_idx].last_rearm_time = 0;
+   g_oms_deferred[def_idx].created_time    = Platform_GetServerTime();
    g_oms_deferred_rev++;
   }
 

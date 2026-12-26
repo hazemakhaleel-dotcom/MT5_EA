@@ -364,6 +364,11 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
       if(mod.code == RC_SKIPPED)
         {
+         if(mod.reason == RR_MarketClosed)
+           {
+            Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now, false);
+            return(mod);
+           }
          double dummy_sl = 0.0;
          RetInfo confirmed;
          if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, eff_sl, now, false, dummy_sl, confirmed))
@@ -396,9 +401,13 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            {
             return(sl_mod);
            }
+         else if(sl_mod.code == RC_SKIPPED && sl_mod.reason == RR_MarketClosed)
+           {
+            Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now, false);
+            return(sl_mod);
+           }
          else if(sl_mod.code == RC_SKIPPED &&
-                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed ||
-                  sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
+                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed))
            {
             RetInfo confirmed_sl;
             if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, false, sl, now, true, applied_sl, confirmed_sl))

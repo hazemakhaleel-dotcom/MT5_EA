@@ -83,7 +83,12 @@ def block_layer(path: Path):
 def check_presets():
     inputs_path = ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh"
     inputs_text = inputs_path.read_text(encoding="utf-8")
-    declared = set(re.findall(r"^\s*input\s+(?!group\b)[A-Za-z0-9_]+\s+([A-Za-z0-9_]+)\s*=", inputs_text, flags=re.M))
+    declared_types = {name: typ for typ, name in re.findall(r"^\s*input\s+(?!group\b)([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*=", inputs_text, flags=re.M)}
+    hhmm_keys = {
+        "INP_MarketSessionStart", "INP_MarketSessionEnd", "INP_MarketEntryCutoff",
+        "INP_MarketBreakStart", "INP_MarketBreakEnd", "INP_MarketFriFlatten",
+        "INP_AMPEntryCutoff", "INP_AMPFlatten",
+    }
     preset_dir = ROOT / "presets"
     if not preset_dir.is_dir():
         return
@@ -95,9 +100,41 @@ def check_presets():
             if "=" not in line:
                 sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid preset line '{line}'")
                 continue
-            k = line.split("=", 1)[0].strip()
-            if k not in declared:
+            k, v = (p.strip() for p in line.split("=", 1))
+            if k not in declared_types:
                 sfail(f"{pf.relative_to(ROOT)}:{lineno}: unknown input key '{k}' not in Inputs.mqh")
+                continue
+            typ = declared_types[k]
+            if typ == "bool" and v not in ("true", "false"):
+                sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid bool '{v}' for {k}")
+            elif typ in ("int", "ulong") or typ.startswith("ENUM_"):
+                if not re.fullmatch(r"-?\d+", v) or (typ == "ulong" and int(v) < 0):
+                    sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid {typ} '{v}' for {k}")
+            elif typ == "double":
+                try:
+                    fv = float(v)
+                    if not (fv == fv and abs(fv) != float("inf")):
+                        raise ValueError("non-finite")
+                except ValueError:
+                    sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid double '{v}' for {k}")
+            elif k in hhmm_keys and v != "":
+                allow_24 = k in ("INP_MarketSessionEnd", "INP_MarketBreakEnd")
+                m = re.fullmatch(r"(\d{2}):(\d{2})", v)
+                if not m:
+                    sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid HH:MM '{v}' for {k}")
+                else:
+                    hh, mm = int(m.group(1)), int(m.group(2))
+                    if not ((0 <= hh <= 23 and 0 <= mm <= 59) or (allow_24 and hh == 24 and mm == 0)):
+                        sfail(f"{pf.relative_to(ROOT)}:{lineno}: out-of-range HH:MM '{v}' for {k}")
+            elif k == "INP_MarketEarlyCloseDates" and v != "":
+                for tok in (t.strip() for t in v.split(",") if t.strip()):
+                    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})=(\d{2}):(\d{2})", tok)
+                    if not m:
+                        sfail(f"{pf.relative_to(ROOT)}:{lineno}: invalid early-close entry '{tok}'")
+                    else:
+                        yr, mo, da, hh, mm = map(int, m.groups())
+                        if not (1970 <= yr <= 2100 and 1 <= mo <= 12 and 1 <= da <= 31 and 0 <= hh <= 23 and 0 <= mm <= 59):
+                            sfail(f"{pf.relative_to(ROOT)}:{lineno}: out-of-range early-close entry '{tok}'")
 
 
 def static_checks(files):
@@ -360,7 +397,9 @@ def build_and_run(name: str, entry_path: Path, harness_cpp: str, tmpdir: Path):
     cpp_path.write_text(cpp, encoding="utf-8")
 
     res = subprocess.run(
-        ["g++", "-std=c++20", "-O1", "-Wno-format-security", str(cpp_path), "-o", str(bin_path)],
+        ["g++", "-std=c++20", "-O1", "-Wall", "-Wextra",
+         "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-format-security",
+         str(cpp_path), "-o", str(bin_path)],
         capture_output=True, text=True, timeout=120,
     )
     if res.returncode != 0:
@@ -422,7 +461,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 325
+    MIN_EXPECTED_CHECKS = 335
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False
