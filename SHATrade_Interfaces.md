@@ -42,8 +42,8 @@ classDiagram
         +int GetOpenOrders(sf, magic_base, filter, out)
         +bool GetPositionOpenMagic(pos_id, magic_out)
         +bool GetDealInfo(deal_ticket, out)
-        +bool LastReadOk()
         +int GetLastErrorCode()
+        +string GetAccountIdentity()
     }
 
     class CPlatformAdapterDecorator {
@@ -157,71 +157,72 @@ enum ExitReason {
 **Helpers:**
 - `RetInfo` builders: `RetOk(msg="OK")`, `RetMake(code, err, msg)`
 - `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `DistanceUnit(meta, mode)`, `CalcEMA(Bar[], period, shift)`, `CalcEMAPair(Bar[], period, &ema1, &ema2)`, `CalcATR(Bar[], period, shift)`
-- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`)
+- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), collision-hashed `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`, `SAVE_FAIL`)
+- `TSB.ids.mqh`: adds platform-neutral `enum RetReason` (`RR_None`..`RR_NoMoney`), `RetInfo.reason`, `RetMakeReason(...)`, `HF_StateSaveFailed`
 - Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink`, `Logger_ClearSink`, `Logger_SetTime`, `Logger_Init`, `Logger_Deinit`, `Kernel_Log`
-- Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_MakeKey(symbol, magic_base)`
+- Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_MakeKey(symbol, magic_base, account_id="")`
 
 ### Layer 1 — `Core/Platform/`
 **Files:** `PlatformContract.mqh` (inlines `SendRequest`, `SendResult`, `DealInfo`)  
 **Deps:** `Core/Shared/`
 
 - DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`, `bracket_deferred`), `DealInfo` (`direction`)
-- Port & decorator: `IPlatformAdapter` (27 methods, `int CopyBars`, `LastReadOk()`), `CPlatformAdapterDecorator`, `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
-- Safe `Platform_*` facade: all 27 port methods plus `Platform_CopyBarsAtLeast` (wraps `CopyBars`) and `Platform_GetTimeframeSeconds` (resolves `TF_CURRENT` via `GetDefaultTimeframe` + `TSB::TimeframeSeconds`)
+- Port & decorator: `IPlatformAdapter` (27 methods incl. `GetAccountIdentity()` and `-1` error sentinels on `CopyBars`/`GetOpenPositions`/`GetOpenOrders`), `CPlatformAdapterDecorator`, `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
+- Safe `Platform_*` facade: all 27 port methods plus `Platform_GetOpenPositionsChecked`, `Platform_GetOpenOrdersChecked`, `Platform_CopyBarsAtLeast`, and `Platform_GetTimeframeSeconds`
 
 ### Layer 2 — `Core/State/` & `Core/MarketPlatform/`
 - **State** (`State.types.mqh`, `StateManager.mqh`, L0-only):
   - `StateConfig`: `log_telemetry, telemetry_interval_sec, max_daily_dd_pct, kill_on_daily_dd, max_total_dd_pct, kill_on_total_dd, day_rollover_offset_min, error_storm_count, latency_warn_ms`
   - `Telemetry`: `ticks_processed, entries_sent, exits_sent, cum_pnl, day_start_equity, peak_equity, current_equity, daily_dd_pct, total_dd_pct, cum_slippage_units, slippage_fills, current_day_key, consecutive_errors, total_errors, reconcile_mismatches, health_mask, paused, kill_active, pause_reason, kill_reason, last_tick_latency_ms, last_update_time, last_telemetry_log_time`
-  - Functions: `State_PersistRev`, `State_HealthMask`, `State_IsPaused`, `State_KillReason`, `State_CurrentEquity`, `State_PeakEquity`, `State_DayKey`, `State_Init`, `State_RestorePersisted`, `State_IncTick`, `State_UpdateAccount`, `State_ResetTotalDD`, `State_RecordSlippage`, `State_AddHealth`, `State_ClearHealth`, `State_HasHealth`, `State_SetPause`, `State_SetKill`, `State_IsKillActive`, `State_RecordSuccess`, `State_ResetErrorStorm`, `State_RecordError`, `State_RecordExec`, `State_RecordExit`, `State_RecordRealizedPnL`, `State_RecordReconcile`, `State_RecordLatency`, `State_MaybeLogTelemetry` (`tdd`, `avg_slip`), `State_Get`
+  - Functions: `State_PersistRev`, `State_HealthMask`, `State_IsPaused`, `State_KillReason`, `State_CurrentEquity`, `State_PeakEquity`, `State_DayKey`, `State_Init`, `State_RestorePersisted`, `State_IncTick`, `State_UpdateAccount` (logs `STATE_WITHDRAWAL_DD_SUSPECT` on zero-trade Total DD), `State_ResetTotalDD`, `State_RecordSlippage`, `State_AddHealth`, `State_ClearHealth`, `State_HasHealth`, `State_SetPause`, `State_SetKill`, `State_IsKillActive`, `State_RecordSuccess`, `State_ResetErrorStorm`, `State_RecordError`, `State_RecordExec`, `State_RecordExit`, `State_RecordRealizedPnL`, `State_RecordReconcile`, `State_RecordLatency`, `State_MaybeLogTelemetry` (resets on backward clock jump), `State_Get`
 - **MarketPlatform** (`Market.types.mqh`, `MarketDataPlatform.mqh`, L0+L1):
   - `MarketConfig`: `default_bars, meta_cache_sec, distance_unit, use_session_filter, session_start_min, session_end_min, use_entry_cutoff, entry_cutoff_min, use_daily_break, daily_break_start_min, daily_break_end_min, flatten_friday_only, friday_flatten_min, session_tz_offset_min, expiry_block_days, expiry_flatten_hours, max_stale_sec`
-  - Functions: `Market_HMToMin`, `Market_IsAllDigits`, `Market_ParseHHMM(hhmm, fallback_min, allow_24=false)`, `Market_BeginCycleCache`, `Market_EndCycleCache`, `Market_Configure` (precomputes schedule bounds), `Market_ClearCache`, `Market_GetCachedMeta`, `Market_GetBrokerSessionOpen`, `Market_AdjustedTime`, `Market_MinuteOfDay`, `Market_InMinuteRange`, `Market_InCustomSessionWindow`, `Market_InDailyBreak`, `Market_EvalSchedule`, `Market_EvalExpiry`, `Market_InitSymbol`, `Market_Snapshot`, `Market_BarTime` (cycle-cached `bar0`, ordered before `Market_GetBars`), `Market_GetBars` (cross-tick `bar[0]` incremental refresh), `Market_PeriodSeconds`, `Market_BarsSince`
+  - Functions: `Market_HMToMin`, `Market_IsAllDigits`, `Market_ParseHHMM(hhmm, fallback_min, allow_24=false)`, `Market_IsCutoffConfigValid(cfg)`, `Market_BeginCycleCache`, `Market_EndCycleCache`, `Market_Configure` (precomputes schedule bounds), `Market_ClearCache`, `Market_GetCachedMeta`, `Market_GetBrokerSessionOpen`, `Market_AdjustedTime`, `Market_MinuteOfDay`, `Market_InMinuteRange`, `Market_InCustomSessionWindow`, `Market_InDailyBreak`, `Market_EvalSchedule` (`now <= 0` fail-safe), `Market_EvalExpiry`, `Market_InitSymbol`, `Market_Snapshot`, `Market_BarTime` (cycle-cached `bar0`), `Market_GetBars` (cross-tick `bar[0]` incremental refresh), `Market_PeriodSeconds`, `Market_BarsSince`
 
 ### Layer 3 — `Core/Signals/`, `Core/Risk/`, `Core/Execution/`
-- **Signals** (`Signals.types.mqh`, `SignalRegistry.mqh`): `IEntrySignalBlock`, `IExitSignalBlock`, `IStrategy`, `Signals_RegisterEntry`, `Signals_RegisterExit`, `Signals_RegisterStrategy`, `Signals_ClearEntries`, `Signals_ClearExits`, `Signals_BindMagicBaseAll`, `Signals_ResetAll`, `Signals_ClearAll`, `Signals_FindEntries`, `Signals_AdviseExit`
+- **Signals** (`Signals.types.mqh`, `SignalRegistry.mqh`): `TSB_MAX_SIGNAL_BLOCKS = 32`, `IEntrySignalBlock`, `IExitSignalBlock`, `IStrategy`, `Signals_RegisterEntry`, `Signals_RegisterExit`, `Signals_RegisterStrategy`, `Signals_ClearEntries`, `Signals_ClearExits`, `Signals_BindMagicBaseAll`, `Signals_ResetAll`, `Signals_ClearAll`, `Signals_FindEntries` (`SIGNAL_SYMBOL_MISMATCH` skip), `Signals_AdviseExit`
 - **Risk** (`Risk.types.mqh`, `RiskManagement.mqh`, L0+L1+L2 `MarketDataPlatform.mqh`):
   - `RiskContext`: adds `distance_unit, max_volume_cap, require_integer_volume, round_turn_cost_per_lot`
   - `SizingDecision`: adds `risk_amount`
-  - Functions: `Risk_Bootstrap` (with optional `equity_override`/`margin_free_override`), `Risk_ResolveLotConstraints`, `Risk_CalcStopRiskAmount`, `Risk_CheckMarginVerified`, `Risk_BuildOrderWithMeta`, `Risk_BuildOrder` (uses `Market_GetCachedMeta`), `Risk_BuildIntents` (base & `retry_signals[]` overload; dead `bool &any_retryable` overload removed), `Risk_CalcPositionRiskAmount`, `Risk_CalcOrderRiskAmount`
+  - Functions: `Risk_Bootstrap`, `Risk_ResolveLotConstraints`, `Risk_CalcStopRiskAmount`, `Risk_CheckMarginVerified`, `Risk_BuildOrderWithMeta` (finite/non-negative TP check), `Risk_BuildOrder` (cached meta, live-tick `SL_CROSSED_LIVE`/`ENTRY_PRICE_STALE`/worse-of-live sizing on `OK_Market`, `margin_budget_override` bounded by `pct_cap`), `Risk_BuildIntents` (base & `retry_signals[]` overload), `Risk_CalcPositionRiskAmount`, `Risk_CalcOrderRiskAmount`
 - **Execution / OMS** (`Execution.types.mqh`, `Execution.brackets.mqh`, `Execution.reconcile.mqh`, `Execution.modify.mqh`, `Execution.recovery.mqh`, `ExecutionOMS.mqh`):
-  - `ExecPolicy`: adds `distance_unit, allow_deferred_sl` (default `true`), `non_blocking_poll` (`Reset()` default `false`; live MT5 `INP_ExecNonBlockingPoll = true`)
-  - `ExecReport`: adds `expected_price, slippage_price, slippage_units`
-  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollAmbiguousRecovery`, `Exec_PollPostFillAndBracket`, `Exec_ResolveDeferredLegs`, `Exec_IsStrictlyRiskReducingSL`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder`, `Exec_Reconcile` (flat fast-path)
+  - `ExecPolicy`: `distance_unit, deviation_pts, max_spread_pts, filling, auto_filling, max_retries, retry_backoff_ms, fill_poll_ms, allow_deferred_sl` (`Reset()` default `true`; live MT5 `INP_ExecAllowDeferredSL = false`)
+  - `ExecReport`: adds `expected_price, slippage_price, slippage_units, unknown_outcome`
+  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_ValidateModifyFreeze(..., check_tp=true)`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_MarkNakedAudited`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollAmbiguousRecovery`, `Exec_PollPostFillAndBracket`, `Exec_ResolveDeferredLegs`, `Exec_IsStrictlyRiskReducingSL`, `Exec_PlaceEntry` (netting SL/TP preservation + `RR_AmbiguousSend` unverified bracket persistence), `Exec_AttachOrModify` (live-ticket resolution + Kill risk-reducing SL guard), `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder` (foreign-magic `RC_SKIPPED` guard), `Exec_Reconcile` (flat fast-path + `-1` error guard)
 
 ### Layer 4 — `Core/Portfolio/` & `Core/PositionManager/`
 - **Portfolio** (`Portfolio.mqh`, inlines `PortfolioState`):
   - `PortfolioState`: `open_positions, max_concurrent, max_per_symbol, allow_hedging_symbol, account_equity, open_risk_amount, max_total_open_risk_pct, enforce_single_strategy_netting`
-  - Functions: `Portfolio_CountSymbolExposure`, `Portfolio_HasOppositeExposure`, `Portfolio_HasDifferentMagicOnSymbol`, `Portfolio_SelectIntents`
+  - Functions: `Portfolio_CountSymbolExposure`, `Portfolio_HasOppositeExposure`, `Portfolio_HasDifferentMagicOnSymbol`, `Portfolio_SelectIntents` (clamped `[0,100]` strength & finite RR tie-break)
 - **PositionManager** (`PM.types.mqh`, `PM.TradeLifecycle.mqh`, `PM.ExitExecutor.mqh`, `PositionManager.mqh`):
-  - `PMTrailConfig`: adds `distance_unit, trigger_price_mode`
-  - Helpers: `PM_TracksRev`, `PM_ExportTracks`, `PM_RestoreTracks`, `PM_ResetForcedBackoff`, `PM_ExecuteForcedWithBackoff`, `PM_Step` (uses zero-copy `State_IsKillActive`/`State_KillReason`; `XR_SessionEnd`, `XR_ContractExpiry`, TP-dropped-in-profit-safe `PM_RearmBrackets` / `PM_ConfirmBracketViaReconcile`, strategy-exit pass-through during deferred re-arm)
+  - `PMTrailConfig`: adds `distance_unit, trigger_price_mode` (`5x` spread `mkt.last` sanity band)
+  - Helpers: `PM_TracksRev`, `PM_ExportTracks`, `PM_RestoreTracks` (validated), `PM_InitialRiskDistFromPos`, `PM_ResetForcedBackoff`, `PM_ExecuteForcedExit` (best-effort flatten on transient recon fail), `PM_ExecuteForcedWithBackoff`, `PM_Step` (`broker_session_known`-gated `broker_closed`, `PositionInfo.naked_audited`, `check_tp=false` SL trail, non-widening `PM_RearmBrackets`, `RetReason` checks)
 
 ### Layer 5 — `Core/Kernel/`
 - **Kernel** (`Kernel.types.mqh`, `Kernel.stateio.mqh`, `RuntimeKernel.mqh`):
   - `KernelConfig`: `asset_class, distance_unit, persist_state, max_volume_cap, require_integer_volume, round_turn_cost_per_lot, portfolio_max_open_risk_pct, enforce_single_strategy_netting` (plus core sub-configs); `Kernel_ApplyAssetClassProfile` lives in `Kernel.types.mqh`
-  - `Kernel.stateio.mqh`: `Kernel_ResetStateSaveCache`, `Kernel_StateSerializeCount`, `Kernel_SafePersistText`, `Kernel_BuildStateCorePayload`, `Kernel_CommitSavedRevs`, `Kernel_SaveStateImpl` (revision-gated + `State_PeakEquity()` throttle), `Kernel_LoadStateImpl`
-  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState` (thin wrappers), `Kernel_ResetTotalDD`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (zero-copy `State_*` getters), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (16-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
+  - `Kernel.stateio.mqh`: `Kernel_StateKey(symbol, magic_base)` (account-scoped with legacy 2-arg migration), `Kernel_ResetStateSaveCache`, `Kernel_StateSerializeCount`, `Kernel_SafePersistText`, `Kernel_BuildStateCorePayload`, `Kernel_CommitSavedRevs`, `Kernel_SaveStateImpl` (sets/clears `HF_StateSaveFailed`), `Kernel_LoadStateImpl`
+  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState`, `Kernel_ResetTotalDD`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (`!acc_ok` & `HF_StateSaveFailed` before bar-dedup, fail-closed `cur_bar_time <= 0`), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (64-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill(reason, clear_quarantine=false)`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
 
 ---
 
 ## Bucket 1 — Strategies (Plug-and-Play)
 
-- `Strategies/EMACross/EMACrossStrategy.mqh`: inlined `EMACrossConfig`; typed zero-alloc `CBarDedupCache` (parallel `m_syms[]`/`m_tfs[]`/`m_dirs[]`/`m_bars[]`), `EMACross_EvalCross`, `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy`
-- `Strategies/Common/MaxHoldExit.mqh`: `MaxHoldConfig`, `CExitMaxHoldBars`
+- `Strategies/EMACross/EMACrossStrategy.mqh`: inlined `EMACrossConfig`; capped 128-slot typed zero-alloc `CBarDedupCache`, `EMACross_EvalCross`, `take_atr_mult == 0.0` TP-disable, `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy`
+- `Strategies/Common/MaxHoldExit.mqh`: `MaxHoldConfig` (`owned_magic`), `CExitMaxHoldBars` (magic-scoped, 48h weekend subtraction in wall-clock fallback)
 
 ---
 
 ## Bucket 2 — `Platform/MT5/` (Platform-Bound)
 
 - **`AdapterMT5.mqh`**:
-  - Converters: `MT5_ClassifyRetcode`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFillingWithMode`, `MT5_ResolveFilling`, `MT5_BuildFillCandidates` (`exec_mode` overload + wrapper; `ORDER_FILLING_RETURN` restricted to pending/`EXCHANGE`), `MT5_PingMs`
-  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 27 methods; reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, empty-list early returns in `GetOpenPositions`/`GetOpenOrders`, prefers `real_volume`, sets `bracket_deferred` on async `PLACED`, exposes `expiration_time` & `tick.last`, 31-char comment truncation, `INVALID_FILL` fallback)
-  - Binder: `PlatformMT5_Bind()` (calls `g_mt5_adapter.ResetCaches()` and binds `g_mt5_adapter`, `g_mt5_log_sink`, `g_mt5_state_store`)
-- **`Brokers/AMPFuturesBlock.mqh`** (Optional Bucket 2 broker plugin extending `CPlatformAdapterDecorator`):
-  - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, use_resting_limit_tp=false, expiry_block_days=3, expiry_flatten_hours=24`
-  - Helpers: `AMP_IsSyncCorrectionDeal(info)`, `AMP_IsTPOrderComment(comment)`, `AMP_ParseTPTicket(comment)`, `AMP_ApplyConfig(cfg, amp)` (preserves explicit non-zero user expiry overrides)
-  - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (7 overrides; extracted `FindPositionByKey` & `MakeTPDeferred`, lazy `CanMutateSymbol` in `GetOpenPositions`, duplicate-TP dedup, flipped-side cancel-only, Kill/session guards, `OK_AMP_TP_DEFERRED`, `AMP_TP_UPDATED`, scoped orphan pruning), `AMP_Bind(amp)`, `AMP_Unbind()`
-- **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`93` non-group inputs, down from `105`: `6` `"HH:MM"` Market strings + `8` AMP inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
+  - Converters: `MT5_ClassifyRetcode`, `MT5_ClassifyReason`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFillingWithMode`, `MT5_ResolveFilling`, `MT5_BuildFillCandidates` (`SYMBOL_FILLING_MODE` bitmask filter; `ORDER_FILLING_RETURN` restricted to pending/`EXCHANGE`), `MT5_PingMs`
+  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 27 methods incl. `GetAccountIdentity()`, `-1` error sentinels on `CopyBars`/`GetOpenPositions`/`GetOpenOrders`, 2-attempt snapshot retry, `SYMBOL_TRADE_MODE_*` guards, reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, prefers `real_volume`, sets `bracket_deferred` on async `PLACED`, exposes `expiration_time` & `tick.last`, 31-char comment truncation, `INVALID_FILL` fallback)
+  - Binders: `PlatformMT5_Bind()` (resets caches and binds `g_mt5_adapter`, `g_mt5_log_sink`, `g_mt5_state_store`), `PlatformMT5_Unbind()`
+- **`Brokers/AMPFuturesBlock.mqh`** (Optional Bucket 2 Option A broker plugin extending `CPlatformAdapterDecorator`, 178 LOC):
+  - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, expiry_block_days=3, expiry_flatten_hours=24`
+  - Helpers: `AMP_IsSyncCorrectionDeal(info)`, `AMP_ApplyConfig(cfg, amp)` (preserves explicit non-zero user expiry overrides)
+  - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (2 overrides: `CheckMargin` safety multiplier/floor and `GetDealInfo` CQG sync-correction filter; native MT5 SL/TP only), `AMP_Bind(amp)`, `AMP_Unbind()`
+- **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`91` non-group inputs with live-safe defaults: `6` `"HH:MM"` Market strings + `7` AMP inputs; all comments `<= 63` chars), verified against `presets/FX_Live_Safe.set` and `presets/AMP_CME_MES_Live.set`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
-- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)
+- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; NaN-safe `ValidateInputs` + `Market_IsCutoffConfigValid`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` + `PlatformMT5_Unbind` on error paths and `OnDeinit`)

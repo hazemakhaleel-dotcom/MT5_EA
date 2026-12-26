@@ -137,7 +137,14 @@ enum ENUM_SYMBOL_INFO_DOUBLE {
     SYMBOL_VOLUME_MAX
 };
 enum ENUM_ACCOUNT_INFO_DOUBLE { ACCOUNT_EQUITY, ACCOUNT_BALANCE, ACCOUNT_MARGIN_FREE };
-enum ENUM_ACCOUNT_INFO_INTEGER { ACCOUNT_MARGIN_MODE, ACCOUNT_TRADE_ALLOWED, ACCOUNT_TRADE_EXPERT };
+enum ENUM_ACCOUNT_INFO_INTEGER {
+    ACCOUNT_MARGIN_MODE, ACCOUNT_TRADE_ALLOWED, ACCOUNT_TRADE_EXPERT,
+    ACCOUNT_LOGIN, ACCOUNT_TRADE_MODE
+};
+enum ENUM_ACCOUNT_INFO_STRING { ACCOUNT_SERVER };
+enum ENUM_ACCOUNT_TRADE_MODE {
+    ACCOUNT_TRADE_MODE_DEMO = 0, ACCOUNT_TRADE_MODE_CONTEST = 1, ACCOUNT_TRADE_MODE_REAL = 2
+};
 enum ENUM_TERMINAL_INFO_INTEGER { TERMINAL_CONNECTED, TERMINAL_TRADE_ALLOWED, TERMINAL_PING_LAST };
 enum ENUM_MQL_INFO_INTEGER { MQL_TRADE_ALLOWED, MQL_TESTER };
 enum ENUM_POSITION_PROPERTY_INTEGER {
@@ -195,6 +202,7 @@ enum ENUM_DEAL_PROPERTY_STRING { DEAL_SYMBOL };
 #define TRADE_RETCODE_INVALID_PRICE 10015
 #define TRADE_RETCODE_INVALID_STOPS 10016
 #define TRADE_RETCODE_MARKET_CLOSED 10018
+#define TRADE_RETCODE_NO_MONEY 10019
 #define TRADE_RETCODE_PRICE_CHANGED 10020
 #define TRADE_RETCODE_PRICE_OFF 10021
 #define TRADE_RETCODE_TOO_MANY_REQUESTS 10024
@@ -415,6 +423,9 @@ struct MockEnv {
     double sim_stop_slippage_price = 0.0;
     double equity = 10000.0, balance = 10000.0, margin_free = 10000.0;
     long account_mode = ACCOUNT_MARGIN_MODE_RETAIL_NETTING;
+    string account_server = "MockServer";
+    long account_login = 123456;
+    long account_trade_mode = ACCOUNT_TRADE_MODE_DEMO;
     int connected = 1, trade_allowed = 1, account_trade_allowed = 1, account_trade_expert = 1, is_tester = 1;
     bool is_stopped = false;
     bool snapshot_fail = false;
@@ -857,7 +868,13 @@ inline double AccountInfoDouble(ENUM_ACCOUNT_INFO_DOUBLE p) {
 inline long AccountInfoInteger(ENUM_ACCOUNT_INFO_INTEGER p) {
     if (p == ACCOUNT_TRADE_ALLOWED) return g_env().account_trade_allowed;
     if (p == ACCOUNT_TRADE_EXPERT) return g_env().account_trade_expert;
+    if (p == ACCOUNT_LOGIN) return g_env().account_login;
+    if (p == ACCOUNT_TRADE_MODE) return g_env().account_trade_mode;
     return g_env().account_mode;
+}
+inline string AccountInfoString(ENUM_ACCOUNT_INFO_STRING p) {
+    if (p == ACCOUNT_SERVER) return g_env().account_server;
+    return "";
 }
 inline long TerminalInfoInteger(ENUM_TERMINAL_INFO_INTEGER p) {
     if (p == TERMINAL_PING_LAST) return g_env().ping_us;

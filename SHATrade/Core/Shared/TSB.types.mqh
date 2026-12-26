@@ -219,7 +219,7 @@ struct MarketSnapshot
       spread_pts            = 0.0;
       spread_units          = 0.0;
       broker_session_open   = false;
-      broker_session_known  = true;
+      broker_session_known  = false;
       session_open          = false;
       entry_window_open     = false;
       flatten_window_active = false;
@@ -335,6 +335,7 @@ struct PositionInfo
    double   desired_tp;
    int      bracket_rearm_failures;
    datetime last_rearm_time;
+   bool     naked_audited;
 
    PositionInfo()
      {
@@ -361,6 +362,7 @@ struct PositionInfo
       desired_tp             = 0.0;
       bracket_rearm_failures = 0;
       last_rearm_time        = 0;
+      naked_audited          = false;
      }
   };
 

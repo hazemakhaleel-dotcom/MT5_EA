@@ -134,6 +134,13 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
       return(decision);
      }
 
+   if(!TSB::IsFinite(sig.entry_price) || !TSB::IsFinite(sig.sl_price) ||
+      !TSB::IsFinite(sig.tp_price) || sig.tp_price < 0.0)
+     {
+      decision.ret = RetMake(RC_SKIPPED, 0, "STOP_INVALID");
+      return(decision);
+     }
+
    const double tick_size = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
    const double entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
    const double sl    = TSB::NormalizePrice(sig.sl_price, tick_size, meta.digits);
@@ -364,7 +371,40 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       return(bad_m);
      }
 
-   SizingDecision decision = Risk_BuildOrderWithMeta(rc, sig, meta);
+   EntrySignal eval_sig = sig;
+   if(sig.order_kind == OK_Market && (sig.side == ES_Long || sig.side == ES_Short) &&
+      TSB::IsFinite(sig.entry_price) && sig.entry_price > 0.0 &&
+      TSB::IsFinite(sig.sl_price) && sig.sl_price > 0.0)
+     {
+      TickInfo tick;
+      if(Platform_GetTick(sig.symbol, tick) && tick.valid)
+        {
+         const double live_ref = (sig.side == ES_Long ? tick.ask : tick.bid);
+         if(TSB::IsFinite(live_ref) && live_ref > 0.0)
+           {
+            const bool crossed_sl = (sig.side == ES_Long ? (sig.sl_price >= live_ref) : (sig.sl_price <= live_ref));
+            if(crossed_sl)
+              {
+               SizingDecision xsl;
+               xsl.ret = RetMake(RC_SKIPPED, 0, "SL_CROSSED_LIVE");
+               return(xsl);
+              }
+            const double sig_stop = MathAbs(sig.entry_price - sig.sl_price);
+            if(sig_stop > 0.0 && MathAbs(live_ref - sig.entry_price) > sig_stop)
+              {
+               SizingDecision stale;
+               stale.ret = RetMake(RC_SKIPPED, 0, "ENTRY_PRICE_STALE");
+               return(stale);
+              }
+            // Size off the worse of signal price and live quote so slippage cannot exceed configured risk %.
+            const double live_stop = MathAbs(live_ref - sig.sl_price);
+            if(live_stop > sig_stop)
+               eval_sig.entry_price = live_ref;
+           }
+        }
+     }
+
+   SizingDecision decision = Risk_BuildOrderWithMeta(rc, eval_sig, meta);
    if(decision.ret.code != RC_OK)
       return(decision);
    if(rc.max_margin_usage_pct > 0.0)
@@ -378,10 +418,11 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         }
 
       const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-      const double norm_entry = TSB::NormalizePrice(sig.entry_price, tick_size, meta.digits);
+      const double norm_entry = TSB::NormalizePrice(eval_sig.entry_price, tick_size, meta.digits);
+      const double pct_cap    = rc.margin_free * (rc.max_margin_usage_pct * 0.01);
       const double max_margin = (margin_budget_override >= 0.0
-                                 ? MathMin(margin_budget_override, rc.margin_free)
-                                 : (rc.margin_free * (rc.max_margin_usage_pct * 0.01)));
+                                 ? MathMin(margin_budget_override, pct_cap)
+                                 : pct_cap);
       if(!TSB::IsFinite(max_margin) || max_margin <= 0.0)
         {
          decision.lots        = 0.0;

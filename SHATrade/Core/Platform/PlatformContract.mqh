@@ -118,7 +118,8 @@ struct DealInfo
      }
   };
 
-// Bucket 1 -> Bucket 2 port: every platform adapter (MT5, NinjaTrader, mock, etc.) implements this.
+// Bucket 1 -> Bucket 2 port: every platform adapter (MT5, NinjaTrader, mock, etc.) implements this (27 methods).
+// Contract: CopyBars, GetOpenPositions, and GetOpenOrders return >= 0 on success and -1 on read/connection failure.
 interface IPlatformAdapter
   {
    bool              GetSymbolMeta(const string symbol, SymbolMeta &out);
@@ -130,6 +131,7 @@ interface IPlatformAdapter
    bool              IsSessionOpen(const string symbol, bool &out_open);
    bool              GetAccountInfo(double &equity, double &balance, double &margin_free);
    AccountMarginMode GetAccountMode();
+   string            GetAccountIdentity();
    bool              IsConnected();
    bool              IsTradeAllowed();
    bool              CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_required);
@@ -147,7 +149,6 @@ interface IPlatformAdapter
    bool              GetPositionOpenMagic(const ulong position_id, ulong &magic_out);
    bool              GetDealInfo(const ulong deal_ticket, DealInfo &out);
    int               GetLastErrorCode();
-   bool              LastReadOk();
   };
 
 // Reusable pass-through decorator base class so broker wrappers override only custom methods.
@@ -203,7 +204,7 @@ public:
    int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
      {
       ArrayResize(bars, 0);
-      return(HasInner() ? m_inner.CopyBars(symbol, tf, count, bars) : 0);
+      return(HasInner() ? m_inner.CopyBars(symbol, tf, count, bars) : -1);
      }
 
    datetime GetBarTime(const string symbol, const Timeframe tf, const int shift)
@@ -233,6 +234,11 @@ public:
    AccountMarginMode GetAccountMode()
      {
       return(HasInner() ? m_inner.GetAccountMode() : AM_Netting);
+     }
+
+   string GetAccountIdentity()
+     {
+      return(HasInner() ? m_inner.GetAccountIdentity() : "");
      }
 
    bool IsConnected()
@@ -312,13 +318,13 @@ public:
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
       ArrayResize(out, 0);
-      return(HasInner() ? m_inner.GetOpenPositions(symbol_filter, magic_base, filter_magic, out) : 0);
+      return(HasInner() ? m_inner.GetOpenPositions(symbol_filter, magic_base, filter_magic, out) : -1);
      }
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
       ArrayResize(out, 0);
-      return(HasInner() ? m_inner.GetOpenOrders(symbol_filter, magic_base, filter_magic, out) : 0);
+      return(HasInner() ? m_inner.GetOpenOrders(symbol_filter, magic_base, filter_magic, out) : -1);
      }
 
    bool GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
@@ -336,11 +342,6 @@ public:
    int GetLastErrorCode()
      {
       return(HasInner() ? m_inner.GetLastErrorCode() : 0);
-     }
-
-   bool LastReadOk()
-     {
-      return(HasInner() ? m_inner.LastReadOk() : false);
      }
   };
 
@@ -437,6 +438,13 @@ inline AccountMarginMode Platform_GetAccountMode()
    if(!Platform_HasAdapter())
       return(AM_Netting);
    return(g_platform_adapter.GetAccountMode());
+  }
+
+inline string Platform_GetAccountIdentity()
+  {
+   if(!Platform_HasAdapter())
+      return("");
+   return(g_platform_adapter.GetAccountIdentity());
   }
 
 inline bool Platform_IsConnected()
@@ -538,16 +546,56 @@ inline int Platform_GetOpenPositions(const string symbol_filter, const ulong mag
   {
    ArrayResize(out, 0);
    if(!Platform_HasAdapter())
-      return(0);
+      return(-1);
    return(g_platform_adapter.GetOpenPositions(symbol_filter, magic_base, filter_magic, out));
+  }
+
+inline bool Platform_GetOpenPositionsChecked(const string symbol_filter,
+                                             const ulong magic_base,
+                                             const bool filter_magic,
+                                             PositionInfo &out[],
+                                             int &count_out)
+  {
+   count_out = 0;
+   ArrayResize(out, 0);
+   if(!Platform_HasAdapter())
+      return(false);
+   const int n = g_platform_adapter.GetOpenPositions(symbol_filter, magic_base, filter_magic, out);
+   if(n < 0 || n > ArraySize(out))
+     {
+      ArrayResize(out, 0);
+      return(false);
+     }
+   count_out = n;
+   return(true);
   }
 
 inline int Platform_GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
   {
    ArrayResize(out, 0);
    if(!Platform_HasAdapter())
-      return(0);
+      return(-1);
    return(g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out));
+  }
+
+inline bool Platform_GetOpenOrdersChecked(const string symbol_filter,
+                                          const ulong magic_base,
+                                          const bool filter_magic,
+                                          OrderInfo &out[],
+                                          int &count_out)
+  {
+   count_out = 0;
+   ArrayResize(out, 0);
+   if(!Platform_HasAdapter())
+      return(false);
+   const int n = g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out);
+   if(n < 0 || n > ArraySize(out))
+     {
+      ArrayResize(out, 0);
+      return(false);
+     }
+   count_out = n;
+   return(true);
   }
 
 inline bool Platform_GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
@@ -571,13 +619,6 @@ inline int Platform_GetLastErrorCode()
    if(!Platform_HasAdapter())
       return(0);
    return(g_platform_adapter.GetLastErrorCode());
-  }
-
-inline bool Platform_LastReadOk()
-  {
-   if(!Platform_HasAdapter())
-      return(false);
-   return(g_platform_adapter.LastReadOk());
   }
 
 #endif // PLATFORM_CONTRACT_MQH

@@ -65,7 +65,7 @@ public:
       if(m_cfg.max_hold_bars <= 0 || pos.open_time <= 0 || mkt.time < pos.open_time)
          return(false);
 
-      if(m_cfg.owned_magic != 0 && pos.magic != m_cfg.owned_magic)
+      if(m_cfg.owned_magic != 0 && !TSB::IsOwnedMagic(pos.magic, m_cfg.owned_magic))
          return(false);
 
       long held_bars = (long)Market_BarsSince(pos.symbol, tf, pos.open_time, mkt.time);
@@ -74,7 +74,15 @@ public:
          const int period_sec = Market_PeriodSeconds(tf);
          if(period_sec <= 0)
             return(false);
-         held_bars = ((long)mkt.time - (long)pos.open_time) / (long)period_sec;
+         long elapsed = (long)mkt.time - (long)pos.open_time;
+         // Subtract full 48h weekend spans when falling back to wall-clock elapsed time.
+         const long start_wk = ((long)pos.open_time + 259200) / 604800;
+         const long end_wk   = ((long)mkt.time + 259200) / 604800;
+         if(end_wk > start_wk)
+            elapsed -= (end_wk - start_wk) * 172800;
+         if(elapsed < 0)
+            elapsed = 0;
+         held_bars = elapsed / (long)period_sec;
         }
 
       if(held_bars >= (long)m_cfg.max_hold_bars)

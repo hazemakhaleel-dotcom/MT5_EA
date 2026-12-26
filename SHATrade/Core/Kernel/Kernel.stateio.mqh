@@ -23,6 +23,7 @@ static double   g_kernel_last_saved_peak       = 0.0;
 static datetime g_kernel_last_save_time        = 0;
 static datetime g_kernel_last_save_fail_time   = 0;
 static ulong    g_kernel_state_serialize_count = 0;
+static string   g_kernel_legacy_migrate_key    = "";
 
 inline void Kernel_ResetStateSaveCache()
   {
@@ -37,6 +38,12 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_save_time        = 0;
    g_kernel_last_save_fail_time   = 0;
    g_kernel_state_serialize_count = 0;
+   g_kernel_legacy_migrate_key    = "";
+  }
+
+inline string Kernel_StateKey(const string symbol, const ulong magic_base)
+  {
+   return(StateStore_MakeKey(symbol, magic_base, Platform_GetAccountIdentity()));
   }
 
 inline ulong Kernel_StateSerializeCount()
@@ -173,7 +180,8 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       cur_pm_rev == g_kernel_saved_pm_rev &&
       cur_def_rev == g_kernel_saved_def_rev &&
       last_entry_bar == g_kernel_saved_entry_bar &&
-      no_reentry_bar == g_kernel_saved_no_reentry_bar)
+      no_reentry_bar == g_kernel_saved_no_reentry_bar &&
+      !State_HasHealth((uint)HF_StateSaveFailed))
      {
       const double peak_diff = MathAbs(cur_peak - g_kernel_last_saved_peak);
       if(peak_diff <= 1e-6 || Kernel_PeakWriteThrottled(peak_diff, now))
@@ -187,7 +195,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const double peak_diff    = MathAbs(st.peak_equity - g_kernel_last_saved_peak);
    const bool   peak_changed = (peak_diff > 1e-6);
 
-   if(!force && !core_changed)
+   if(!force && !core_changed && !State_HasHealth((uint)HF_StateSaveFailed))
      {
       if(!peak_changed || Kernel_PeakWriteThrottled(peak_diff, now))
         {
@@ -199,7 +207,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const string body_no_crc = core + StringFormat("PEAK_EQ=%.6f\n", st.peak_equity);
    const uint   crc         = Kernel_StateFNV1a(body_no_crc);
    const string payload     = body_no_crc + StringFormat("CRC=%u\nEND=1\n", crc);
-   const string key         = StateStore_MakeKey(symbol, magic_base);
+   const string key         = Kernel_StateKey(symbol, magic_base);
    if(StateStore_Save(key, payload))
      {
       Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
@@ -207,9 +215,16 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       g_kernel_last_saved_peak     = st.peak_equity;
       g_kernel_last_save_time      = now;
       g_kernel_last_save_fail_time = 0;
+      State_ClearHealth(HF_StateSaveFailed);
+      if(g_kernel_legacy_migrate_key != "" && g_kernel_legacy_migrate_key != key)
+        {
+         StateStore_Remove(g_kernel_legacy_migrate_key);
+         g_kernel_legacy_migrate_key = "";
+        }
      }
    else
      {
+      State_AddHealth(HF_StateSaveFailed);
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
       g_kernel_last_save_fail_time = fail_clock;
      }
@@ -229,10 +244,15 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    out_no_reentry_bar = 0;
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return(SLS_MISSING);
-   const string key = StateStore_MakeKey(symbol, magic_base);
+   const string key = Kernel_StateKey(symbol, magic_base);
    string payload = "";
    if(!StateStore_Load(key, payload))
-      return(SLS_MISSING);
+     {
+      const string legacy_key = StateStore_MakeKey(symbol, magic_base);
+      if(legacy_key == key || !StateStore_Load(legacy_key, payload))
+         return(SLS_MISSING);
+      g_kernel_legacy_migrate_key = legacy_key;
+     }
    if(payload == "")
       return(SLS_CORRUPT);
 
@@ -369,6 +389,9 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    if(!has_ver || !has_end || !end_is_last)
       return(SLS_CORRUPT);
    if(!has_crc || Kernel_StateFNV1a(crc_body) != expected_crc)
+      return(SLS_CORRUPT);
+   if(!TSB::IsFinite(day_start_eq) || day_start_eq < 0.0 ||
+      !TSB::IsFinite(peak_eq) || peak_eq < 0.0)
       return(SLS_CORRUPT);
 
    // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.

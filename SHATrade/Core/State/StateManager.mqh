@@ -243,6 +243,13 @@ inline void State_UpdateAccount(const double equity, const datetime now)
    // Latch HF_TotalDDReached across day rollovers until explicit reset.
    if(g_state_cfg.max_total_dd_pct > 0.0 && g_state_telemetry.total_dd_pct >= g_state_cfg.max_total_dd_pct)
      {
+      if(!State_HasHealth((uint)HF_TotalDDReached) &&
+         g_state_telemetry.entries_sent == 0 && g_state_telemetry.exits_sent == 0 &&
+         MathAbs(g_state_telemetry.cum_pnl) <= 1e-6)
+        {
+         Kernel_Log("STATE_WITHDRAWAL_DD_SUSPECT", StringFormat("peak=%.2f eq=%.2f tdd=%.2f%%",
+                    g_state_telemetry.peak_equity, equity, g_state_telemetry.total_dd_pct));
+        }
       State_AddHealth(HF_TotalDDReached);
       if(g_state_cfg.kill_on_total_dd && !g_state_telemetry.kill_active)
         {
@@ -346,6 +353,8 @@ inline void State_MaybeLogTelemetry(const datetime now)
    if(!g_state_cfg.log_telemetry || now <= 0)
       return;
    const int interval = (g_state_cfg.telemetry_interval_sec > 0 ? g_state_cfg.telemetry_interval_sec : 60);
+   if(g_state_telemetry.last_telemetry_log_time > 0 && now < g_state_telemetry.last_telemetry_log_time)
+      g_state_telemetry.last_telemetry_log_time = 0;
    if(g_state_telemetry.last_telemetry_log_time > 0 &&
       ((long)now - (long)g_state_telemetry.last_telemetry_log_time) < (long)interval)
       return;

@@ -93,16 +93,20 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
       return(dec);
      }
 
-   if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+   if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt, false))
      {
       dec.skip_reason = PM_SKIP_FREEZE;
       return(dec);
      }
 
    const double dist_unit = TSB::DistanceUnit(mkt.meta, cfg.distance_unit);
-   const double ref_px    = ((cfg.trigger_price_mode == TPM_LastOrBidAsk && mkt.last > 0.0)
-                             ? mkt.last
-                             : (pos.is_long ? mkt.bid : mkt.ask));
+   double ref_px = (pos.is_long ? mkt.bid : mkt.ask);
+   if(cfg.trigger_price_mode == TPM_LastOrBidAsk && TSB::IsFinite(mkt.last) && mkt.last > 0.0)
+     {
+      const double band = MathMax(MathAbs(mkt.ask - mkt.bid), dist_unit) * 5.0;
+      if(mkt.last >= (mkt.bid - band) && mkt.last <= (mkt.ask + band))
+         ref_px = mkt.last;
+     }
 
    double best_sl      = 0.0;
    bool   has_cand     = false;
@@ -297,8 +301,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    next_failures = pos.bracket_rearm_failures + 1;
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
-   if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
-      mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
+   if(!mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
 
    double sl = pos.desired_sl;
@@ -345,7 +348,9 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
 
-      const double eff_sl = (sl > 0.0 ? sl : pos.sl);
+      double eff_sl = (sl > 0.0 ? sl : pos.sl);
+      if(pos.sl > 0.0 && sl > 0.0)
+         eff_sl = (pos.is_long ? MathMax(pos.sl, sl) : MathMin(pos.sl, sl));
       const double eff_tp = ((!tp_dropped_in_profit && tp <= 0.0) ? pos.tp : tp);
       const bool   is_sl_protect = (pos.sl <= 0.0 && eff_sl > 0.0);
       const double call_tp       = (State_IsKillActive() && is_sl_protect ? pos.tp : eff_tp);
@@ -361,7 +366,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         {
          double dummy_sl = 0.0;
          RetInfo confirmed;
-         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, sl, now, false, dummy_sl, confirmed))
+         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, eff_sl, now, false, dummy_sl, confirmed))
             return(confirmed);
         }
       if(mod.code == RC_KILL_ACTIVE)
@@ -373,12 +378,12 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       return(mod);
      }
 
-   // P1-1: If SL alone is valid while TP is inside StopLevel, attach SL immediately to protect the position.
+   // If SL alone is valid while TP is inside StopLevel, attach SL immediately to protect the position.
    double applied_sl = pos.sl;
    if(bchk == BRK_CHK_DEFER && sl > 0.0 && tp > 0.0 && pos.sl <= 0.0)
      {
       if(Exec_CheckBracketGeometry(pos.is_long, sl, 0.0, mkt) == BRK_CHK_OK &&
-         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
+         Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt, false))
         {
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
@@ -392,7 +397,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
             return(sl_mod);
            }
          else if(sl_mod.code == RC_SKIPPED &&
-                 (sl_mod.last_error == 10025 || sl_mod.last_error == 10036 ||
+                 (sl_mod.reason == RR_NoChanges || sl_mod.reason == RR_PositionClosed ||
                   sl_mod.msg == "POSITION_ALREADY_CLOSED" || sl_mod.msg == "NO_CHANGE" || sl_mod.msg == "NO_CHANGES"))
            {
             RetInfo confirmed_sl;

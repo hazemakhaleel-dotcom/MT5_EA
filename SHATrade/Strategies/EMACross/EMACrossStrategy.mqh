@@ -52,6 +52,7 @@ private:
    Timeframe m_tfs[];
    int       m_dirs[];
    datetime  m_bars[];
+   int       m_next_evict;
 
    int FindSlot(const string symbol, const Timeframe tf, const int dir)
      {
@@ -65,6 +66,8 @@ private:
      }
 
 public:
+   CBarDedupCache() : m_next_evict(0) {}
+
    bool Has(const string symbol, const Timeframe tf, const int dir, const datetime bar_time)
      {
       const int idx = FindSlot(symbol, tf, dir);
@@ -78,11 +81,20 @@ public:
       int idx = FindSlot(symbol, tf, dir);
       if(idx < 0)
         {
-         idx = ArraySize(m_syms);
-         ArrayResize(m_syms, idx + 1);
-         ArrayResize(m_tfs, idx + 1);
-         ArrayResize(m_dirs, idx + 1);
-         ArrayResize(m_bars, idx + 1);
+         const int n = ArraySize(m_syms);
+         if(n < 128)
+           {
+            idx = n;
+            ArrayResize(m_syms, idx + 1);
+            ArrayResize(m_tfs, idx + 1);
+            ArrayResize(m_dirs, idx + 1);
+            ArrayResize(m_bars, idx + 1);
+           }
+         else
+           {
+            idx = m_next_evict;
+            m_next_evict = (m_next_evict + 1) % 128;
+           }
          m_syms[idx] = symbol;
          m_tfs[idx]  = tf;
          m_dirs[idx] = dir;
@@ -96,6 +108,7 @@ public:
       ArrayResize(m_tfs, 0);
       ArrayResize(m_dirs, 0);
       ArrayResize(m_bars, 0);
+      m_next_evict = 0;
      }
   };
 
@@ -120,7 +133,8 @@ inline bool EMACross_EvalCross(const EMACrossConfig &cfg,
    if(!TSB::CalcEMAPair(bars, cfg.fast_ema, fast1, fast2) ||
       !TSB::CalcEMAPair(bars, cfg.slow_ema, slow1, slow2))
       return(false);
-   if(fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
+   if(!TSB::IsFinite(fast1) || !TSB::IsFinite(slow1) || !TSB::IsFinite(fast2) || !TSB::IsFinite(slow2) ||
+      fast1 <= 0.0 || slow1 <= 0.0 || fast2 <= 0.0 || slow2 <= 0.0)
       return(false);
    bull_cross = (fast2 <= slow2 && fast1 > slow1);
    bear_cross = (fast2 >= slow2 && fast1 < slow1);
@@ -139,14 +153,14 @@ inline int EMACross_EvalStrengthAndStops(const EMACrossConfig &cfg,
    stop_dist_out = 0.0;
    take_dist_out = 0.0;
    const double atr1 = TSB::CalcATR(bars, cfg.atr_period, 1);
-   if(atr1 <= 0.0)
+   if(!TSB::IsFinite(atr1) || atr1 <= 0.0 || !TSB::IsFinite(fast1) || !TSB::IsFinite(slow1))
       return(0);
    const double sep_ratio = MathAbs(fast1 - slow1) / atr1;
    strength_out           = (int)TSB::Clamp(60.0 + (sep_ratio * 35.0), 60.0, 95.0);
    if(strength_out < cfg.min_strength)
       return(-1);
    stop_dist_out = atr1 * (cfg.stop_atr_mult > 0.0 ? cfg.stop_atr_mult : 2.0);
-   take_dist_out = atr1 * (cfg.take_atr_mult > 0.0 ? cfg.take_atr_mult : 3.0);
+   take_dist_out = (cfg.take_atr_mult > 0.0 ? (atr1 * cfg.take_atr_mult) : 0.0);
    return(1);
   }
 
@@ -247,14 +261,14 @@ public:
          out_sig.side        = ES_Long;
          out_sig.entry_price = TSB::NormalizePrice(mkt.ask, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.ask - stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price    = TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = (take_dist > 0.0 ? TSB::NormalizePrice(mkt.ask + take_dist, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
         }
       else
         {
          out_sig.side        = ES_Short;
          out_sig.entry_price = TSB::NormalizePrice(mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
          out_sig.sl_price    = TSB::NormalizePrice(mkt.bid + stop_dist, mkt.meta.tick_size, mkt.meta.digits);
-         out_sig.tp_price    = TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits);
+         out_sig.tp_price    = (take_dist > 0.0 ? TSB::NormalizePrice(mkt.bid - take_dist, mkt.meta.tick_size, mkt.meta.digits) : 0.0);
         }
 
       const bool geom_ok = (bull_cross
@@ -363,7 +377,8 @@ public:
       out_adv.strategy_tag = "EMA_CROSS";
 
       if(!m_cfg.allow_reverse || !m_cfg.enable_entry || !mkt.data_valid ||
-         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+         !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
+         mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.ask < mkt.bid)
         {
          out_adv.reason = XR_Signal;
          return(true);

@@ -17,7 +17,7 @@ input int              INP_KernelTimerMs           = 500;            // Timer ca
 input bool             INP_KernelEntryOnNewBarOnly = true;           // Scan entries once per new bar
 input bool             INP_KernelLogToFile         = false;          // Mirror logs to logs/*.csv
 input bool             INP_KernelPersistState      = true;           // Persist latches & tracks to state/*.dat
-input bool             INP_KernelStartPaused       = false;          // Start paused (no new entries)
+input bool             INP_KernelStartPaused       = true;           // Start paused (no new entries)
 input bool             INP_KernelStartKill         = false;          // Start with Kill switch active
 input ulong            INP_KernelMagicBase         = 900000;         // Magic base (span=100 per chart)
 input bool             INP_KernelFilterMagic       = true;           // Manage only EA magic trades
@@ -43,10 +43,10 @@ input int             INP_MarketMaxStaleSec       = 120;            // Max tick 
 input group "State & Safety Limits"
 input bool            INP_StateLogTelemetry       = true;           // Log periodic telemetry summaries
 input int             INP_StateTelemetrySec       = 60;             // Telemetry log interval (sec)
-input double          INP_StateMaxDailyDDPct      = 5.0;            // Max daily drawdown % (0=off)
-input bool            INP_StateKillOnDailyDD      = false;          // Trigger Kill on daily DD breach
-input double          INP_StateMaxTotalDDPct      = 0.0;            // Max peak-equity DD % (0=off)
-input bool            INP_StateKillOnTotalDD      = false;          // Trigger Kill on total DD breach
+input double          INP_StateMaxDailyDDPct      = 3.0;            // Max daily drawdown % (0=off)
+input bool            INP_StateKillOnDailyDD      = true;           // Trigger Kill on daily DD breach
+input double          INP_StateMaxTotalDDPct      = 8.0;            // Max peak-equity DD % (0=off)
+input bool            INP_StateKillOnTotalDD      = true;           // Trigger Kill on total DD breach
 input int             INP_StateErrorStormCount    = 5;              // Consecutive errors for ErrorStorm
 input int             INP_StateLatencyWarnMs      = 2000;           // Tick latency warning (ms)
 
@@ -66,7 +66,7 @@ input bool            INP_ExitAllowReverse        = false;          // Request r
 input int             INP_ExitMaxHoldBars         = 240;            // Max hold bars (0=disabled)
 
 input group "Risk Management"
-input double          INP_RiskPerTradePct         = 1.0;            // Risk per trade (% of equity)
+input double          INP_RiskPerTradePct         = 0.5;            // Risk per trade (% of equity)
 input double          INP_MinRiskReward           = 1.5;            // Minimum reward:risk ratio
 input double          INP_RiskMinStopPts          = 10.0;           // Min stop distance (pts or ticks)
 input double          INP_RiskMaxMarginPct        = 50.0;           // Max free margin used/trade (%)
@@ -77,7 +77,7 @@ input double          INP_RiskRoundTurnCost       = 0.0;            // Round-tur
 input group "Portfolio Constraints"
 input int             INP_PortfolioMaxConcurrent      = 1;          // Max open positions (chart scope)
 input int             INP_PortfolioMaxPerSymbol       = 1;          // Max open positions/symbol
-input double          INP_PortfolioMaxOpenRiskPct     = 0.0;        // Max open risk % (chart scope, 0=off)
+input double          INP_PortfolioMaxOpenRiskPct     = 2.0;        // Max open risk % (chart scope, 0=off)
 input bool            INP_PortfolioAllowHedgingSymbol = false;      // Allow hedge on HEDGING acct
 input bool            INP_PortfolioSingleStratNet     = false;      // One strategy/symbol on netting
 
@@ -89,8 +89,7 @@ input bool                    INP_ExecAutoFilling      = true;              // A
 input int                     INP_ExecMaxRetries       = 3;                 // Retry attempts on transient err
 input int                     INP_ExecRetryBackoffMs   = 200;               // Retry backoff base (ms)
 input int                     INP_ExecFillPollMs       = 2000;              // Post-fill bracket poll (ms)
-input bool                    INP_ExecAllowDeferredSL  = true;              // Allow deferred SL on StopLevel
-input bool                    INP_ExecNonBlockingPoll  = true;              // Non-blocking async poll (OnTimer)
+input bool                    INP_ExecAllowDeferredSL  = false;             // Allow deferred SL on StopLevel
 
 input group "Position Manager & Trailing"
 input ENUM_PM_TrailMode INP_PMTrailMode            = PM_TRAIL_ATR;  // Trailing stop mode
@@ -118,6 +117,5 @@ input string            INP_AMPFlatten             = "15:45";       // AMP hard 
 input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-480 EET)
 input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>1.0)
 input double            INP_AMPMinMarginPerCtr     = 0.0;           // Min margin floor per contract
-input bool              INP_AMPUseRestingLimitTP   = false;         // Use Limit TP instead of MIT TP
 
 #endif // PLATFORM_MT5_INPUTS_MQH

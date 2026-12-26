@@ -80,17 +80,26 @@ namespace TSB
    inline string SanitizeKey(const string raw)
      {
       string out = "";
+      bool replaced = false;
+      uint hash = 2166136261U;
       const int n = StringLen(raw);
       for(int i = 0; i < n; ++i)
         {
          const uint ch = StringGetCharacter(raw, i);
+         hash = (hash ^ (ch & (uint)0xFF)) * 16777619U;
          const bool ok = ((ch >= '0' && ch <= '9') ||
                           (ch >= 'A' && ch <= 'Z') ||
                           (ch >= 'a' && ch <= 'z') ||
                           ch == '_' || ch == '-');
+         if(!ok)
+            replaced = true;
          out += (ok ? StringSubstr(raw, i, 1) : "_");
         }
-      return(out == "" ? "DEFAULT" : out);
+      if(out == "")
+         return("DEFAULT");
+      if(replaced)
+         out += StringFormat("_%04X", (uint)(hash & (uint)0xFFFF));
+      return(out);
      }
 
    inline string RCToString(const RC code)
@@ -124,6 +133,7 @@ namespace TSB
       if((mask & HF_DailyDDReached)    != 0) AppendHealthFlag(out, "DAILY_DD");
       if((mask & HF_TotalDDReached)    != 0) AppendHealthFlag(out, "TOTAL_DD");
       if((mask & HF_ContractExpiring)  != 0) AppendHealthFlag(out, "EXPIRING");
+      if((mask & HF_StateSaveFailed)   != 0) AppendHealthFlag(out, "SAVE_FAIL");
       if((mask & HF_DataStale)         != 0) AppendHealthFlag(out, "DATA_STALE");
       if((mask & HF_LatencyHigh)       != 0) AppendHealthFlag(out, "LATENCY");
       if((mask & HF_Disconnected)      != 0) AppendHealthFlag(out, "DISCONNECTED");

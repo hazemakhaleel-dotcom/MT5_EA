@@ -36,6 +36,7 @@ inline void Exec_RecordEntrySlippage(const bool is_long,
   }
 
 // Checks whether a TIMEOUT/CONNECTION attempt already filled (new pos or netting scale-in) or rested.
+// Fails closed if broker read fails or >1 candidate matches.
 inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                                       const bool is_long,
                                       const bool is_pending,
@@ -59,12 +60,16 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
    if(!is_pending)
      {
       PositionInfo cur_pos[];
-      const int cur_cnt = Platform_GetOpenPositions(req.sig.symbol, 0, false, cur_pos);
-      if(!Platform_LastReadOk())
+      int cur_cnt = 0;
+      if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, cur_pos, cur_cnt))
          return(false);
+      int  matched_idx   = -1;
+      int  matched_count = 0;
+      bool matched_net   = false;
+      double matched_vol = 0.0;
       for(int k = 0; k < cur_cnt; ++k)
         {
-         if(cur_pos[k].is_long != is_long)
+         if(cur_pos[k].is_long != is_long || cur_pos[k].magic != req.magic)
             continue;
          const ulong ckey = TSB::PositionKey(cur_pos[k]);
          int pre_idx = -1;
@@ -76,33 +81,41 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                break;
               }
            }
-         const bool is_new_pos = (pre_idx < 0 && cur_pos[k].magic == req.magic);
+         const bool is_new_pos = (pre_idx < 0 && cur_pos[k].volume <= req.lots + 1e-6);
          const bool is_net_add = (pre_idx >= 0 && acct_mode != AM_Hedging &&
-                                  cur_pos[k].magic == req.magic &&
-                                  (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9));
+                                  (cur_pos[k].volume > pre_volumes[pre_idx] + 1e-9) &&
+                                  (cur_pos[k].volume - pre_volumes[pre_idx]) <= req.lots + 1e-6);
          if(is_new_pos || is_net_add)
            {
-            last_res.position_ticket = ckey;
-            last_res.price_filled    = (is_net_add ? 0.0 : cur_pos[k].open_price);
-            last_res.volume_filled   = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
-            recovered_net_add        = is_net_add;
-            out_ret                  = RetOk("RECOVERED_AFTER_RETRY");
-            if(has_bracket)
-              {
-               const bool missing_sl = (norm_sl > 0.0 && cur_pos[k].sl <= 0.0);
-               const bool missing_tp = (norm_tp > 0.0 && cur_pos[k].tp <= 0.0);
-               if(missing_sl || missing_tp)
-                  defer_bracket = true;
-              }
-            return(true);
+            matched_idx = k;
+            matched_net = is_net_add;
+            matched_vol = (is_net_add ? (cur_pos[k].volume - pre_volumes[pre_idx]) : cur_pos[k].volume);
+            matched_count++;
            }
+        }
+      if(matched_count == 1 && matched_idx >= 0)
+        {
+         const ulong ckey         = TSB::PositionKey(cur_pos[matched_idx]);
+         last_res.position_ticket = ckey;
+         last_res.price_filled    = (matched_net ? 0.0 : cur_pos[matched_idx].open_price);
+         last_res.volume_filled   = matched_vol;
+         recovered_net_add        = matched_net;
+         out_ret                  = RetOk("RECOVERED_AFTER_RETRY");
+         if(has_bracket)
+           {
+            const bool missing_sl = (norm_sl > 0.0 && cur_pos[matched_idx].sl <= 0.0);
+            const bool missing_tp = (norm_tp > 0.0 && cur_pos[matched_idx].tp <= 0.0);
+            if(missing_sl || missing_tp)
+               defer_bracket = true;
+           }
+         return(true);
         }
       return(false);
      }
 
    OrderInfo cur_ord[];
-   const int cur_cnt = Platform_GetOpenOrders(req.sig.symbol, 0, false, cur_ord);
-   if(!Platform_LastReadOk())
+   int cur_cnt = 0;
+   if(!Platform_GetOpenOrdersChecked(req.sig.symbol, 0, false, cur_ord, cur_cnt))
       return(false);
    const double px_tol = MathMax(1e-8, (tick_size > 0.0 ? tick_size * 0.5 : 1e-8));
    int matched_idx   = -1;
@@ -154,10 +167,10 @@ inline bool Exec_PollAmbiguousRecovery(const ExecPolicy &pol,
                                        bool &defer_bracket,
                                        bool &recovered_net_add)
   {
-   const int polls = (pol.non_blocking_poll ? 1 : MathMax(1, MathMin(6, max_polls)));
+   const int polls = MathMax(1, MathMin(6, max_polls));
    for(int p = 1; p <= polls; ++p)
      {
-      Exec_RetryDelay(p, pol.retry_backoff_ms, pol.non_blocking_poll);
+      Exec_RetryDelay(p, pol.retry_backoff_ms);
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
                                    norm_sl, norm_tp, norm_pending_px, tick_size, acct_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
@@ -189,16 +202,14 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
    double matched_sl   = 0.0;
    double matched_tp   = 0.0;
    const ulong start_ms = Platform_GetTickCountMs();
-   const ulong poll_ms  = (pol.non_blocking_poll
-                           ? 0
-                           : (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0));
+   const ulong poll_ms  = (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0);
    bool attached = !has_bracket;
 
    for(int p = 0; p < 10; ++p)
      {
       PositionInfo open_pos[];
-      const int found = Platform_GetOpenPositions(req.sig.symbol, 0, false, open_pos);
-      if(!Platform_LastReadOk())
+      int found = 0;
+      if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, open_pos, found))
         {
          if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
             break;
@@ -224,7 +235,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          for(int k = 0; k < found; ++k)
            {
             if((open_pos[k].ticket == report.order_ticket || TSB::PositionKey(open_pos[k]) == report.order_ticket) &&
-               open_pos[k].is_long == is_long)
+               open_pos[k].is_long == is_long &&
+               !Exec_TicketInList(pre_tickets, open_pos[k].ticket))
               {
                matched_idx = k;
                break;
@@ -233,6 +245,8 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
         }
       if(matched_idx < 0)
         {
+         int uniq_idx = -1;
+         int uniq_cnt = 0;
          for(int k = 0; k < found; ++k)
            {
             if(open_pos[k].magic == req.magic &&
@@ -240,10 +254,12 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                !Exec_TicketInList(pre_tickets, open_pos[k].ticket) &&
                !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[k])))
               {
-               matched_idx = k;
-               break;
+               uniq_idx = k;
+               uniq_cnt++;
               }
            }
+         if(uniq_cnt == 1)
+            matched_idx = uniq_idx;
         }
       if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
          open_pos[0].magic == req.magic &&
@@ -273,23 +289,41 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
             break;
            }
          MarketSnapshot post_mkt;
-         if(Market_Snapshot(req.sig.symbol, post_mkt) &&
-            Exec_CheckBracketGeometry(is_long, norm_sl, norm_tp, post_mkt) == BRK_CHK_OK)
+         if(Market_Snapshot(req.sig.symbol, post_mkt))
            {
-            const double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
+            // Never widen an existing netting SL during post-fill bracket attach.
+            double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
+            if(matched_sl > 0.0 && norm_sl > 0.0)
+               eff_sl = (is_long ? MathMax(matched_sl, norm_sl) : MathMin(matched_sl, norm_sl));
             const double eff_tp = (norm_tp > 0.0 ? norm_tp : matched_tp);
-            const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
-            if(mod.code == RC_OK)
+            const BracketCheckResult pchk = Exec_CheckBracketGeometry(is_long, eff_sl, eff_tp, post_mkt);
+            if(pchk == BRK_CHK_OK)
               {
-               attached = true;
+               const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
+               if(mod.code == RC_OK)
+                 {
+                  attached = true;
+                  break;
+                 }
+               if(mod.code != RC_RETRYABLE)
+                  break;
+              }
+            else if(pchk == BRK_CHK_DEFER && eff_sl > 0.0 && eff_tp > 0.0 && matched_sl <= 0.0 &&
+                    Exec_CheckBracketGeometry(is_long, eff_sl, 0.0, post_mkt) == BRK_CHK_OK)
+              {
+               // Attach protective SL immediately even if TP is inside StopLevel; TP stays deferred.
+               const RetInfo sl_mod = Platform_ModifyPosition(pos_ticket, eff_sl, matched_tp);
+               if(sl_mod.code == RC_OK)
+                  matched_sl = eff_sl;
                break;
               }
-            if(mod.code != RC_RETRYABLE)
+            else
+              {
                break;
+              }
            }
          else
            {
-            // Non-blocking: position is verified open; hand off immediately to PM_RearmBrackets.
             break;
            }
         }

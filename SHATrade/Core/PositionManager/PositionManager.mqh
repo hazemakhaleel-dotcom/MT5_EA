@@ -29,7 +29,6 @@ static int             g_pm_fb_sec[];
 static bool            g_pm_flatten_latched     = false;
 static ExitReason      g_pm_flatten_reason      = XR_SessionEnd;
 static string          g_pm_flatten_label       = "";
-static ulong           g_pm_naked_audit_keys[16];
 
 inline ulong PM_TracksRev()
   {
@@ -51,59 +50,23 @@ inline void PM_RestoreFlattenLatch(const bool latched, const ExitReason reason, 
    g_pm_tracks_rev++;
   }
 
-inline bool PM_HasNakedAuditKey(const ulong pkey)
-  {
-   for(int i = 0; i < 16; ++i)
-     {
-      if(g_pm_naked_audit_keys[i] == pkey)
-         return(true);
-     }
-   return(false);
-  }
-
-inline void PM_RecordNakedAuditKey(const ulong pkey)
-  {
-   if(pkey == 0 || PM_HasNakedAuditKey(pkey))
-      return;
-   for(int i = 0; i < 16; ++i)
-     {
-      if(g_pm_naked_audit_keys[i] == 0)
-        {
-         g_pm_naked_audit_keys[i] = pkey;
-         return;
-        }
-     }
-   for(int i = 0; i < 15; ++i)
-      g_pm_naked_audit_keys[i] = g_pm_naked_audit_keys[i + 1];
-   g_pm_naked_audit_keys[15] = pkey;
-  }
-
-inline void PM_PruneNakedAuditKeys(const PositionInfo &positions[], const int np)
-  {
-   for(int i = 0; i < 16; ++i)
-     {
-      const ulong k = g_pm_naked_audit_keys[i];
-      if(k == 0)
-         continue;
-      bool alive = false;
-      for(int j = 0; j < np; ++j)
-        {
-         if(TSB::PositionKey(positions[j]) == k && positions[j].sl <= 0.0 && !positions[j].bracket_deferred)
-           {
-            alive = true;
-            break;
-           }
-        }
-      if(!alive)
-         g_pm_naked_audit_keys[i] = 0;
-     }
-  }
-
 inline bool PM_IsLossSideSL(const PositionInfo &pos)
   {
    if(pos.sl <= 0.0 || pos.open_price <= 0.0)
       return(false);
    return(pos.is_long ? (pos.sl < pos.open_price) : (pos.sl > pos.open_price));
+  }
+
+inline double PM_InitialRiskDistFromPos(const PositionInfo &pos)
+  {
+   if(pos.open_price <= 0.0)
+      return(0.0);
+   if(PM_IsLossSideSL(pos))
+      return(MathAbs(pos.open_price - pos.sl));
+   if(pos.desired_sl > 0.0 &&
+      (pos.is_long ? (pos.desired_sl < pos.open_price) : (pos.desired_sl > pos.open_price)))
+      return(MathAbs(pos.open_price - pos.desired_sl));
+   return(0.0);
   }
 
 inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
@@ -119,10 +82,14 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
             g_pm_tracks[i].ticket = pkey;
             g_pm_tracks_rev++;
            }
-         if(g_pm_tracks[i].initial_risk_dist <= 0.0 && PM_IsLossSideSL(pos))
+         if(g_pm_tracks[i].initial_risk_dist <= 0.0)
            {
-            g_pm_tracks[i].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
-            g_pm_tracks_rev++;
+            const double rdist = PM_InitialRiskDistFromPos(pos);
+            if(rdist > 0.0)
+              {
+               g_pm_tracks[i].initial_risk_dist = rdist;
+               g_pm_tracks_rev++;
+              }
            }
          return(i);
         }
@@ -131,8 +98,7 @@ inline int PM_GetOrCreateTrackIndex(const PositionInfo &pos)
    ArrayResize(g_pm_tracks, n + 1);
    g_pm_tracks[n].Reset();
    g_pm_tracks[n].ticket = pkey;
-   if(PM_IsLossSideSL(pos))
-      g_pm_tracks[n].initial_risk_dist = MathAbs(pos.open_price - pos.sl);
+   g_pm_tracks[n].initial_risk_dist = PM_InitialRiskDistFromPos(pos);
    g_pm_tracks_rev++;
    return(n);
   }
@@ -251,9 +217,19 @@ inline int PM_ExportTracks(PMPositionTrack &out[])
 inline void PM_RestoreTracks(const PMPositionTrack &in[])
   {
    const int n = ArraySize(in);
-   ArrayResize(g_pm_tracks, n);
+   ArrayResize(g_pm_tracks, 0);
    for(int i = 0; i < n; ++i)
-      g_pm_tracks[i] = in[i];
+     {
+      if(in[i].ticket == 0)
+         continue;
+      if(!TSB::IsFinite(in[i].initial_risk_dist) || in[i].initial_risk_dist < 0.0)
+         continue;
+      const int idx = ArraySize(g_pm_tracks);
+      ArrayResize(g_pm_tracks, idx + 1);
+      g_pm_tracks[idx] = in[i];
+      if(g_pm_tracks[idx].mod_count_in_window < 0)
+         g_pm_tracks[idx].mod_count_in_window = 0;
+     }
    g_pm_tracks_rev++;
   }
 
@@ -269,10 +245,7 @@ inline void PM_ClearState()
    g_pm_flatten_latched    = false;
    g_pm_flatten_reason     = XR_SessionEnd;
    g_pm_flatten_label      = "";
-   for(int i = 0; i < 16; ++i)
-      g_pm_naked_audit_keys[i] = 0;
    PM_ResetForcedBackoff();
-   PM_ClearCloseSettling();
   }
 
 inline void PM_ExecuteForcedWithBackoff(const string symbol,
@@ -323,8 +296,8 @@ inline bool PM_Step(const string symbol,
    if(State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled))
       return(false);
 
-   // Only suppress forced close/cancel spam when broker explicitly reports session closed.
-   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
+   // Only suppress forced close/cancel spam when broker explicitly confirms session closed.
+   const bool broker_closed = (mkt.meta.point > 0.0 && mkt.broker_session_known && !mkt.broker_session_open);
 
    // 1. Forced exits always supersede everything else (check positions AND pending orders).
    if(State_IsKillActive())
@@ -392,9 +365,7 @@ inline bool PM_Step(const string symbol,
      }
 
    // Skip quote-dependent position actions on invalid/stale snapshots to avoid false re-arm/exit decisions.
-   if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
-      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
-      !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
+   if(!mkt.data_valid || mkt.bid <= 0.0 || mkt.ask <= 0.0 || mkt.meta.point <= 0.0)
      {
       PM_PruneTracks();
       return(res.worked);
@@ -403,7 +374,6 @@ inline bool PM_Step(const string symbol,
    PositionInfo positions[];
    const int np = Exec_GetCachedPositions(symbol, positions);
    PM_PruneTracks();
-   PM_PruneNakedAuditKeys(positions, np);
 
    if(np <= 0)
       return(res.worked);
@@ -422,11 +392,11 @@ inline bool PM_Step(const string symbol,
      {
       bool skip_trail = false;
 
-      // P0-3: Edge-triggered per-ticket audit warning if an owned position is naked without deferred tracking.
+      // Edge-triggered per-ticket audit warning if an owned position is naked without deferred tracking.
       const ulong audit_key = TSB::PositionKey(positions[i]);
-      if(!positions[i].bracket_deferred && positions[i].sl <= 0.0 && !PM_HasNakedAuditKey(audit_key))
+      if(!positions[i].bracket_deferred && positions[i].sl <= 0.0 && !positions[i].naked_audited)
         {
-         PM_RecordNakedAuditKey(audit_key);
+         Exec_MarkNakedAudited(audit_key);
          Kernel_Log("NAKED_POSITION_AUDIT", StringFormat("sym=%s ticket=%llu magic=%llu",
                     positions[i].symbol, positions[i].ticket, positions[i].magic));
         }
@@ -451,7 +421,7 @@ inline bool PM_Step(const string symbol,
            {
             if(rearm_ret.code == RC_OK)
                res.exits_executed++;
-            else if(rearm_ret.code != RC_SKIPPED && rearm_ret.msg != "CLOSE_SETTLING_ASYNC")
+            else if(rearm_ret.code != RC_SKIPPED)
                State_RecordError(rearm_ret);
             ReconcileReport rep;
             Exec_Reconcile(rep);
@@ -462,7 +432,7 @@ inline bool PM_Step(const string symbol,
             res.rearms_executed++;
             ReconcileReport rep;
             Exec_Reconcile(rep);
-            // P0-5: Never trail on the stale pre-rearm snapshot (sl/tp are pre-rearm, often 0.0).
+            // Never trail on the stale pre-rearm snapshot (sl/tp are pre-rearm, often 0.0).
             skip_trail = true;
            }
          else
@@ -506,7 +476,6 @@ inline bool PM_Step(const string symbol,
             g_pm_tracks_rev++;
             res.trails_executed++;
             res.worked = true;
-            State_RecordSuccess();
             Kernel_Log("PM_TRAIL_MOVE", StringFormat("sym=%s ticket=%llu old_sl=%.5f new_sl=%.5f",
                        positions[i].symbol, positions[i].ticket, positions[i].sl, dec.new_sl));
             ReconcileReport rep;

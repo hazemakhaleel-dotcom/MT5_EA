@@ -144,15 +144,16 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
       int best = i;
       for(int j = i + 1; j < n; ++j)
         {
+         const int    sj = (int)TSB::Clamp((double)intents[order[j]].sig.strength_0_100, 0.0, 100.0);
+         const int    sb = (int)TSB::Clamp((double)intents[order[best]].sig.strength_0_100, 0.0, 100.0);
+         const double rj = (TSB::IsFinite(intents[order[j]].sizing.rr) ? intents[order[j]].sizing.rr : 0.0);
+         const double rb = (TSB::IsFinite(intents[order[best]].sizing.rr) ? intents[order[best]].sizing.rr : 0.0);
          bool better = false;
-         if(intents[order[j]].sig.strength_0_100 > intents[order[best]].sig.strength_0_100)
+         if(sj > sb)
             better = true;
-         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
-                 intents[order[j]].sizing.rr > intents[order[best]].sizing.rr + 1e-12)
+         else if(sj == sb && rj > rb + 1e-12)
             better = true;
-         else if(intents[order[j]].sig.strength_0_100 == intents[order[best]].sig.strength_0_100 &&
-                 MathAbs(intents[order[j]].sizing.rr - intents[order[best]].sizing.rr) <= 1e-12 &&
-                 order[j] < order[best])
+         else if(sj == sb && MathAbs(rj - rb) <= 1e-12 && order[j] < order[best])
             better = true;
 
          if(better)
