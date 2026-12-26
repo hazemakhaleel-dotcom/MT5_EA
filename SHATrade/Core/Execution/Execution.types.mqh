@@ -34,7 +34,6 @@ struct ExecPolicy
    int              retry_backoff_ms;
    int              fill_poll_ms;
    bool             allow_deferred_sl;
-   bool             non_blocking_poll;
 
    ExecPolicy()
      {
@@ -43,16 +42,15 @@ struct ExecPolicy
 
    void Reset()
      {
-      deviation_pts    = 10;
-      max_spread_pts   = 30.0;
-      distance_unit    = DU_Auto;
-      filling          = FP_FOK;
-      auto_filling     = true;
-      max_retries      = 3;
-      retry_backoff_ms = 200;
+      deviation_pts     = 10;
+      max_spread_pts    = 30.0;
+      distance_unit     = DU_Auto;
+      filling           = FP_FOK;
+      auto_filling      = true;
+      max_retries       = 3;
+      retry_backoff_ms  = 200;
       fill_poll_ms      = 2000;
       allow_deferred_sl = true;
-      non_blocking_poll = false;
      }
   };
 

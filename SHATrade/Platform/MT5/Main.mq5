@@ -22,7 +22,6 @@ void BuildAMPConfig(AMPFuturesConfig &amp)
    amp.server_to_ct_offset_min = INP_AMPServerToCTOffsetMin;
    amp.margin_safety_mult      = INP_AMPMarginSafetyMult;
    amp.min_margin_per_contract = INP_AMPMinMarginPerCtr;
-   amp.use_resting_limit_tp    = INP_AMPUseRestingLimitTP;
   }
 
 void BuildKernelConfig(KernelConfig &cfg)
@@ -83,15 +82,14 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.portfolio_allow_hedging         = INP_PortfolioAllowHedgingSymbol;
    cfg.enforce_single_strategy_netting = INP_PortfolioSingleStratNet;
 
-   cfg.exec_pol.deviation_pts    = INP_ExecMaxDeviationPts;
-   cfg.exec_pol.max_spread_pts   = INP_ExecMaxSpreadPts;
-   cfg.exec_pol.filling          = MT5_ToFillPolicy(INP_ExecPreferredFilling);
-   cfg.exec_pol.auto_filling     = INP_ExecAutoFilling;
-   cfg.exec_pol.max_retries      = INP_ExecMaxRetries;
-   cfg.exec_pol.retry_backoff_ms = INP_ExecRetryBackoffMs;
-   cfg.exec_pol.fill_poll_ms     = INP_ExecFillPollMs;
+   cfg.exec_pol.deviation_pts     = INP_ExecMaxDeviationPts;
+   cfg.exec_pol.max_spread_pts    = INP_ExecMaxSpreadPts;
+   cfg.exec_pol.filling           = MT5_ToFillPolicy(INP_ExecPreferredFilling);
+   cfg.exec_pol.auto_filling      = INP_ExecAutoFilling;
+   cfg.exec_pol.max_retries       = INP_ExecMaxRetries;
+   cfg.exec_pol.retry_backoff_ms  = INP_ExecRetryBackoffMs;
+   cfg.exec_pol.fill_poll_ms      = INP_ExecFillPollMs;
    cfg.exec_pol.allow_deferred_sl = INP_ExecAllowDeferredSL;
-   cfg.exec_pol.non_blocking_poll = INP_ExecNonBlockingPoll;
 
    cfg.pm_cfg.trail.mode                = INP_PMTrailMode;
    cfg.pm_cfg.trail.trigger_price_mode  = INP_PMTriggerPriceMode;
@@ -129,7 +127,7 @@ void ConfigureDefaultPlugins()
 
    MaxHoldConfig hold_cfg;
    hold_cfg.max_hold_bars = INP_ExitMaxHoldBars;
-   hold_cfg.owned_magic   = 0;
+   hold_cfg.owned_magic   = (INP_KernelFilterMagic ? TSB::MagicBase(INP_KernelMagicBase) : 0);
    g_exit_max_hold.Configure(hold_cfg);
   }
 
@@ -137,19 +135,11 @@ bool ValidateInputs()
   {
    if(MT5_ToTimeframe(INP_KernelTimeframe) == TF_INVALID)
       return(false);
-   if(!TSB::IsFinite(INP_RiskPerTradePct) || INP_RiskPerTradePct <= 0.0 || INP_RiskPerTradePct > 100.0)
-      return(false);
-   if(!TSB::IsFinite(INP_MinRiskReward) || INP_MinRiskReward < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_RiskMinStopPts) || INP_RiskMinStopPts < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_RiskMaxMarginPct) || INP_RiskMaxMarginPct < 0.0 || INP_RiskMaxMarginPct > 100.0)
-      return(false);
-   if(!TSB::IsFinite(INP_RiskMaxVolumeCap) || INP_RiskMaxVolumeCap < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_RiskRoundTurnCost) || INP_RiskRoundTurnCost < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_PortfolioMaxOpenRiskPct) || INP_PortfolioMaxOpenRiskPct < 0.0)
+   if(!(INP_RiskPerTradePct > 0.0 && INP_RiskPerTradePct <= 100.0) ||
+      !(INP_MinRiskReward >= 0.0) || !(INP_RiskMinStopPts >= 0.0) ||
+      !(INP_RiskMaxMarginPct >= 0.0 && INP_RiskMaxMarginPct <= 100.0) ||
+      !(INP_RiskMaxVolumeCap >= 0.0) || !(INP_RiskRoundTurnCost >= 0.0) ||
+      !(INP_PortfolioMaxOpenRiskPct >= 0.0))
       return(false);
    if(INP_KernelUseTimer && (INP_KernelTimerMs <= 0 || INP_KernelTimerMs > 60000))
       return(false);
@@ -162,51 +152,40 @@ bool ValidateInputs()
       return(false);
    if(INP_KernelMagicBase > (ULONG_MAX - TSB_MAGIC_SPAN))
       return(false);
-   if((INP_KernelFilterMagic || (INP_AMPEnable && INP_AMPUseRestingLimitTP)) && INP_KernelMagicBase == 0)
+   if(INP_KernelFilterMagic && INP_KernelMagicBase == 0)
       return(false);
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
       return(false);
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
-      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0)
+      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0 || INP_MarketMaxStaleSec < 0)
       return(false);
    if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
       INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
       return(false);
-   if(!TSB::IsFinite(INP_ExecMaxSpreadPts) || INP_ExecMaxSpreadPts < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_PMMaxSpreadForTrail) || INP_PMMaxSpreadForTrail < 0.0)
-      return(false);
-   if(!TSB::IsFinite(INP_StateMaxDailyDDPct) || INP_StateMaxDailyDDPct < 0.0 || INP_StateMaxDailyDDPct > 100.0)
-      return(false);
-   if(!TSB::IsFinite(INP_StateMaxTotalDDPct) || INP_StateMaxTotalDDPct < 0.0 || INP_StateMaxTotalDDPct > 100.0)
-      return(false);
-   if(INP_MarketMaxStaleSec < 0)
+   if(!(INP_ExecMaxSpreadPts >= 0.0) || !(INP_PMMaxSpreadForTrail >= 0.0) ||
+      !(INP_StateMaxDailyDDPct >= 0.0 && INP_StateMaxDailyDDPct <= 100.0) ||
+      !(INP_StateMaxTotalDDPct >= 0.0 && INP_StateMaxTotalDDPct <= 100.0))
       return(false);
    if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
       return(false);
-   if(!TSB::IsFinite(INP_EntryStopATRMult) || INP_EntryStopATRMult < 0.0 ||
-      (INP_EntryEnableEMA && INP_EntryStopATRMult <= 0.0))
+   if(!(INP_EntryStopATRMult >= 0.0) || (INP_EntryEnableEMA && !(INP_EntryStopATRMult > 0.0)) ||
+      !(INP_EntryTakeATRMult >= 0.0))
       return(false);
-   if(!TSB::IsFinite(INP_EntryTakeATRMult) || INP_EntryTakeATRMult < 0.0)
+   if(!(INP_PMBETriggerR >= 0.0) || !(INP_PMBEBufferPts >= 0.0) ||
+      !(INP_PMTrailFixedPts >= 0.0) || !(INP_PMTrailATRMult >= 0.0) ||
+      !(INP_PMTrailPercent >= 0.0) || !(INP_PMMinMovePoints >= 0.0))
       return(false);
-   if(!TSB::IsFinite(INP_PMBETriggerR) || INP_PMBETriggerR < 0.0 ||
-      !TSB::IsFinite(INP_PMBEBufferPts) || INP_PMBEBufferPts < 0.0 ||
-      !TSB::IsFinite(INP_PMTrailFixedPts) || INP_PMTrailFixedPts < 0.0 ||
-      !TSB::IsFinite(INP_PMTrailATRMult) || INP_PMTrailATRMult < 0.0 ||
-      !TSB::IsFinite(INP_PMTrailPercent) || INP_PMTrailPercent < 0.0 ||
-      !TSB::IsFinite(INP_PMMinMovePoints) || INP_PMMinMovePoints < 0.0)
+   if((INP_PMTrailMode == PM_TRAIL_FIXED && !(INP_PMTrailFixedPts > 0.0)) ||
+      (INP_PMTrailMode == PM_TRAIL_ATR && !(INP_PMTrailATRMult > 0.0)) ||
+      (INP_PMTrailMode == PM_TRAIL_PERCENT && !(INP_PMTrailPercent > 0.0)))
       return(false);
-   if((INP_PMTrailMode == PM_TRAIL_FIXED && INP_PMTrailFixedPts <= 0.0) ||
-      (INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRMult <= 0.0) ||
-      (INP_PMTrailMode == PM_TRAIL_PERCENT && INP_PMTrailPercent <= 0.0))
-      return(false);
-   if((INP_EntryEnableEMA || INP_ExitEnableEMACross) && (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
+   if((INP_EntryEnableEMA || INP_ExitEnableEMACross) &&
+      (INP_EntryFastEMA <= 0 || INP_EntrySlowEMA <= INP_EntryFastEMA || INP_EntryATRPeriod <= 0))
       return(false);
    if(INP_AMPEnable && (INP_AMPServerToCTOffsetMin < -840 || INP_AMPServerToCTOffsetMin > 840 ||
-      !TSB::IsFinite(INP_AMPMarginSafetyMult) || INP_AMPMarginSafetyMult < 1.0 ||
-      !TSB::IsFinite(INP_AMPMinMarginPerCtr) || INP_AMPMinMarginPerCtr < 0.0))
+      !(INP_AMPMarginSafetyMult >= 1.0) || !(INP_AMPMinMarginPerCtr >= 0.0)))
       return(false);
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff)
      {
@@ -215,6 +194,10 @@ bool ValidateInputs()
       if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
          return(false);
      }
+   KernelConfig vcfg;
+   BuildKernelConfig(vcfg);
+   if(!INP_AMPEnable && !Market_IsCutoffConfigValid(vcfg.market_cfg))
+      return(false);
    return(true);
   }
 
@@ -243,12 +226,14 @@ int OnInit()
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
       AMP_Unbind();
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
       AMP_Unbind();
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
 
@@ -256,6 +241,7 @@ int OnInit()
      {
       Signals_ClearAll();
       AMP_Unbind();
+      PlatformMT5_Unbind();
       return(INIT_FAILED);
      }
 
@@ -277,6 +263,7 @@ void OnDeinit(const int reason)
    Kernel_Deinit(reason);
    Signals_ClearAll();
    AMP_Unbind();
+   PlatformMT5_Unbind();
   }
 
 void OnTick()

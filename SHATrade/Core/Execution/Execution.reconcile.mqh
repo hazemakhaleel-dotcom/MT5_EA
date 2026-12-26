@@ -240,6 +240,9 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
         }
       else
         {
+         next[b].naked_audited = cache[idx].naked_audited;
+         if(next[b].sl > 0.0)
+            next[b].naked_audited = false;
          const bool sl_changed = (MathAbs(cache[idx].sl - broker[b].sl) > 1e-8);
          const bool tp_changed = (MathAbs(cache[idx].tp - broker[b].tp) > 1e-8);
          if(sl_changed || tp_changed)
@@ -369,7 +372,7 @@ inline void Exec_ReconcileOrdersDiff(OrderInfo &cache[],
       cache[i] = broker[i];
 
    rep.open_orders = b_count;
-   rep.healed      = (rep.error_count == 0);
+   rep.healed      = (rep.healed && rep.error_count == 0);
   }
 
 inline int Exec_GetCachedPositions(const string symbol_filter, PositionInfo &out[])
@@ -454,6 +457,13 @@ inline void Exec_SyncCachedSL(const ulong pkey, const double sl)
    const int idx = Exec_FindCachedPosIndex(g_oms_positions, pkey);
    if(idx >= 0 && sl > 0.0)
       g_oms_positions[idx].sl = sl;
+  }
+
+inline void Exec_MarkNakedAudited(const ulong pkey)
+  {
+   const int idx = Exec_FindCachedPosIndex(g_oms_positions, pkey);
+   if(idx >= 0)
+      g_oms_positions[idx].naked_audited = true;
   }
 
 // Stores deferred bracket metadata separately so no zeroed skeleton row enters g_oms_positions.

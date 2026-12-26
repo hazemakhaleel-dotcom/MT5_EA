@@ -13,6 +13,8 @@
 
 void OnStart()
   {
+   if(!RequireSafeTestEnv("Test_v42_Safety_MultiAsset_AMP"))
+      return;
    g_passed = 0;
    g_failed = 0;
    PlatformMT5_Bind();
@@ -172,8 +174,12 @@ void OnStart()
    real_d.magic = 900001; real_d.position_id = 55; real_d.volume = 1.0;
    Check(AMP_IsSyncCorrectionDeal(sync_d) && !AMP_IsSyncCorrectionDeal(real_d),
          "AMP_IsSyncCorrectionDeal filters CQG sync deals only");
-   Check(AMP_ParseTPTicket("AMP_TP|778899") == 778899 && AMP_ParseTPTicket("SHA|EMA") == 0,
-         "AMP_ParseTPTicket parses linked resting TP position key");
+   const RetInfo rr_chk = RetMakeReason(RC_RETRYABLE, 10012, RR_AmbiguousSend, "TIMEOUT");
+   Check(rr_chk.reason == RR_AmbiguousSend && Market_IsCutoffConfigValid(kcfg.market_cfg),
+         "RetMakeReason and Market_IsCutoffConfigValid work cleanly");
+   const string acct_key = StateStore_MakeKey("MES", 910000, Platform_GetAccountIdentity());
+   Check(StringFind(acct_key, "MES_910000") >= 0,
+         "Account-scoped StateStore_MakeKey formats cleanly");
 
    IPlatformAdapter *orig_amp_adapter = g_platform_adapter;
    AMP_Bind(amp);
@@ -183,6 +189,7 @@ void OnStart()
    Check(amp_bound_ok && amp_unbound_ok,
          "AMP_Bind wraps and AMP_Unbind restores underlying platform adapter");
 
+   PlatformMT5_Unbind();
    PrintFormat("Test_v42_Safety_MultiAsset_AMP SUMMARY: passed=%d failed=%d -> %s",
                g_passed, g_failed, (g_failed == 0 ? "PASS" : "FAIL"));
   }

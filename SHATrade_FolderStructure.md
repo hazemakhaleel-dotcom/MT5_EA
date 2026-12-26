@@ -49,32 +49,33 @@ SHATrade/
 │  │
 │  └─ Kernel/                          # Layer 5: platform-neutral control plane
 │     ├─ Kernel.types.mqh              # KernelConfig, KernelContext, Kernel_ApplyAssetClassProfile
-│     ├─ Kernel.stateio.mqh            # Dirty-gated state save/restore (rev counters, serialize count)
-│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 16-deal ring
+│     ├─ Kernel.stateio.mqh            # Dirty-gated account-scoped state save/restore + legacy migration
+│     └─ RuntimeKernel.mqh             # Thin Save/Load wrappers, zero-copy gates, RunCycle, 64-deal ring
 │
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
-│  │  └─ EMACrossStrategy.mqh          # Inlined EMACrossConfig; typed CBarDedupCache, CEMACrossStrategy
+│  │  └─ EMACrossStrategy.mqh          # Inlined EMACrossConfig; 128-slot CBarDedupCache, CEMACrossStrategy
 │  └─ Common/
-│     └─ MaxHoldExit.mqh               # MaxHoldConfig, CExitMaxHoldBars
+│     └─ MaxHoldExit.mqh               # MaxHoldConfig (owned_magic), CExitMaxHoldBars (weekend-aware)
 │
 ├─ Platform/                           # === BUCKET 2: PLATFORM-BOUND SHELLS ===
 │  └─ MT5/                             # Rewrite ONLY this folder for NinjaTrader / Python / etc.
 │     ├─ Brokers/
-│     │  └─ AMPFuturesBlock.mqh        # Optional AMP preset (*_min), lazy CanMutate, FindPos/MakeTPDefer
-│     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 93 MT5 inputs (6 "HH:MM" Market strings + 8 AMP inputs)
+│     │  └─ AMPFuturesBlock.mqh        # Optional Option A AMP block (178 LOC): CME preset, margin mult/floor, CQG deal filter
+│     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, RetReason, -1 sentinels, CLogSink, CStateStore
+│     ├─ Inputs.mqh                    # 91 MT5 inputs (live-safe defaults, 6 "HH:MM" Market strings + 7 AMP inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, parses HH:MM strings)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, ValidateInputs, parses HH:MM strings)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
 │  ├─ logs/                            # Runtime CSV logs (SHATrade_<run_id>.csv, gitignored)
-│  ├─ state/                           # Atomic state persistence (shatrade_<sym>_<magic>.dat)
+│  ├─ state/                           # Atomic account-scoped state persistence (shatrade_<sym>_<magic>_<acct>.dat)
 │  ├─ config/                          # Optional external configs
 │  └─ exports/                         # Optional tester exports
 │
-└─ Scripts/                            # MT5 assertion-based validation scripts (6 scripts, 150 checks)
+└─ Scripts/                            # MT5 demo/tester-safe validation scripts (6 scripts + TestHarness.mqh, 151 checks)
+   ├─ TestHarness.mqh
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
    ├─ Test_PM_Trailing.mq5
@@ -82,9 +83,14 @@ SHATrade/
    ├─ Test_E2E_Integration.mq5
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
-tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 6 scripts + 111 E2E + 11 BTs
-├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
+presets/                               # Live-safe MT5 .set presets (verified against Inputs.mqh in CI)
+├─ FX_Live_Safe.set                    # Paused-start FX live-safe preset
+└─ AMP_CME_MES_Live.set                # Paused-start CME MES + AMP Futures preset
+
+tests/                                 # Headless C++20 portability, E2E & realistic backtest runner (330 checks)
+├─ run_e2e_backtest.py                 # Static gate (43 MQL5 files) + DAG + preset parity + runner (438 LOC)
+├─ e2e_harness.cpp                     # 111 E2E stress/regression scenarios + 11 realistic backtests (5,388 LOC)
+├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/disk simulator (1,507 LOC)
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv
 ```
@@ -102,7 +108,7 @@ flowchart LR
     STRAT --> CORE_S["Core/Shared, MarketPlatform, Signals"]
     AMT5 --> PORT["Core/Platform + Core/Shared/TSB.persistence"]
     AMP --> PORT
-    AMP --> ST["Core/State"]
+    AMP --> KTYPES["Core/Kernel/Kernel.types"]
     K --> L4["Core/Portfolio & PositionManager (L4)"]
     K --> L3["Core/Signals, Risk & Execution (L3)"]
     L3 -. Risk cached meta .-> L2

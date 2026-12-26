@@ -115,31 +115,35 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
         }
      }
 
-   // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in dedup).
+   // Snapshot existing broker positions before sending (HEDGING & NETTING scale-in/reduction protection).
    PositionInfo pre_open[];
-   const int pre_count = Platform_GetOpenPositions(req.sig.symbol, 0, false, pre_open);
-   if(!Platform_LastReadOk())
+   int pre_count = 0;
+   if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, pre_open, pre_count))
      {
       report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_POS_READ_FAILED");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_POS_READ_FAILED", req.sig.symbol));
       return(report);
      }
 
-   // P0-2: Block entries on netting accounts when foreign-magic exposure exists on the symbol
+   // Block entries on netting accounts when foreign-magic exposure exists on the symbol
    // so EA volume cannot merge into an aggregate position invisible to magic-filtered Kill/PM.
-   if(mkt.account_mode != AM_Hedging && g_exec_filter_magic)
+   int net_existing_idx = -1;
+   if(mkt.account_mode != AM_Hedging)
      {
       for(int k = 0; k < pre_count; ++k)
         {
-         if(!TSB::IsOwnedMagic(pre_open[k].magic, g_exec_magic_base))
+         if(g_exec_filter_magic && !TSB::IsOwnedMagic(pre_open[k].magic, g_exec_magic_base))
            {
             report.ret = RetMake(RC_SKIPPED, 0, "FOREIGN_NETTING_EXPOSURE");
             Kernel_Log("KERNEL_WARN", StringFormat("sym=%s msg=FOREIGN_NETTING_EXPOSURE foreign_magic=%llu",
                        req.sig.symbol, pre_open[k].magic));
             return(report);
            }
+         if(net_existing_idx < 0)
+            net_existing_idx = k;
         }
      }
+
    ulong  pre_tickets[];
    ulong  pre_keys[];
    double pre_volumes[];
@@ -157,8 +161,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    if(is_pending)
      {
       OrderInfo pre_ord[];
-      const int pre_ord_count = Platform_GetOpenOrders(req.sig.symbol, 0, false, pre_ord);
-      if(!Platform_LastReadOk())
+      int pre_ord_count = 0;
+      if(!Platform_GetOpenOrdersChecked(req.sig.symbol, 0, false, pre_ord, pre_ord_count))
         {
          report.ret = RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "PRE_ORD_READ_FAILED");
          Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=PRE_ORD_READ_FAILED", req.sig.symbol));
@@ -196,6 +200,30 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
                           : TSB::NormalizePrice(is_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
       send.sl           = (defer_sl ? 0.0 : norm_sl);
       send.tp           = (defer_tp ? 0.0 : norm_tp);
+
+      // Netting SL/TP preservation: never let a partial reduction or scale-in wipe an existing position's SL/TP.
+      if(!is_pending && mkt.account_mode != AM_Hedging && net_existing_idx >= 0)
+        {
+         const PositionInfo ex = pre_open[net_existing_idx];
+         if(ex.is_long != is_long && req.lots < ex.volume - 1e-9)
+           {
+            send.sl = ex.sl;
+            send.tp = ex.tp;
+           }
+         else if(ex.is_long == is_long)
+           {
+            if(ex.sl > 0.0)
+              {
+               if(send.sl <= 0.0)
+                  send.sl = ex.sl;
+               else
+                  send.sl = (is_long ? MathMax(ex.sl, send.sl) : MathMin(ex.sl, send.sl));
+              }
+            if(send.tp <= 0.0 && ex.tp > 0.0)
+               send.tp = ex.tp;
+           }
+        }
+
       send.deviation    = Exec_DeviationToBrokerPoints(pol.deviation_pts, mkt.meta, pol.distance_unit);
       send.magic        = req.magic;
       send.comment      = req.comment;
@@ -211,9 +239,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
          break;
 
-      // P0-01: Ambiguous send (TIMEOUT=10012, CONNECTION=10031, or 0) must NEVER re-submit a 2nd risk-adding order.
+      // Ambiguous send (TIMEOUT/CONNECTION/0): NEVER re-submit a 2nd risk-adding order.
       // Poll broker state for delayed visibility; if still unconfirmed, exit with unknown_outcome=true.
-      if(report.raw_retcode == 10012 || report.raw_retcode == 10031 || report.raw_retcode == 0)
+      if(report.ret.reason == RR_AmbiguousSend)
         {
          had_ambiguous_send = true;
          if(Exec_PollAmbiguousRecovery(pol, max_attempts - attempt + 1, req, is_long, is_pending,
@@ -226,14 +254,8 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          break;
         }
 
-      // P2-02: In non-blocking mode allow 1 fresh-quote retry on REQUOTE(10004)/PRICE_CHANGED(10020);
-      // yield other retryable rejections (and repeated requotes) to Kernel_QueueRetrySignal without 0ms spin.
-      if(pol.non_blocking_poll &&
-         ((report.raw_retcode != 10004 && report.raw_retcode != 10020) || attempt >= 2))
-         break;
-
       // Definitive retryable rejection (e.g. REQUOTE/PRICE_CHANGED/BUSY): delay & check defensively before retry.
-      Exec_RetryDelay(attempt, pol.retry_backoff_ms, pol.non_blocking_poll);
+      Exec_RetryDelay(attempt, pol.retry_backoff_ms);
 
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
                                    norm_sl, norm_tp, norm_pending_px, mkt.meta.tick_size,
@@ -292,7 +314,12 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
    if(report.ret.code != RC_OK)
      {
       if(had_ambiguous_send)
+        {
          report.unknown_outcome = true;
+         Exec_MarkDirty();
+         if(!is_pending && has_bracket)
+            Exec_MarkUnverifiedBracket(req.sig.symbol, req.magic, is_long, norm_sl, norm_tp);
+        }
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s rc=%s err=%d attempts=%d unk=%d msg=%s",
                  req.sig.symbol, TSB::RCToString(report.ret.code), report.ret.last_error,
                  report.attempts, (report.unknown_outcome ? 1 : 0), report.ret.msg));

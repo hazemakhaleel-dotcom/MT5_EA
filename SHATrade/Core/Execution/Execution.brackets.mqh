@@ -17,7 +17,8 @@ inline BracketCheckResult Exec_CheckBracketGeometry(const bool is_long,
   {
    if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
       !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
-      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0 ||
+      !TSB::IsFinite(sl) || !TSB::IsFinite(tp))
       return(BRK_CHK_INVALID);
 
    const double min_dist = (double)MathMax(0, mkt.meta.stop_level_pts) * mkt.meta.point;
@@ -83,7 +84,11 @@ inline bool Exec_ValidatePendingOrder(const EntrySide side,
                                       const double tp,
                                       const MarketSnapshot &mkt)
   {
-   if(price <= 0.0 || mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+   if(!TSB::IsFinite(price) || price <= 0.0 ||
+      !TSB::IsFinite(sl) || !TSB::IsFinite(tp) ||
+      !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
       return(false);
    if(side != ES_Long && side != ES_Short)
       return(false);
@@ -136,14 +141,18 @@ inline bool Exec_ValidatePendingOrder(const EntrySide side,
   }
 
 // Returns true when existing SL/TP are outside FreezeLevel and safe to modify.
+// Pass check_tp=false on SL-only trailing moves so unchanged TP near FreezeLevel does not block SL tightening.
 inline bool Exec_ValidateModifyFreeze(const bool is_long,
                                       const double current_sl,
                                       const double current_tp,
-                                      const MarketSnapshot &mkt)
+                                      const MarketSnapshot &mkt,
+                                      const bool check_tp = true)
   {
    if(mkt.meta.freeze_level_pts <= 0)
       return(true);
-   if(mkt.meta.point <= 0.0 || mkt.bid <= 0.0 || mkt.ask <= 0.0)
+   if(!TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0 ||
+      !TSB::IsFinite(mkt.bid) || mkt.bid <= 0.0 ||
+      !TSB::IsFinite(mkt.ask) || mkt.ask <= 0.0)
       return(false);
 
    const double freeze_dist = (double)mkt.meta.freeze_level_pts * mkt.meta.point;
@@ -153,14 +162,14 @@ inline bool Exec_ValidateModifyFreeze(const bool is_long,
      {
       if(current_sl > 0.0 && ((mkt.bid - current_sl) + eps) < freeze_dist)
          return(false);
-      if(current_tp > 0.0 && ((current_tp - mkt.bid) + eps) < freeze_dist)
+      if(check_tp && current_tp > 0.0 && ((current_tp - mkt.bid) + eps) < freeze_dist)
          return(false);
      }
    else
      {
       if(current_sl > 0.0 && ((current_sl - mkt.ask) + eps) < freeze_dist)
          return(false);
-      if(current_tp > 0.0 && ((mkt.ask - current_tp) + eps) < freeze_dist)
+      if(check_tp && current_tp > 0.0 && ((mkt.ask - current_tp) + eps) < freeze_dist)
          return(false);
      }
 

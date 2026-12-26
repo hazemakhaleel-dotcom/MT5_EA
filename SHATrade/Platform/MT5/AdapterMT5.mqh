@@ -41,6 +41,29 @@ inline RC MT5_ClassifyRetcode(const uint retcode)
      }
   }
 
+inline RetReason MT5_ClassifyReason(const uint retcode)
+  {
+   switch(retcode)
+     {
+      case 0:
+      case TRADE_RETCODE_TIMEOUT:
+      case TRADE_RETCODE_CONNECTION:
+         return(RR_AmbiguousSend);
+      case TRADE_RETCODE_POSITION_CLOSED:
+         return(RR_PositionClosed);
+      case TRADE_RETCODE_NO_CHANGES:
+         return(RR_NoChanges);
+      case TRADE_RETCODE_MARKET_CLOSED:
+         return(RR_MarketClosed);
+      case TRADE_RETCODE_INVALID_STOPS:
+         return(RR_InvalidStops);
+      case TRADE_RETCODE_NO_MONEY:
+         return(RR_NoMoney);
+      default:
+         return(RR_None);
+     }
+  }
+
 inline Timeframe MT5_ToTimeframe(const ENUM_TIMEFRAMES tf)
   {
    switch(tf)
@@ -244,6 +267,11 @@ inline int MT5_BuildFillCandidates(const string symbol,
       return(count);
      }
 
+   const long modes = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+   const bool allow_fok    = (modes == 0 || (modes & SYMBOL_FILLING_FOK) != 0);
+   const bool allow_ioc    = (modes == 0 || (modes & SYMBOL_FILLING_IOC) != 0);
+   const bool allow_return = (is_pending || exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE);
+
    const ENUM_ORDER_TYPE_FILLING primary = is_pending
       ? ORDER_FILLING_RETURN
       : MT5_ResolveFillingWithMode(symbol, preferred, true, exec_mode);
@@ -256,10 +284,13 @@ inline int MT5_BuildFillCandidates(const string symbol,
          cands[count++] = alt;
      }
 
-   const bool allow_return = (is_pending || exec_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE);
    const ENUM_ORDER_TYPE_FILLING fallbacks[3] = { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
    for(int fi = 0; fi < 3 && count < 3; ++fi)
      {
+      if(fallbacks[fi] == ORDER_FILLING_FOK && !allow_fok)
+         continue;
+      if(fallbacks[fi] == ORDER_FILLING_IOC && !allow_ioc)
+         continue;
       if(fallbacks[fi] == ORDER_FILLING_RETURN && !allow_return)
          continue;
       bool exists = false;
@@ -359,7 +390,6 @@ private:
    string m_sess_sym;
    long   m_sess_min_key;
    bool   m_sess_open;
-   bool   m_last_read_ok;
 
    void ConvertRatesToBars(const MqlRates &raw[], const int count, Bar &bars[])
      {
@@ -388,7 +418,6 @@ public:
       m_sess_sym     = "";
       m_sess_min_key = -1;
       m_sess_open    = false;
-      m_last_read_ok = true;
      }
 
    bool GetSymbolMeta(const string symbol, SymbolMeta &out)
@@ -466,7 +495,7 @@ public:
       out.time  = tick.time;
       out.bid   = tick.bid;
       out.ask   = tick.ask;
-      out.last  = tick.last;
+      out.last  = (TSB::IsFinite(tick.last) && tick.last > 0.0 ? tick.last : 0.0);
       out.valid = true;
       return(true);
      }
@@ -475,12 +504,14 @@ public:
      {
       ArrayResize(bars, 0);
       if(symbol == "" || tf == TF_INVALID || count <= 0)
-         return(0);
+         return(-1);
 
       MqlRates raw[];
       ResetLastError();
       const int copied = CopyRates(symbol, MT5_FromTimeframe(tf), 0, count, raw);
-      if(copied <= 0)
+      if(copied < 0)
+         return(-1);
+      if(copied == 0)
          return(0);
       ArraySetAsSeries(raw, true);
       ConvertRatesToBars(raw, copied, bars);
@@ -605,13 +636,13 @@ public:
       margin_free = 0.0;
       ResetLastError();
       equity = AccountInfoDouble(ACCOUNT_EQUITY);
-      if(GetLastError() != 0)
+      if(GetLastError() != 0 || !TSB::IsFinite(equity))
          return(false);
       balance = AccountInfoDouble(ACCOUNT_BALANCE);
-      if(GetLastError() != 0)
+      if(GetLastError() != 0 || !TSB::IsFinite(balance))
          return(false);
       margin_free = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-      if(GetLastError() != 0)
+      if(GetLastError() != 0 || !TSB::IsFinite(margin_free))
          return(false);
       return(true);
      }
@@ -624,6 +655,15 @@ public:
       if(mode == ACCOUNT_MARGIN_MODE_EXCHANGE)
          return(AM_Exchange);
       return(AM_Netting);
+     }
+
+   string GetAccountIdentity()
+     {
+      const string srv   = AccountInfoString(ACCOUNT_SERVER);
+      const long   login = AccountInfoInteger(ACCOUNT_LOGIN);
+      if(srv == "" && login <= 0)
+         return("DEFAULT");
+      return(StringFormat("%s_%lld", (srv == "" ? "SRV" : srv), login));
      }
 
    bool IsConnected()
@@ -724,6 +764,16 @@ public:
          return(out.ret);
         }
 
+      const ENUM_SYMBOL_TRADE_MODE trade_mode =
+         (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(req.symbol, SYMBOL_TRADE_MODE);
+      if(trade_mode == SYMBOL_TRADE_MODE_DISABLED || trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY ||
+         (trade_mode == SYMBOL_TRADE_MODE_LONGONLY && req.side != ES_Long) ||
+         (trade_mode == SYMBOL_TRADE_MODE_SHORTONLY && req.side != ES_Short))
+        {
+         out.ret = RetMake(RC_FATAL, 0, "SYMBOL_TRADE_MODE_RESTRICTED");
+         return(out.ret);
+        }
+
       m_trade.SetExpertMagicNumber(req.magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, req.deviation));
 
@@ -788,7 +838,7 @@ public:
         }
 
       const RC rc = MT5_ClassifyRetcode(retcode);
-      out.ret = RetMake(rc, (int)retcode, m_trade.ResultRetcodeDescription());
+      out.ret = RetMakeReason(rc, (int)retcode, MT5_ClassifyReason(retcode), m_trade.ResultRetcodeDescription());
 
       if(rc == RC_OK)
         {
@@ -816,9 +866,15 @@ public:
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
       if(IsStopped())
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
+      if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0)
+         return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
       if(!PositionSelectByTicket(ticket))
-         return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
+         return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
+
+      const string sym = PositionGetString(POSITION_SYMBOL);
+      if(sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMake(RC_FATAL, 0, "SYMBOL_TRADE_MODE_DISABLED"));
 
       m_trade.SetExpertMagicNumber((ulong)PositionGetInteger(POSITION_MAGIC));
       ResetLastError();
@@ -828,7 +884,7 @@ public:
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_MODIFY_LOCAL_FAIL"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
+      return(RetMakeReason(MT5_ClassifyRetcode(retcode), (int)retcode, MT5_ClassifyReason(retcode), m_trade.ResultRetcodeDescription()));
      }
 
    RetInfo ClosePosition(const ulong ticket, const int deviation_pts)
@@ -839,10 +895,12 @@ public:
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
 
       if(!PositionSelectByTicket(ticket))
-         return(RetMake(RC_SKIPPED, 0, "POSITION_ALREADY_CLOSED"));
+         return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
 
       const string sym       = PositionGetString(POSITION_SYMBOL);
       const ulong  pos_magic = (ulong)PositionGetInteger(POSITION_MAGIC);
+      if(sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMake(RC_FATAL, 0, "SYMBOL_TRADE_MODE_DISABLED"));
 
       m_trade.SetExpertMagicNumber(pos_magic);
       m_trade.SetDeviationInPoints((ulong)MathMax(0, deviation_pts));
@@ -868,9 +926,9 @@ public:
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "POSITION_CLOSE_LOCAL_FAIL"));
       if(retcode == TRADE_RETCODE_POSITION_CLOSED)
-         return(RetMake(RC_SKIPPED, (int)retcode, "POSITION_ALREADY_CLOSED"));
+         return(RetMakeReason(RC_SKIPPED, (int)retcode, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
+      return(RetMakeReason(MT5_ClassifyRetcode(retcode), (int)retcode, MT5_ClassifyReason(retcode), m_trade.ResultRetcodeDescription()));
      }
 
    RetInfo CancelOrder(const ulong ticket)
@@ -881,7 +939,11 @@ public:
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
 
       if(!OrderSelect(ticket))
-         return(RetMake(RC_SKIPPED, 0, "ORDER_NOT_FOUND"));
+         return(RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND"));
+
+      const string sym = OrderGetString(ORDER_SYMBOL);
+      if(sym != "" && (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED)
+         return(RetMake(RC_FATAL, 0, "SYMBOL_TRADE_MODE_DISABLED"));
 
       m_trade.SetExpertMagicNumber((ulong)OrderGetInteger(ORDER_MAGIC));
       ResetLastError();
@@ -891,125 +953,145 @@ public:
       if(retcode == 0 && !sent)
          return(RetMake(RC_FATAL, GetLastError(), "ORDER_DELETE_LOCAL_FAIL"));
 
-      return(RetMake(MT5_ClassifyRetcode(retcode), (int)retcode, m_trade.ResultRetcodeDescription()));
+      return(RetMakeReason(MT5_ClassifyRetcode(retcode), (int)retcode, MT5_ClassifyReason(retcode), m_trade.ResultRetcodeDescription()));
      }
 
    int GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[])
      {
-      m_last_read_ok = true;
       if(!IsConnected())
         {
-         m_last_read_ok = false;
          if(ArraySize(out) != 0)
             ArrayResize(out, 0);
-         return(0);
+         return(-1);
         }
-      const int total = PositionsTotal();
-      if(total <= 0)
-        {
-         if(ArraySize(out) != 0)
-            ArrayResize(out, 0);
-         return(0);
-        }
-      ArrayResize(out, total);
-      int count = 0;
 
-      for(int i = 0; i < total; ++i)
+      for(int pass = 0; pass < 2; ++pass)
         {
-         const ulong ticket = PositionGetTicket(i);
-         if(ticket == 0)
+         const int total = PositionsTotal();
+         if(total <= 0)
            {
-            m_last_read_ok = false;
-            continue;
+            if(ArraySize(out) != 0)
+               ArrayResize(out, 0);
+            return(0);
+           }
+         ArrayResize(out, total);
+         int  count = 0;
+         bool snap_ok = true;
+
+         for(int i = 0; i < total; ++i)
+           {
+            const ulong ticket = PositionGetTicket(i);
+            if(ticket == 0)
+              {
+               snap_ok = false;
+               break;
+              }
+
+            const string sym = PositionGetString(POSITION_SYMBOL);
+            if(symbol_filter != "" && sym != symbol_filter)
+               continue;
+
+            const ulong magic = (ulong)PositionGetInteger(POSITION_MAGIC);
+            if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
+               continue;
+
+            out[count].Reset();
+            out[count].ticket      = ticket;
+            const ulong pid        = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+            out[count].position_id = (pid > 0 ? pid : ticket);
+            out[count].symbol      = sym;
+            out[count].is_long     = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+            out[count].volume      = PositionGetDouble(POSITION_VOLUME);
+            out[count].open_price  = PositionGetDouble(POSITION_PRICE_OPEN);
+            out[count].sl          = PositionGetDouble(POSITION_SL);
+            out[count].tp          = PositionGetDouble(POSITION_TP);
+            out[count].profit      = PositionGetDouble(POSITION_PROFIT);
+            out[count].swap        = PositionGetDouble(POSITION_SWAP);
+            out[count].open_time   = (datetime)PositionGetInteger(POSITION_TIME);
+            out[count].magic       = magic;
+            out[count].comment     = PositionGetString(POSITION_COMMENT);
+            count++;
            }
 
-         const string sym = PositionGetString(POSITION_SYMBOL);
-         if(symbol_filter != "" && sym != symbol_filter)
-            continue;
-
-         const ulong magic = (ulong)PositionGetInteger(POSITION_MAGIC);
-         if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
-            continue;
-
-         out[count].Reset();
-         out[count].ticket      = ticket;
-         const ulong pid        = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
-         out[count].position_id = (pid > 0 ? pid : ticket);
-         out[count].symbol      = sym;
-         out[count].is_long     = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
-         out[count].volume      = PositionGetDouble(POSITION_VOLUME);
-         out[count].open_price  = PositionGetDouble(POSITION_PRICE_OPEN);
-         out[count].sl          = PositionGetDouble(POSITION_SL);
-         out[count].tp          = PositionGetDouble(POSITION_TP);
-         out[count].profit      = PositionGetDouble(POSITION_PROFIT);
-         out[count].swap        = PositionGetDouble(POSITION_SWAP);
-         out[count].open_time   = (datetime)PositionGetInteger(POSITION_TIME);
-         out[count].magic       = magic;
-         out[count].comment     = PositionGetString(POSITION_COMMENT);
-         count++;
+         if(snap_ok)
+           {
+            ArrayResize(out, count);
+            return(count);
+           }
         }
-      ArrayResize(out, count);
-      return(count);
+
+      ArrayResize(out, 0);
+      return(-1);
      }
 
    int GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
      {
-      m_last_read_ok = true;
       if(!IsConnected())
         {
-         m_last_read_ok = false;
          if(ArraySize(out) != 0)
             ArrayResize(out, 0);
-         return(0);
+         return(-1);
         }
-      const int total = OrdersTotal();
-      if(total <= 0)
-        {
-         if(ArraySize(out) != 0)
-            ArrayResize(out, 0);
-         return(0);
-        }
-      ArrayResize(out, total);
-      int count = 0;
 
-      for(int i = 0; i < total; ++i)
+      for(int pass = 0; pass < 2; ++pass)
         {
-         const ulong ticket = OrderGetTicket(i);
-         if(ticket == 0)
+         const int total = OrdersTotal();
+         if(total <= 0)
            {
-            m_last_read_ok = false;
-            continue;
+            if(ArraySize(out) != 0)
+               ArrayResize(out, 0);
+            return(0);
+           }
+         ArrayResize(out, total);
+         int  count = 0;
+         bool snap_ok = true;
+
+         for(int i = 0; i < total; ++i)
+           {
+            const ulong ticket = OrderGetTicket(i);
+            if(ticket == 0)
+              {
+               snap_ok = false;
+               break;
+              }
+
+            const string sym = OrderGetString(ORDER_SYMBOL);
+            if(symbol_filter != "" && sym != symbol_filter)
+               continue;
+
+            const ulong magic = (ulong)OrderGetInteger(ORDER_MAGIC);
+            if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
+               continue;
+
+            EntrySide side = ES_None;
+            OrderKind kind = OK_Market;
+            MT5_FromOrderType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE), side, kind);
+
+            out[count].Reset();
+            out[count].ticket     = ticket;
+            out[count].symbol     = sym;
+            out[count].side       = side;
+            out[count].kind       = kind;
+            out[count].volume     = OrderGetDouble(ORDER_VOLUME_CURRENT);
+            out[count].price_open = OrderGetDouble(ORDER_PRICE_OPEN);
+            out[count].sl         = OrderGetDouble(ORDER_SL);
+            out[count].tp         = OrderGetDouble(ORDER_TP);
+            out[count].setup_time = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
+            out[count].expiration = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
+            out[count].magic      = magic;
+            out[count].comment    = OrderGetString(ORDER_COMMENT);
+            count++;
            }
 
-         const string sym = OrderGetString(ORDER_SYMBOL);
-         if(symbol_filter != "" && sym != symbol_filter)
-            continue;
-
-         const ulong magic = (ulong)OrderGetInteger(ORDER_MAGIC);
-         if(filter_magic && !TSB::IsOwnedMagic(magic, magic_base))
-            continue;
-
-         EntrySide side = ES_None;
-         OrderKind kind = OK_Market;
-         MT5_FromOrderType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE), side, kind);
-
-         out[count].Reset();
-         out[count].ticket     = ticket;
-         out[count].symbol     = sym;
-         out[count].side       = side;
-         out[count].kind       = kind;
-         out[count].volume     = OrderGetDouble(ORDER_VOLUME_CURRENT);
-         out[count].price_open = OrderGetDouble(ORDER_PRICE_OPEN);
-         out[count].sl         = OrderGetDouble(ORDER_SL);
-         out[count].tp         = OrderGetDouble(ORDER_TP);
-         out[count].setup_time = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
-         out[count].expiration = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
-         out[count].magic      = magic;
-         out[count].comment    = OrderGetString(ORDER_COMMENT);
-         count++;
+         if(snap_ok)
+           {
+            ArrayResize(out, count);
+            return(count);
+           }
         }
-      ArrayResize(out, count);
-      return(count);
+
+      ArrayResize(out, 0);
+      return(-1);
      }
 
    bool GetPositionOpenMagic(const ulong position_id, ulong &magic_out)
@@ -1030,6 +1112,9 @@ public:
         {
          const ulong deal_ticket = HistoryDealGetTicket(i);
          if(deal_ticket == 0)
+            continue;
+         const long dtype = HistoryDealGetInteger(deal_ticket, DEAL_TYPE);
+         if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL)
             continue;
          const ulong magic = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_MAGIC);
          const ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal_ticket, DEAL_ENTRY);
@@ -1083,11 +1168,6 @@ public:
    int GetLastErrorCode()
      {
       return(GetLastError());
-     }
-
-   bool LastReadOk()
-     {
-      return(m_last_read_ok);
      }
   };
 
@@ -1165,6 +1245,14 @@ inline void PlatformMT5_Bind()
    Platform_SetAdapter(GetPointer(g_mt5_adapter));
    Logger_SetSink(GetPointer(g_mt5_log_sink));
    StateStore_Set(GetPointer(g_mt5_state_store));
+  }
+
+inline void PlatformMT5_Unbind()
+  {
+   Platform_ClearAdapter();
+   Logger_ClearSink();
+   StateStore_Clear();
+   g_mt5_adapter.ResetCaches();
   }
 
 #endif // PLATFORM_MT5_ADAPTER_MQH

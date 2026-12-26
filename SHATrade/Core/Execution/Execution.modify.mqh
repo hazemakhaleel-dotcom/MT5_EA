@@ -17,9 +17,9 @@
 
 static ExecPolicy g_exec_policy;
 
-inline void Exec_RetryDelay(const int attempt, const int base_ms, const bool non_blocking = false)
+inline void Exec_RetryDelay(const int attempt, const int base_ms)
   {
-   if(non_blocking || base_ms <= 0)
+   if(base_ms <= 0)
       return;
    const int mult = (attempt > 0 ? attempt : 1);
    Platform_SleepMs((uint)(base_ms * mult));
@@ -52,13 +52,13 @@ inline bool Exec_IsStrictlyRiskReducingSL(const ulong ticket,
    if(ticket == 0 || !TSB::IsFinite(norm_sl) || norm_sl <= 0.0 || !TSB::IsFinite(norm_tp) || norm_tp < 0.0)
       return(false);
    PositionInfo live[];
-   const int nl = Platform_GetOpenPositions(symbol, 0, false, live);
-   if(!Platform_LastReadOk())
+   int nl = 0;
+   if(!Platform_GetOpenPositionsChecked(symbol, 0, false, live, nl))
       return(false);
-   bool   found   = false;
-   bool   is_long = false;
-   double cur_sl  = 0.0;
-   double cur_tp  = 0.0;
+   bool   found    = false;
+   bool   is_long  = false;
+   double cur_sl   = 0.0;
+   double cur_tp   = 0.0;
    string live_sym = symbol;
    for(int k = 0; k < nl; ++k)
      {
@@ -101,6 +101,30 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
    if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0 || (sl <= 0.0 && tp <= 0.0))
       return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
 
+   // Resolve live ticket if caller passed position_id after a netting ticket mutation.
+   ulong live_ticket = ticket;
+   const int cidx = Exec_FindCachedPosIndex(g_oms_positions, ticket);
+   if(cidx >= 0 && g_oms_positions[cidx].ticket > 0)
+     {
+      live_ticket = g_oms_positions[cidx].ticket;
+     }
+   else
+     {
+      PositionInfo live_pos[];
+      int nl = 0;
+      if(Platform_GetOpenPositionsChecked(symbol, 0, false, live_pos, nl))
+        {
+         for(int k = 0; k < nl; ++k)
+           {
+            if(live_pos[k].ticket == ticket || TSB::PositionKey(live_pos[k]) == ticket)
+              {
+               live_ticket = live_pos[k].ticket;
+               break;
+              }
+           }
+        }
+     }
+
    double norm_sl = sl;
    double norm_tp = tp;
    SymbolMeta meta;
@@ -122,20 +146,20 @@ inline RetInfo Exec_AttachOrModify(const ulong ticket,
         {
          if(!risk_reducing_only)
             return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_ACTIVE"));
-         if(!Exec_IsStrictlyRiskReducingSL(ticket, symbol, norm_sl, norm_tp))
+         if(!Exec_IsStrictlyRiskReducingSL(live_ticket, symbol, norm_sl, norm_tp))
             return(RetMake(RC_KILL_ACTIVE, 0, "REJECTED_KILL_NON_REDUCING"));
         }
 
-      last = Platform_ModifyPosition(ticket, norm_sl, norm_tp);
+      last = Platform_ModifyPosition(live_ticket, norm_sl, norm_tp);
       if(last.code == RC_OK || last.code == RC_SKIPPED)
         {
          if(last.code == RC_OK)
             Exec_MarkDirty();
          return(last);
         }
-      if(last.code != RC_RETRYABLE || g_exec_policy.non_blocking_poll || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
-      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms, g_exec_policy.non_blocking_poll);
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }
    return(last);
   }
@@ -153,8 +177,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    bool   orig_is_long  = false;
    bool   has_orig_side = false;
    PositionInfo pre_pos[];
-   const int npre = Platform_GetOpenPositions(symbol, 0, false, pre_pos);
-   if(Platform_LastReadOk())
+   int npre = 0;
+   if(Platform_GetOpenPositionsChecked(symbol, 0, false, pre_pos, npre))
      {
       for(int k = 0; k < npre; ++k)
         {
@@ -191,44 +215,31 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    RetInfo last;
 
    bool had_retryable_close = false;
+   PositionInfo rem[];
    for(int attempt = 1; attempt <= max_attempts; ++attempt)
      {
       last = Platform_ClosePosition(live_ticket, dev);
       if(last.code == RC_OK)
         {
          Exec_MarkDirty();
-         // P0/P1-6 + P2-02: In non-blocking mode do 1 immediate probe (0ms sleep) and yield CLOSE_SETTLING_ASYNC;
-         // in synchronous mode poll up to fill_poll_ms stability window before declaring partial close.
-         bool   still_open     = false;
-         bool   settle_disconn = false;
-         double last_rem_vol   = -1.0;
-         const ulong base_window_ms = (g_exec_policy.non_blocking_poll
-                                       ? 0
-                                       : (g_exec_policy.fill_poll_ms > 0 ? (ulong)g_exec_policy.fill_poll_ms : 0));
-         const ulong hard_cap_ms    = (base_window_ms > 0
-                                       ? MathMin((ulong)20000, MathMax(base_window_ms * 2, (ulong)10000))
+         // Bounded short poll for synchronous OrderSend settlement visibility before retrying partial remainder.
+         bool still_open     = false;
+         bool settle_disconn = false;
+         const ulong poll_window_ms = (g_exec_policy.fill_poll_ms > 0
+                                       ? MathMin((ulong)2000, (ulong)g_exec_policy.fill_poll_ms)
                                        : 0);
-         const int max_settle_polls = (hard_cap_ms > 0
-                                       ? MathMax(4, MathMin(401, (int)((hard_cap_ms + 49) / 50) + 1))
-                                       : 1);
-         const ulong settle_origin_ms = Platform_GetTickCountMs();
-         ulong       stable_start_ms  = settle_origin_ms;
-         PositionInfo rem[];
-         for(int sp = 0; sp < max_settle_polls; ++sp)
+         const int max_polls = (poll_window_ms > 0 ? MathMax(2, (int)((poll_window_ms + 99) / 100) + 1) : 1);
+         const ulong origin_ms = Platform_GetTickCountMs();
+
+         for(int sp = 0; sp < max_polls; ++sp)
            {
-            if(!Platform_IsConnected())
-              {
-               settle_disconn = true;
-               break;
-              }
-            const int nr = Platform_GetOpenPositions(symbol, 0, false, rem);
-            if(!Platform_LastReadOk())
+            int nr = 0;
+            if(!Platform_IsConnected() || !Platform_GetOpenPositionsChecked(symbol, 0, false, rem, nr))
               {
                settle_disconn = true;
                break;
               }
             still_open = false;
-            double rem_vol = 0.0;
             for(int k = 0; k < nr; ++k)
               {
                if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
@@ -236,7 +247,6 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                  {
                   still_open  = true;
                   live_ticket = rem[k].ticket;
-                  rem_vol     = rem[k].volume;
                   break;
                  }
               }
@@ -249,48 +259,36 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                  }
                return(last);
               }
-            const ulong now_ms = Platform_GetTickCountMs();
-            if(last_rem_vol > 0.0 && MathAbs(rem_vol - last_rem_vol) > 1e-9)
-               stable_start_ms = now_ms; // Volume actively changing (close or scale-in): extend stability window.
-            last_rem_vol = rem_vol;
-            if(sp + 1 >= max_settle_polls || base_window_ms == 0)
+            if(sp + 1 >= max_polls || poll_window_ms == 0)
                break;
-            const ulong total_elapsed  = now_ms - settle_origin_ms;
-            const ulong stable_elapsed = now_ms - stable_start_ms;
-            if(total_elapsed >= hard_cap_ms || stable_elapsed >= base_window_ms)
+            const ulong elapsed = Platform_GetTickCountMs() - origin_ms;
+            if(elapsed >= poll_window_ms)
                break;
-            const ulong rem_total  = hard_cap_ms - total_elapsed;
-            const ulong rem_stable = base_window_ms - stable_elapsed;
-            const ulong rem_ms     = MathMin(rem_total, rem_stable);
-            const ulong raw_step   = (total_elapsed < 500 ? (ulong)50 : (ulong)100);
-            const uint  step_ms    = (uint)MathMin(raw_step, rem_ms);
+            const uint step_ms = (uint)MathMin((ulong)(elapsed < 300 ? 50 : 100), poll_window_ms - elapsed);
             if(step_ms > 0)
                Platform_SleepMs(step_ms);
            }
+
          if(settle_disconn)
            {
             had_retryable_close = true;
             last = RetMake(RC_RETRYABLE, 0, "CLOSE_DISCONNECTED");
-            if(g_exec_policy.non_blocking_poll || attempt >= max_attempts)
+            if(attempt >= max_attempts)
                return(last);
-            Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms, g_exec_policy.non_blocking_poll);
+            Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
             continue;
            }
-
-         if(g_exec_policy.non_blocking_poll)
-            return(RetMake(RC_RETRYABLE, 0, "CLOSE_SETTLING_ASYNC"));
 
          had_retryable_close = true;
          last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
          if(attempt >= max_attempts)
             return(RetMake(RC_FATAL, 0, "PARTIAL_CLOSE_INCOMPLETE"));
-         Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms, g_exec_policy.non_blocking_poll);
+         Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
          continue;
         }
       if(last.code == RC_SKIPPED)
         {
-         // P1-19: If a prior close attempt timed out/retried and position is now gone, treat as recovered OK.
-         if(had_retryable_close && last.msg == "POSITION_ALREADY_CLOSED")
+         if(had_retryable_close && (last.reason == RR_PositionClosed || last.msg == "POSITION_ALREADY_CLOSED"))
            {
             Exec_MarkDirty();
             return(RetOk("CLOSE_RECOVERED"));
@@ -299,18 +297,32 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
         }
       if(last.code == RC_RETRYABLE)
          had_retryable_close = true;
-      if(last.code != RC_RETRYABLE || g_exec_policy.non_blocking_poll || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
-      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms, g_exec_policy.non_blocking_poll);
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }
    return(last);
   }
 
-// Risk-reducing operation: ALWAYS allowed even when Kill is active.
+// Risk-reducing operation: ALWAYS allowed even when Kill is active; verifies ownership when filter_magic is active.
 inline RetInfo Exec_CancelOrder(const ulong ticket)
   {
    if(ticket == 0)
       return(RetMake(RC_FATAL, 0, "INVALID_ORDER_TICKET"));
+
+   if(g_exec_filter_magic && g_exec_magic_base > 0 && Exec_FindBrokerOrderIndex(g_oms_orders, ticket) < 0)
+     {
+      OrderInfo live_ord[];
+      int no = 0;
+      if(Platform_GetOpenOrdersChecked("", 0, false, live_ord, no))
+        {
+         for(int i = 0; i < no; ++i)
+           {
+            if(live_ord[i].ticket == ticket && !TSB::IsOwnedMagic(live_ord[i].magic, g_exec_magic_base))
+               return(RetMake(RC_SKIPPED, 0, "FOREIGN_ORDER"));
+           }
+        }
+     }
 
    const int max_attempts = MathMax(1, g_exec_policy.max_retries + 1);
    RetInfo last;
@@ -324,9 +336,9 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
             Exec_MarkDirty();
          return(last);
         }
-      if(last.code != RC_RETRYABLE || g_exec_policy.non_blocking_poll || attempt >= max_attempts)
+      if(last.code != RC_RETRYABLE || attempt >= max_attempts)
          break;
-      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms, g_exec_policy.non_blocking_poll);
+      Exec_RetryDelay(attempt, g_exec_policy.retry_backoff_ms);
      }
    return(last);
   }
@@ -356,11 +368,11 @@ inline bool Exec_Reconcile(ReconcileReport &out,
    g_oms_logged_disconnect = false;
 
    PositionInfo broker_pos[];
-   Platform_GetOpenPositions(symbol_filter, magic_base, filter_magic, broker_pos);
-   const bool pos_read_ok = Platform_LastReadOk();
+   int bp_cnt = 0;
+   const bool pos_read_ok = Platform_GetOpenPositionsChecked(symbol_filter, magic_base, filter_magic, broker_pos, bp_cnt);
    OrderInfo broker_ord[];
-   Platform_GetOpenOrders(symbol_filter, magic_base, filter_magic, broker_ord);
-   const bool ord_read_ok = Platform_LastReadOk();
+   int bo_cnt = 0;
+   const bool ord_read_ok = Platform_GetOpenOrdersChecked(symbol_filter, magic_base, filter_magic, broker_ord, bo_cnt);
    if(!pos_read_ok || !ord_read_ok)
      {
       out.open_positions = ArraySize(g_oms_positions);
@@ -373,7 +385,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
       return(false);
      }
 
-   if(ArraySize(broker_pos) == 0 && ArraySize(broker_ord) == 0 &&
+   if(bp_cnt == 0 && bo_cnt == 0 &&
       ArraySize(g_oms_positions) == 0 && ArraySize(g_oms_orders) == 0 &&
       ArraySize(g_oms_deferred) == 0)
      {

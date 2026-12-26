@@ -14,75 +14,6 @@
 #include "../Shared/TSB.math.mqh"
 #include "../Shared/TSB.logger.mqh"
 
-static ulong g_pm_settle_keys[16];
-static ulong g_pm_settle_start_ms[16];
-static ulong g_pm_settle_win_ms[16];
-
-inline void PM_ClearCloseSettling()
-  {
-   for(int i = 0; i < 16; ++i)
-     {
-      g_pm_settle_keys[i]     = 0;
-      g_pm_settle_start_ms[i] = 0;
-      g_pm_settle_win_ms[i]   = 0;
-     }
-  }
-
-inline bool PM_IsCloseSettling(const ulong pos_key, const ulong now_ms)
-  {
-   if(pos_key == 0 || now_ms == 0)
-      return(false);
-   for(int i = 0; i < 16; ++i)
-     {
-      if(g_pm_settle_keys[i] == pos_key)
-        {
-         if(now_ms >= g_pm_settle_start_ms[i] &&
-            (now_ms - g_pm_settle_start_ms[i]) < g_pm_settle_win_ms[i])
-            return(true);
-         g_pm_settle_keys[i] = 0;
-         return(false);
-        }
-     }
-   return(false);
-  }
-
-inline void PM_MarkCloseSettling(const ulong pos_key, const ulong now_ms, const ulong win_ms)
-  {
-   if(pos_key == 0 || now_ms == 0 || win_ms == 0)
-      return;
-   int slot = -1;
-   for(int i = 0; i < 16; ++i)
-     {
-      if(g_pm_settle_keys[i] == pos_key)
-        {
-         slot = i;
-         break;
-        }
-      if(slot < 0 && g_pm_settle_keys[i] == 0)
-         slot = i;
-     }
-   if(slot < 0)
-      slot = 0;
-   g_pm_settle_keys[slot]     = pos_key;
-   g_pm_settle_start_ms[slot] = now_ms;
-   g_pm_settle_win_ms[slot]   = win_ms;
-  }
-
-inline void PM_ClearCloseSettlingKey(const ulong pos_key)
-  {
-   if(pos_key == 0)
-      return;
-   for(int i = 0; i < 16; ++i)
-     {
-      if(g_pm_settle_keys[i] == pos_key)
-        {
-         g_pm_settle_keys[i]     = 0;
-         g_pm_settle_start_ms[i] = 0;
-         g_pm_settle_win_ms[i]   = 0;
-        }
-     }
-  }
-
 inline RetInfo PM_ExecuteForcedExit(const string symbol,
                                     const ExitReason reason,
                                     const string note)
@@ -93,11 +24,16 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    if(!Platform_IsConnected())
       return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_DISCONNECTED"));
 
+   bool recon_failed = false;
    if(Exec_IsDirty() || !Exec_HasOpenExposure(symbol))
      {
       ReconcileReport pre_rep;
       if(!Exec_Reconcile(pre_rep))
-         return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_RECON_FAILED"));
+        {
+         recon_failed = true;
+         Kernel_Log("PM_FORCED_EXIT_RECON_WARN", StringFormat("sym=%s reason=%d note=%s",
+                    symbol, (int)reason, note));
+        }
      }
 
    bool any_action = false;
@@ -132,8 +68,7 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
         }
       else if(clr.code != RC_SKIPPED)
         {
-         if(clr.msg != "CLOSE_SETTLING_ASYNC")
-            State_RecordError(clr);
+         State_RecordError(clr);
          if(first_err.code == RC_OK)
             first_err = clr;
         }
@@ -143,6 +78,10 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
      {
       ReconcileReport rep;
       Exec_Reconcile(rep);
+     }
+   else if(recon_failed)
+     {
+      return(RetMake(RC_RETRYABLE, 0, "FORCED_EXIT_RECON_FAILED"));
      }
 
    return(first_err);
@@ -155,24 +94,13 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
                                       const bool allow_hedging,
                                       PMStepResult &res)
   {
-   const ulong pos_key = TSB::PositionKey(pos);
-   const ulong now_ms  = Platform_GetTickCountMs();
-   if(PM_IsCloseSettling(pos_key, now_ms))
-      return(RetMake(RC_SKIPPED, 0, "CLOSE_SETTLING_WAIT"));
-
    RetInfo close_ret = Exec_ClosePosition(pos.ticket, pos.symbol);
    if(close_ret.code != RC_OK)
      {
-      if(close_ret.msg == "CLOSE_SETTLING_ASYNC")
-        {
-         const ulong settle_win = (ulong)MathMax(1000, g_exec_policy.fill_poll_ms);
-         PM_MarkCloseSettling(pos_key, now_ms, settle_win);
-        }
-      else if(close_ret.code != RC_SKIPPED)
+      if(close_ret.code != RC_SKIPPED)
          State_RecordError(close_ret);
       return(close_ret);
      }
-   PM_ClearCloseSettlingKey(pos_key);
 
    res.worked = true;
    res.exits_executed++;
@@ -196,7 +124,7 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
 
          const bool can_hedge = (rev_mkt.account_mode == AM_Hedging && allow_hedging);
          const bool flat_ok   = (can_hedge || !Exec_HasOpenPosition(pos.symbol));
-         if(flat_ok && adv.reverse_sl_dist > 0.0)
+         if(flat_ok && TSB::IsFinite(adv.reverse_sl_dist) && adv.reverse_sl_dist > 0.0)
            {
             const bool   rev_long = (adv.reverse_side == ES_Long);
             const double entry_px = TSB::NormalizePrice(
@@ -204,24 +132,27 @@ inline RetInfo PM_ProcessStrategyExit(const PositionInfo &pos,
             const double sl_px = TSB::NormalizePrice(
                rev_long ? (entry_px - adv.reverse_sl_dist) : (entry_px + adv.reverse_sl_dist),
                rev_mkt.meta.tick_size, rev_mkt.meta.digits);
-            const double tp_px = (adv.reverse_tp_dist > 0.0
+            const double tp_px = (TSB::IsFinite(adv.reverse_tp_dist) && adv.reverse_tp_dist > 0.0
                ? TSB::NormalizePrice(
                     rev_long ? (entry_px + adv.reverse_tp_dist) : (entry_px - adv.reverse_tp_dist),
                     rev_mkt.meta.tick_size, rev_mkt.meta.digits)
                : 0.0);
 
-            const int slot = res.reverse_count;
-            res.reverse_signals[slot].Reset();
-            res.reverse_signals[slot].symbol         = pos.symbol;
-            res.reverse_signals[slot].side           = adv.reverse_side;
-            res.reverse_signals[slot].order_kind     = OK_Market;
-            res.reverse_signals[slot].entry_price    = entry_px;
-            res.reverse_signals[slot].sl_price       = sl_px;
-            res.reverse_signals[slot].tp_price       = tp_px;
-            res.reverse_signals[slot].strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
-            res.reverse_signals[slot].strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
-            res.reverse_count++;
-            res.reverse_requested = true;
+            if(TSB::IsFinite(entry_px) && entry_px > 0.0 && TSB::IsFinite(sl_px) && sl_px > 0.0)
+              {
+               const int slot = res.reverse_count;
+               res.reverse_signals[slot].Reset();
+               res.reverse_signals[slot].symbol         = pos.symbol;
+               res.reverse_signals[slot].side           = adv.reverse_side;
+               res.reverse_signals[slot].order_kind     = OK_Market;
+               res.reverse_signals[slot].entry_price    = entry_px;
+               res.reverse_signals[slot].sl_price       = sl_px;
+               res.reverse_signals[slot].tp_price       = (TSB::IsFinite(tp_px) && tp_px > 0.0 ? tp_px : 0.0);
+               res.reverse_signals[slot].strength_0_100 = (adv.reverse_strength > 0 ? adv.reverse_strength : 70);
+               res.reverse_signals[slot].strategy_tag   = (adv.strategy_tag != "" ? adv.strategy_tag : "REVERSE");
+               res.reverse_count++;
+               res.reverse_requested = true;
+              }
            }
         }
      }

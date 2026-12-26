@@ -1,0 +1,42 @@
+; SHATrade v4.5 — AMP Futures CME MES Live Profile (Native MT5 SL/TP)
+; IMPORTANT: Set INP_AMPServerToCTOffsetMin to match your AMP MT5 server offset to Chicago Time
+; (e.g., -480 during both EET/CST winter and EEST/CDT summer; -420 only during US/EU DST transition weeks).
+; Broker schedule note: INP_RiskRoundTurnCost=1.24 (typical AMP MES all-in RT USD) and INP_AMPMinMarginPerCtr=50.0
+; (typical AMP MES intraday margin USD) are starting templates — verify against your live AMP rate sheet before enabling.
+INP_KernelAssetClass=2
+INP_KernelDistanceUnit=2
+INP_KernelStartPaused=true
+INP_KernelPersistState=true
+INP_KernelMagicBase=910000
+INP_KernelFilterMagic=true
+INP_StateMaxDailyDDPct=3.0
+INP_StateKillOnDailyDD=true
+INP_StateMaxTotalDDPct=8.0
+INP_StateKillOnTotalDD=true
+INP_RiskPerTradePct=0.5
+INP_MinRiskReward=1.5
+INP_RiskMaxMarginPct=50.0
+INP_RiskMaxVolumeCap=5.0
+INP_RiskRequireIntVol=true
+INP_RiskRoundTurnCost=1.24
+INP_PortfolioMaxConcurrent=1
+INP_PortfolioMaxPerSymbol=1
+INP_PortfolioMaxOpenRiskPct=2.0
+INP_PortfolioSingleStratNet=true
+INP_ExecMaxSpreadPts=4
+INP_ExecMaxDeviationPts=4
+INP_ExecAllowDeferredSL=false
+INP_PMBEBufferPts=1
+; Active trailing mode: 3 = PM_TRAIL_ATR (INP_PMTrailFixedPts=20 is standby if switching to PM_TRAIL_FIXED)
+INP_PMTrailMode=3
+INP_PMTrailFixedPts=20
+INP_PMMinMovePoints=2
+INP_PMMaxSpreadForTrail=6
+INP_AMPEnable=true
+INP_AMPApplyMarginCutoff=true
+INP_AMPEntryCutoff=15:30
+INP_AMPFlatten=15:45
+; DST NOTE: -480 (EET->CST / EEST->CDT); update to -420 during US/EU DST transition weeks
+INP_AMPServerToCTOffsetMin=-480
+INP_AMPMarginSafetyMult=2.0
+INP_AMPMinMarginPerCtr=50.0

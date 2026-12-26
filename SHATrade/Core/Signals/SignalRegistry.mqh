@@ -9,6 +9,8 @@
 #include "../MarketPlatform/MarketDataPlatform.mqh"
 #include "../Shared/TSB.logger.mqh"
 
+#define TSB_MAX_SIGNAL_BLOCKS 32
+
 static IEntrySignalBlock *g_entry_blocks[];
 static IExitSignalBlock  *g_exit_blocks[];
 static IStrategy         *g_strategies[];
@@ -23,6 +25,11 @@ inline bool Signals_RegisterEntry(IEntrySignalBlock *block)
      {
       if(g_entry_blocks[i] == block)
          return(true);
+     }
+   if(n >= TSB_MAX_SIGNAL_BLOCKS)
+     {
+      Kernel_Log("KERNEL_ERROR", "msg=ENTRY_BLOCK_CAP_REACHED");
+      return(false);
      }
 
    ArrayResize(g_entry_blocks, n + 1);
@@ -50,6 +57,11 @@ inline bool Signals_RegisterExit(IExitSignalBlock *block)
      {
       if(g_exit_blocks[i] == block)
          return(true);
+     }
+   if(n >= TSB_MAX_SIGNAL_BLOCKS)
+     {
+      Kernel_Log("KERNEL_ERROR", "msg=EXIT_BLOCK_CAP_REACHED");
+      return(false);
      }
 
    ArrayResize(g_exit_blocks, n + 1);
@@ -117,6 +129,12 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
                     sname, other_name, new_magic));
          return(false);
         }
+     }
+
+   if(!exists && ns >= TSB_MAX_SIGNAL_BLOCKS)
+     {
+      Kernel_Log("KERNEL_ERROR", "msg=STRATEGY_CAP_REACHED");
+      return(false);
      }
 
    strategy.BindMagicBase(magic_base);
@@ -234,6 +252,12 @@ inline int Signals_FindEntries(const string symbol,
 
       if(sig.symbol == "")
          sig.symbol = symbol;
+      else if(symbol != "" && sig.symbol != symbol)
+        {
+         Kernel_Log("SIGNAL_SYMBOL_MISMATCH", StringFormat("expected=%s got=%s block=%s",
+                    symbol, sig.symbol, g_entry_blocks[i].Name()));
+         continue;
+        }
       if(sig.strategy_tag == "")
          sig.strategy_tag = g_entry_blocks[i].Name();
 

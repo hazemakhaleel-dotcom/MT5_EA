@@ -26,7 +26,7 @@ static string        g_kernel_last_gate_reason    = "";
 static bool          g_kernel_latency_high_logged = false;
 static datetime      g_kernel_last_entry_bar      = 0;
 static datetime      g_kernel_no_reentry_bar      = 0;
-static ulong         g_kernel_seen_deals[16];
+static ulong         g_kernel_seen_deals[64];
 static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
@@ -35,7 +35,7 @@ static bool          g_kernel_state_corrupt       = false;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
-   for(int i = 0; i < 16; ++i)
+   for(int i = 0; i < 64; ++i)
      {
       if(g_kernel_seen_deals[i] == deal_ticket)
          return(true);
@@ -46,7 +46,7 @@ inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
 inline void Kernel_MarkSeenDeal(const ulong deal_ticket)
   {
    g_kernel_seen_deals[g_kernel_seen_deal_head] = deal_ticket;
-   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 16;
+   g_kernel_seen_deal_head = (g_kernel_seen_deal_head + 1) % 64;
   }
 
 inline ulong Kernel_MagicBase()
@@ -135,15 +135,13 @@ inline void Kernel_ClearKill(const string reason = "MANUAL", const bool clear_qu
   {
    if(g_kernel_state_corrupt)
      {
-      if(clear_quarantine)
+      if(!clear_quarantine)
         {
-         g_kernel_state_corrupt = false;
-         Kernel_Log("STATE_QUARANTINE_CLEARED", StringFormat("reason=%s", reason));
+         Kernel_Log("KERNEL_WARN", StringFormat("msg=CLEAR_KILL_CORRUPT_BLOCKED reason=%s", reason));
+         return;
         }
-      else
-        {
-         Kernel_Log("KERNEL_WARN", StringFormat("msg=CLEAR_KILL_CORRUPT_PRESERVED reason=%s", reason));
-        }
+      g_kernel_state_corrupt = false;
+      Kernel_Log("STATE_QUARANTINE_CLEARED", StringFormat("reason=%s", reason));
      }
    State_SetKill(false, "");
    PM_ResetForcedBackoff();
@@ -202,7 +200,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_last_entry_bar      = 0;
    g_kernel_no_reentry_bar      = 0;
    g_kernel_seen_deal_head      = 0;
-   for(int i = 0; i < 16; ++i)
+   for(int i = 0; i < 64; ++i)
       g_kernel_seen_deals[i] = 0;
    Kernel_ResetStateSaveCache();
    ArrayResize(g_kernel_retry_signals, 0);
@@ -364,7 +362,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    State_MaybeLogTelemetry(server_now);
 
    // 4. Gate Pass A (before PM): Kill flattens scoped exposure with backoff when online & session open.
-   const bool broker_closed = (mkt.meta.point > 0.0 && !mkt.broker_session_open);
+   const bool broker_closed = (mkt.meta.point > 0.0 && mkt.broker_session_known && !mkt.broker_session_open);
    if(State_IsKillActive())
      {
       if(!State_HasHealth((uint)HF_Disconnected | (uint)HF_TradeDisabled) && !broker_closed)
@@ -399,7 +397,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       return(true);
      }
 
-   // 5. Gate Pass B (before Entry): enforce ALL gates.
+   // 5. Gate Pass B (before Entry): enforce ALL gates before consuming bar-dedup slot.
    string block_reason = "";
    if(State_IsKillActive())
       block_reason = "KILL_ACTIVE";
@@ -409,6 +407,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "DISCONNECTED";
    else if(State_HasHealth((uint)HF_TradeDisabled))
       block_reason = "TRADE_DISABLED";
+   else if(!acc_ok)
+      block_reason = "NO_ACCOUNT_INFO";
    else if(!snap_ok || !mkt.data_valid || State_HasHealth((uint)HF_DataStale))
       block_reason = "DATA_STALE";
    else if(!mkt.broker_session_known)
@@ -429,6 +429,8 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "ERROR_STORM";
    else if(State_HasHealth((uint)HF_ReconcileMismatch))
       block_reason = "RECON_MISMATCH";
+   else if(State_HasHealth((uint)HF_StateSaveFailed))
+      block_reason = "STATE_SAVE_FAILED";
 
    if(block_reason != "")
      {
@@ -451,7 +453,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
 
    const bool bar_blocked =
       (cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar) ||
-      (g_kernel_cfg.entry_on_new_bar_only && cur_bar_time > 0 && cur_bar_time == g_kernel_last_entry_bar);
+      (g_kernel_cfg.entry_on_new_bar_only && (cur_bar_time <= 0 || cur_bar_time == g_kernel_last_entry_bar));
 
    const bool has_retry = (ArraySize(g_kernel_retry_signals) > 0 && cur_bar_time > 0 && cur_bar_time == g_kernel_retry_bar);
    if(bar_blocked && !pm_res.reverse_requested && !has_retry)
@@ -511,12 +513,6 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       Kernel_Log("ENTRY_SIGNAL", StringFormat("sym=%s side=%d strength=%d tag=%s",
                  signals[i].symbol, (int)signals[i].side,
                  signals[i].strength_0_100, signals[i].strategy_tag));
-     }
-
-   if(!acc_ok)
-     {
-      Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=NO_ACCOUNT_INFO", sym));
-      return(true);
      }
 
    RiskContext rc;

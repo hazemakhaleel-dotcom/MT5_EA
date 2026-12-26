@@ -53,8 +53,15 @@ inline bool StateStore_Remove(const string key)
    return(g_state_store.Remove(key));
   }
 
-inline string StateStore_MakeKey(const string symbol, const ulong magic_base)
+inline string StateStore_MakeKey(const string symbol,
+                                 const ulong magic_base,
+                                 const string account_id = "")
   {
+   if(account_id != "")
+      return(StringFormat("shatrade_%s_%s_%llu",
+                          TSB::SanitizeKey(account_id),
+                          TSB::SanitizeKey(symbol),
+                          magic_base));
    return(StringFormat("shatrade_%s_%llu", TSB::SanitizeKey(symbol), magic_base));
   }
 
