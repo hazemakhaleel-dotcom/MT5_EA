@@ -82,8 +82,16 @@ def block_layer(path: Path):
 
 def check_presets():
     inputs_path = ROOT / "SHATrade" / "Platform" / "MT5" / "Inputs.mqh"
-    inputs_text = inputs_path.read_text(encoding="utf-8")
-    declared_types = {name: typ for typ, name in re.findall(r"^\s*input\s+(?!group\b)([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*=", inputs_text, flags=re.M)}
+    input_files = [inputs_path]
+    strat_inp_dir = inputs_path.parent / "StrategyInputs"
+    if strat_inp_dir.is_dir():
+        input_files.extend(sorted(strat_inp_dir.glob("*.mqh")))
+    declared_types = {}
+    for inp_f in input_files:
+        for typ, name in re.findall(r"^\s*input\s+(?!group\b)([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*=", inp_f.read_text(encoding="utf-8"), flags=re.M):
+            if name in declared_types:
+                sfail(f"{inp_f.relative_to(ROOT)}: duplicate input '{name}'")
+            declared_types[name] = typ
     hhmm_keys = {
         "INP_MarketSessionStart", "INP_MarketSessionEnd", "INP_MarketEntryCutoff",
         "INP_MarketBreakStart", "INP_MarketBreakEnd", "INP_MarketFriFlatten",
@@ -461,7 +469,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 335
+    MIN_EXPECTED_CHECKS = 336
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

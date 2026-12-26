@@ -7,6 +7,16 @@
 
 #include "../../Core/PositionManager/PM.types.mqh"
 
+enum ENUM_StrategyId
+  {
+   STRAT_EMA_CROSS = 0   // EMA Cross (Trend Crossover)
+  };
+
+input group "Strategy Selector"
+input ENUM_StrategyId INP_StrategyId              = STRAT_EMA_CROSS; // Active strategy
+
+#include "StrategyInputs/EMACross.inputs.mqh"
+
 input group "Kernel & Runtime"
 input string           INP_KernelSymbol            = "";             // Trade symbol (blank=chart)
 input ENUM_TIMEFRAMES  INP_KernelTimeframe         = PERIOD_CURRENT; // Timeframe (CURRENT=chart)
@@ -52,19 +62,7 @@ input bool            INP_StateKillOnTotalDD      = true;           // Trigger K
 input int             INP_StateErrorStormCount    = 5;              // Consecutive errors for ErrorStorm
 input int             INP_StateLatencyWarnMs      = 2000;           // Tick latency warning (ms)
 
-input group "Entry Signals (EMA Cross)"
-input bool            INP_EntryEnableEMA          = true;           // Enable EMA crossover entry
-input int             INP_EntryFastEMA            = 21;             // Fast EMA period
-input int             INP_EntrySlowEMA            = 55;             // Slow EMA period
-input int             INP_EntryATRPeriod          = 14;             // ATR period for SL/TP
-input double          INP_EntryStopATRMult        = 2.0;            // Stop loss ATR multiplier
-input double          INP_EntryTakeATRMult        = 3.0;            // Take profit ATR multiplier
-input int             INP_EntryStrengthThreshold  = 60;             // Min EMA signal strength (0-100)
-input bool            INP_EntryOncePerBar         = true;           // Emit at most one signal/bar
-
-input group "Exit Signals"
-input bool            INP_ExitEnableEMACross      = true;           // Exit on opposite EMA cross
-input bool            INP_ExitAllowReverse        = false;          // Request reversal on cross exit
+input group "Shared Exit Signals"
 input int             INP_ExitMaxHoldBars         = 240;            // Max hold bars (0=disabled)
 
 input group "Risk Management"

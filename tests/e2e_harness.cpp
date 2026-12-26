@@ -27,6 +27,7 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     PlatformMT5_Bind();
     Market_ClearCache();
     g_mt5_adapter.ResetCaches();
+    INP_StrategyId              = STRAT_EMA_CROSS;
     INP_KernelStartPaused       = false;
     INP_KernelStartKill         = false;
     INP_KernelClearLatches      = false;
@@ -5471,6 +5472,32 @@ static void RunScenarios() {
 
         ECheck(cooldown_ok && stale_drop_ok && rev_sized_ok && val_ok && preset_amp_ok && foreign_ignored,
                "E2E-116: retry cooldown/SL-cross drop, reversal margin refresh, ValidateInputs/AMP preset, foreign event filter");
+    }
+
+    // 117. Option 1B strategy selector (INP_StrategyId) & StrategyInputs split:
+    {
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_StrategyId = STRAT_EMA_CROSS;
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1;
+        INP_KernelUseTimer = false; INP_KernelPersistState = false;
+        INP_ExitMaxHoldBars = 120;
+        bool valid_ok = (ValidateInputs() && OnInit() == INIT_SUCCEEDED &&
+                         Signals_EntryBlockCount() == 1 && Signals_ExitBlockCount() == 2);
+        OnDeinit(0);
+
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        PlatformMT5_Unbind();
+        Signals_ClearAll();
+        INP_StrategyId = (ENUM_StrategyId)99;
+        bool bad_val_ok = (!ValidateInputs() &&
+                           OnInit() == INIT_PARAMETERS_INCORRECT &&
+                           !Platform_HasAdapter() &&
+                           Signals_EntryBlockCount() == 0);
+        bool bad_reg_ok = (!RegisterActiveStrategy((ENUM_StrategyId)99, TSB_MAGIC_BASE) &&
+                           Signals_EntryBlockCount() == 0);
+        INP_StrategyId = STRAT_EMA_CROSS;
+        ECheck(valid_ok && bad_val_ok && bad_reg_ok,
+               "E2E-117: Option 1B INP_StrategyId dispatches STRAT_EMA_CROSS and rejects invalid ID cleanly");
     }
 }
 

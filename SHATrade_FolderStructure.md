@@ -62,11 +62,13 @@ SHATrade/
 │  └─ MT5/                             # Rewrite ONLY this folder for NinjaTrader / Python / etc.
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional Option A AMP block: CME preset, margin mult/floor, CQG deal filter
+│     ├─ StrategyInputs/
+│     │  └─ EMACross.inputs.mqh        # Standalone MT5 input group for CEMACrossStrategy
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, RetReason, -1 sentinels, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 93 MT5 inputs (live-safe defaults, INP_KernelClearLatches, 6 "HH:MM" + early-close CSV + 7 AMP)
+│     ├─ Inputs.mqh                    # 94 MT5 inputs (ENUM_StrategyId selector, StrategyInputs/*, live-safe defaults, 6 "HH:MM" + 7 AMP)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, ValidateInputs, duplicate-chart lock, latch reset)
-│     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, active-strategy dispatch, ValidateInputs, chart lock, latch reset)
+│     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy addition guide
 │
 ├─ Files/                              # Optional runtime folders (created when used)
 │  ├─ logs/                            # Runtime CSV logs (SHATrade_<run_id>.csv, gitignored)
@@ -88,7 +90,7 @@ presets/                               # Live-safe MT5 .set presets (verified ag
 └─ AMP_CME_MES_Live.set                # Paused-start CME MES + AMP Futures preset (incl. CME holiday early-close dates)
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (43 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
+├─ run_e2e_backtest.py                 # Static gate (44 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
 ├─ e2e_harness.cpp                     # E2E stress/regression scenarios + 11 realistic backtests
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/disk simulator (real MT5 PERIOD_* values)
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
