@@ -120,6 +120,8 @@ inline void Exec_RemoveDeferredAt(const int idx)
 inline void Exec_PruneDeferred(const PositionInfo &broker[], int &error_count_io)
   {
    const int nd = ArraySize(g_oms_deferred);
+   if(nd == 0 && !g_oms_defer_overflow)
+      return;
    int write = 0;
    bool mutated = false;
    const datetime now_t = Platform_GetServerTime();

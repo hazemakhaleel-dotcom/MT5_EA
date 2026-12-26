@@ -61,7 +61,7 @@ SHATrade/
 ├─ Platform/                           # === BUCKET 2: PLATFORM-BOUND SHELLS ===
 │  └─ MT5/                             # Rewrite ONLY this folder for NinjaTrader / Python / etc.
 │     ├─ Brokers/
-│     │  └─ AMPFuturesBlock.mqh        # Optional Option A AMP block (182 LOC): CME preset, margin mult/floor, CQG deal filter
+│     │  └─ AMPFuturesBlock.mqh        # Optional Option A AMP block: CME preset, margin mult/floor, CQG deal filter
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, RetReason, -1 sentinels, CLogSink, CStateStore
 │     ├─ Inputs.mqh                    # 93 MT5 inputs (live-safe defaults, INP_KernelClearLatches, 6 "HH:MM" + early-close CSV + 7 AMP)
 │     ├─ Main.mqh                      # MT5 composition root
@@ -74,7 +74,7 @@ SHATrade/
 │  ├─ config/                          # Optional external configs
 │  └─ exports/                         # Optional tester exports
 │
-└─ Scripts/                            # MT5 demo/tester-safe validation scripts (6 scripts + TestHarness.mqh, 151 checks)
+└─ Scripts/                            # MT5 demo/tester-safe validation scripts (6 scripts + TestHarness.mqh)
    ├─ TestHarness.mqh
    ├─ Test_Adapter_SymbolInfo.mq5
    ├─ Test_Portfolio_TieBreak.mq5
@@ -87,9 +87,9 @@ presets/                               # Live-safe MT5 .set presets (verified ag
 ├─ FX_Live_Safe.set                    # Paused-start FX live-safe preset
 └─ AMP_CME_MES_Live.set                # Paused-start CME MES + AMP Futures preset (incl. CME holiday early-close dates)
 
-tests/                                 # Headless C++20 portability, E2E & realistic backtest runner (335 checks)
+tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
 ├─ run_e2e_backtest.py                 # Static gate (43 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
-├─ e2e_harness.cpp                     # 116 E2E stress/regression scenarios + 11 realistic backtests
+├─ e2e_harness.cpp                     # E2E stress/regression scenarios + 11 realistic backtests
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/disk simulator (real MT5 PERIOD_* values)
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv
