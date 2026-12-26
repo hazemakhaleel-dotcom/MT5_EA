@@ -1262,26 +1262,56 @@ public:
       out.Reset();
       if(deal_ticket == 0)
          return(false);
-      if(!HistoryDealSelect(deal_ticket))
+      ulong matched_deal = 0;
+      if(HistoryDealSelect(deal_ticket))
+        {
+         matched_deal = deal_ticket;
+        }
+      else
+        {
+         // Contract fallback (PlatformContract.mqh): callers such as Exec_ReconcileAsyncOrders
+         // may pass an order_ticket when order_ticket != deal_ticket on exchange/futures accounts.
+         const datetime now_t  = TimeCurrent();
+         const datetime from_t = (now_t > 86400 ? (datetime)(now_t - 86400) : (datetime)0);
+         const datetime to_t   = (now_t > 0 ? (datetime)(now_t + 3600) : (datetime)2147483647);
+         if(HistorySelect(from_t, to_t))
+           {
+            const int total = HistoryDealsTotal();
+            for(int i = total - 1; i >= 0; --i)
+              {
+               const ulong dt = HistoryDealGetTicket(i);
+               if(dt == 0)
+                  continue;
+               if((ulong)HistoryDealGetInteger(dt, DEAL_ORDER) != deal_ticket)
+                  continue;
+               const long cand_type = HistoryDealGetInteger(dt, DEAL_TYPE);
+               if(cand_type != DEAL_TYPE_BUY && cand_type != DEAL_TYPE_SELL)
+                  continue;
+               matched_deal = dt;
+               break;
+              }
+           }
+        }
+      if(matched_deal == 0)
          return(false);
 
-      const long dtype = HistoryDealGetInteger(deal_ticket, DEAL_TYPE);
+      const long dtype = HistoryDealGetInteger(matched_deal, DEAL_TYPE);
       if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL)
          return(false);
 
-      out.deal_ticket  = deal_ticket;
-      out.order_ticket = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_ORDER);
-      out.position_id  = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_POSITION_ID);
-      out.symbol       = HistoryDealGetString(deal_ticket, DEAL_SYMBOL);
-      out.direction    = MT5_ToDealDirection((ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal_ticket, DEAL_ENTRY));
-      out.volume       = HistoryDealGetDouble(deal_ticket, DEAL_VOLUME);
-      out.price        = HistoryDealGetDouble(deal_ticket, DEAL_PRICE);
-      out.profit       = HistoryDealGetDouble(deal_ticket, DEAL_PROFIT);
-      out.swap         = HistoryDealGetDouble(deal_ticket, DEAL_SWAP);
-      out.commission   = HistoryDealGetDouble(deal_ticket, DEAL_COMMISSION);
-      out.fee          = HistoryDealGetDouble(deal_ticket, DEAL_FEE);
-      out.magic        = (ulong)HistoryDealGetInteger(deal_ticket, DEAL_MAGIC);
-      out.time         = (datetime)HistoryDealGetInteger(deal_ticket, DEAL_TIME);
+      out.deal_ticket  = matched_deal;
+      out.order_ticket = (ulong)HistoryDealGetInteger(matched_deal, DEAL_ORDER);
+      out.position_id  = (ulong)HistoryDealGetInteger(matched_deal, DEAL_POSITION_ID);
+      out.symbol       = HistoryDealGetString(matched_deal, DEAL_SYMBOL);
+      out.direction    = MT5_ToDealDirection((ENUM_DEAL_ENTRY)HistoryDealGetInteger(matched_deal, DEAL_ENTRY));
+      out.volume       = HistoryDealGetDouble(matched_deal, DEAL_VOLUME);
+      out.price        = HistoryDealGetDouble(matched_deal, DEAL_PRICE);
+      out.profit       = HistoryDealGetDouble(matched_deal, DEAL_PROFIT);
+      out.swap         = HistoryDealGetDouble(matched_deal, DEAL_SWAP);
+      out.commission   = HistoryDealGetDouble(matched_deal, DEAL_COMMISSION);
+      out.fee          = HistoryDealGetDouble(matched_deal, DEAL_FEE);
+      out.magic        = (ulong)HistoryDealGetInteger(matched_deal, DEAL_MAGIC);
+      out.time         = (datetime)HistoryDealGetInteger(matched_deal, DEAL_TIME);
       return(true);
      }
 
@@ -1303,7 +1333,7 @@ public:
       return(StringFormat("%lld_%s", login, srv));
      }
 
-   void MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations)
+   void MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_new_tp_mutations)
      {
       // Base MT5 adapter requires no extra broker-side maintenance pass.
      }

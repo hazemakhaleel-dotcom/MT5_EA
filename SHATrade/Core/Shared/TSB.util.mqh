@@ -129,6 +129,97 @@ namespace TSB
       return(true);
      }
 
+   // V466-18: Strict finite decimal parser (rejects non-numeric text like "abc" that StringToDouble maps to 0.0).
+   inline bool ParseDouble(const string raw, double &out)
+     {
+      out = 0.0;
+      const int n = StringLen(raw);
+      if(n <= 0)
+         return(false);
+      int i = 0;
+      uint ch = StringGetCharacter(raw, i);
+      if(ch == '+' || ch == '-')
+        {
+         i++;
+         if(i >= n)
+            return(false);
+        }
+      int digits = 0;
+      bool seen_dot = false;
+      bool seen_exp = false;
+      int exp_digits = 0;
+      for(; i < n; ++i)
+        {
+         ch = StringGetCharacter(raw, i);
+         if(ch >= '0' && ch <= '9')
+           {
+            if(seen_exp)
+               exp_digits++;
+            else
+               digits++;
+           }
+         else if(ch == '.' && !seen_dot && !seen_exp)
+           {
+            seen_dot = true;
+           }
+         else if((ch == 'e' || ch == 'E') && !seen_exp && digits > 0)
+           {
+            seen_exp = true;
+            if(i + 1 < n)
+              {
+               const uint nxt = StringGetCharacter(raw, i + 1);
+               if(nxt == '+' || nxt == '-')
+                  i++;
+              }
+           }
+         else
+            return(false);
+        }
+      if(digits <= 0 || (seen_exp && exp_digits <= 0))
+         return(false);
+      const double v = StringToDouble(raw);
+      if(v != v || (v - v) != 0.0)
+         return(false);
+      out = v;
+      return(true);
+     }
+
+   // Strict signed 64-bit integer parser (rejects empty strings, whitespace, and trailing garbage).
+   inline bool ParseLong(const string raw, long &out)
+     {
+      out = 0;
+      const int n = StringLen(raw);
+      if(n <= 0)
+         return(false);
+      int i = 0;
+      bool neg = false;
+      const uint first = StringGetCharacter(raw, 0);
+      if(first == '-' || first == '+')
+        {
+         neg = (first == '-');
+         i = 1;
+         if(n == 1)
+            return(false);
+        }
+      ulong acc = 0;
+      const ulong lim = (neg ? (ulong)9223372036854775808ULL : (ulong)9223372036854775807ULL);
+      for(; i < n; ++i)
+        {
+         const uint ch = StringGetCharacter(raw, i);
+         if(ch < '0' || ch > '9')
+            return(false);
+         const ulong d = (ulong)(ch - '0');
+         if(acc > (lim - d) / 10ULL)
+            return(false);
+         acc = acc * 10ULL + d;
+        }
+      if(neg)
+         out = (acc == (ulong)9223372036854775808ULL ? (long)(-9223372036854775807LL - 1LL) : -(long)acc);
+      else
+         out = (long)acc;
+      return(true);
+     }
+
    inline string RCToString(const RC code)
      {
       switch(code)

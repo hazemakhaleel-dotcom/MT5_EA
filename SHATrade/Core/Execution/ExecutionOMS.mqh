@@ -305,13 +305,20 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       // Definitive retryable rejection (e.g. REQUOTE/PRICE_CHANGED/BUSY): delay & check defensively before retry.
       Exec_RetryDelay(attempt, pol.retry_backoff_ms, pol.non_blocking_poll);
 
+      bool rec_ambig = false;
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
                                    norm_sl, norm_tp, norm_pending_px, mkt.meta.tick_size,
                                    mkt.account_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, report.ret,
-                                   defer_bracket, recovered_net_add, mkt.time))
+                                   defer_bracket, recovered_net_add, rec_ambig, mkt.time))
         {
+         break;
+        }
+      // V466-13: Never resend a 2nd risk-adding order when retry recovery read failed or matched >1 candidates.
+      if(rec_ambig)
+        {
+         had_ambiguous_send = true;
          break;
         }
 
@@ -396,9 +403,12 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
         {
          double pre_same_vol = 0.0;
          double pre_opp_vol  = 0.0;
+         // V466-07: Filter pre_open[] by the exact (symbol, magic) scope used by Exec_ReconcileAsyncOrders.
          for(int pe = 0; pe < pre_count; ++pe)
            {
-            if(mkt.account_mode == AM_Hedging && pre_open[pe].magic != req.magic)
+            if(pre_open[pe].symbol != req.sig.symbol)
+               continue;
+            if(mkt.account_mode == AM_Hedging && req.magic > 0 && pre_open[pe].magic != req.magic)
                continue;
             if(pre_open[pe].is_long == is_long)
                pre_same_vol += pre_open[pe].volume;

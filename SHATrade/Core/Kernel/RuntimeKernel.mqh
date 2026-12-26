@@ -145,6 +145,33 @@ inline void Kernel_ClearKill(const string reason = "MANUAL", const bool clear_qu
      {
       if(clear_quarantine)
         {
+         const string q_acct = Platform_GetAccountIdentity();
+         const ulong  q_mb   = TSB::MagicBase(g_kernel_cfg.magic_base);
+         const string q_key  = StateStore_MakeKey(g_kernel_ctx.symbol, q_mb, q_acct, g_kernel_cfg.instance_id);
+         bool any_src = StateStore_Exists(q_key);
+         string probe_raw = "";
+         if(!any_src && StateStore_Load(q_key, probe_raw))
+            any_src = true;
+         if(!any_src && g_kernel_cfg.instance_id != "")
+           {
+            const string q_no_inst = StateStore_MakeKey(g_kernel_ctx.symbol, q_mb, q_acct);
+            any_src = (StateStore_Exists(q_no_inst) || StateStore_Load(q_no_inst, probe_raw));
+           }
+         if(!any_src && q_acct != "")
+           {
+            const string q_leg = StateStore_MakeKey(g_kernel_ctx.symbol, q_mb);
+            any_src = (StateStore_Exists(q_leg) || StateStore_Load(q_leg, probe_raw));
+           }
+         const bool has_src  = (g_kernel_cfg.persist_state && StateStore_HasStore() && g_kernel_ctx.symbol != "" && any_src);
+         const bool arch_ok  = (!has_src || Kernel_ArchiveCorruptState(g_kernel_cfg.persist_state,
+                                                                       g_kernel_ctx.symbol,
+                                                                       TSB::MagicBase(g_kernel_cfg.magic_base),
+                                                                       g_kernel_cfg.instance_id));
+         if(!arch_ok)
+           {
+            Kernel_Log("KERNEL_WARN", StringFormat("msg=CLEAR_KILL_ARCHIVE_FAILED reason=%s", reason));
+            return;
+           }
          g_kernel_state_corrupt = false;
          Kernel_Log("STATE_QUARANTINE_CLEARED", StringFormat("reason=%s", reason));
         }
@@ -176,6 +203,16 @@ inline void Kernel_ResetTotalDD(const string reason = "MANUAL")
    Logger_SetTime(Platform_GetServerTime());
    Kernel_Log("TOTAL_DD_RESET", StringFormat("reason=%s", reason));
    Kernel_SaveState(true);
+  }
+
+// V466-10: Commit recovery nonce only after all requested operator resets complete and state is not quarantined.
+inline bool Kernel_CommitRecoveryNonce(const string nonce)
+  {
+   if(nonce == "" || g_kernel_state_corrupt)
+      return(false);
+   Kernel_SetLastRecoveryNonce(nonce);
+   Kernel_SaveState(true);
+   return(true);
   }
 
 inline void Kernel_TogglePause(const bool paused, const string reason = "")
@@ -511,6 +548,14 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(bar_blocked && !(pm_res.reverse_requested && !bar_no_reentry) && !(has_retry && !bar_no_reentry))
       return(true);
 
+   // V466-19: Verify account info before stamping g_kernel_last_entry_bar or invoking Signals_FindEntries
+   // so transient GetAccountInfo failures retry on the next tick of the same bar.
+   if(!acc_ok)
+     {
+      Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=NO_ACCOUNT_INFO", sym));
+      return(true);
+     }
+
    // 6. Entry Pipeline: Signals -> Risk -> Portfolio -> Execution.
    EntrySignal signals[];
    int sig_count = 0;
@@ -531,11 +576,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
            {
             EntrySignal rev_sig = pm_res.reverse_signals[ri];
             // V464-22: Reject unowned reverse magic AND stamp owned magic_base when magic == 0.
-            if(g_kernel_cfg.magic_base > 0)
+            if(magic_base > 0)
               {
                if(rev_sig.magic == 0)
-                  rev_sig.magic = TSB::MagicBase(g_kernel_cfg.magic_base);
-               else if(!TSB::IsOwnedMagic(rev_sig.magic, g_kernel_cfg.magic_base))
+                  rev_sig.magic = (rev_sig.strategy_tag != ""
+                                   ? TSB::MagicFor(rev_sig.strategy_tag, magic_base)
+                                   : TSB::MagicBase(magic_base));
+               else if(!TSB::IsOwnedMagic(rev_sig.magic, magic_base))
                  {
                   Kernel_Log("KERNEL_UNOWNED_REV_MAGIC", StringFormat("sym=%s magic=%llu", rev_sig.symbol, rev_sig.magic));
                   continue;
@@ -593,12 +640,6 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       Kernel_Log("ENTRY_SIGNAL", StringFormat("sym=%s side=%d strength=%d tag=%s",
                  signals[i].symbol, (int)signals[i].side,
                  signals[i].strength_0_100, signals[i].strategy_tag));
-     }
-
-   if(!acc_ok)
-     {
-      Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=NO_ACCOUNT_INFO", sym));
-      return(true);
      }
 
    RiskContext rc;
@@ -681,9 +722,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(approved_count <= 0)
       return(true);
 
-   bool loop_placed_any = false;
+   bool   loop_placed_any       = false;
+   double batch_reserved_margin = 0.0;
+   double batch_initial_mf      = -1.0;
    for(int i = 0; i < approved_count; ++i)
      {
+      const string ord_sym = (approved[i].sig.symbol != "" ? approved[i].sig.symbol : sym);
+      double order_req_margin = 0.0;
       const bool loop_conn = Platform_IsConnected();
       if(!loop_conn)
          State_AddHealth(HF_Disconnected);
@@ -699,12 +744,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       if(i >= 0)
         {
          MarketSnapshot loop_mkt;
-         if(!Market_Snapshot(sym, loop_mkt) || !loop_mkt.data_valid ||
+         if(!Market_Snapshot(ord_sym, loop_mkt) || !loop_mkt.data_valid ||
             !loop_mkt.broker_session_known || !loop_mkt.session_open ||
             !loop_mkt.entry_window_open || loop_mkt.contract_expiring ||
             (g_kernel_cfg.exec_pol.max_spread_pts > 0.0 && loop_mkt.spread_units > g_kernel_cfg.exec_pol.max_spread_pts))
            {
-            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARKET_OR_SPREAD_BLOCK", sym));
+            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARKET_OR_SPREAD_BLOCK", ord_sym));
             break;
            }
          double loop_eq = 0.0, loop_bal = 0.0, loop_mf = 0.0;
@@ -712,17 +757,17 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
            {
             const bool loop_blowup = (loop_conn && TSB::IsFinite(loop_bal) && loop_bal > 0.0 &&
                                       (loop_eq < 0.0 ||
-                                       (loop_eq == 0.0 && (recon.open_positions > 0 || loop_placed_any || Exec_HasOpenExposure(sym)))));
+                                       (loop_eq == 0.0 && (recon.open_positions > 0 || loop_placed_any || Exec_HasOpenExposure(ord_sym)))));
             if(loop_eq > 0.0 || loop_blowup)
                State_UpdateAccount(loop_eq, server_now);
             if(loop_eq <= 0.0)
               {
-               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NON_POSITIVE_EQUITY", sym));
+               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NON_POSITIVE_EQUITY", ord_sym));
                break;
               }
             if(g_kernel_cfg.max_margin_pct > 0.0 && (!TSB::IsFinite(loop_mf) || loop_mf <= 0.0))
               {
-               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_FREE_MARGIN", sym));
+               Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_FREE_MARGIN", ord_sym));
                break;
               }
             if(g_kernel_cfg.max_margin_pct > 0.0 &&
@@ -734,24 +779,29 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                                       ? live_side_px
                                       : (approved[i].sig.entry_price > 0.0 ? approved[i].sig.entry_price : live_side_px));
                if(est_px <= 0.0 ||
-                  !Platform_CheckMargin(approved[i].sig.symbol, approved[i].sig.side, approved[i].sizing.lots, est_px, req_m) ||
+                  !Platform_CheckMargin(ord_sym, approved[i].sig.side, approved[i].sizing.lots, est_px, req_m) ||
                   !TSB::IsFinite(req_m) || req_m <= 0.0)
                  {
-                  Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARGIN_CHECK_FAIL", approved[i].sig.symbol));
+                  Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARGIN_CHECK_FAIL", ord_sym));
                   continue;
                  }
-               const double max_m = loop_mf * (g_kernel_cfg.max_margin_pct * 0.01);
+               if(batch_initial_mf < 0.0)
+                  batch_initial_mf = loop_mf;
+               const double batch_cap = batch_initial_mf * (g_kernel_cfg.max_margin_pct * 0.01);
+               const double max_m = MathMin(loop_mf * (g_kernel_cfg.max_margin_pct * 0.01),
+                                            MathMax(0.0, batch_cap - batch_reserved_margin));
                if(req_m > max_m + 1e-6)
                  {
                   Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_MARGIN_CAP req=%.2f max=%.2f",
-                             approved[i].sig.symbol, req_m, max_m));
+                             ord_sym, req_m, max_m));
                   continue;
                  }
+               order_req_margin = req_m;
               }
            }
          else
            {
-            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_ACCOUNT_INFO", sym));
+            Kernel_Log("GATE_SKIP", StringFormat("sym=%s reason=LOOP_NO_ACCOUNT_INFO", ord_sym));
             break;
            }
         }
@@ -774,8 +824,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       req.expiration = (Exec_IsPendingOrderKind(approved[i].sig.order_kind) && server_now > 0 && approved[i].sig.ttl_sec > 0 ? (server_now + approved[i].sig.ttl_sec) : 0);
 
       ExecReport report = Exec_PlaceEntry(g_kernel_cfg.exec_pol, req);
-      if(report.ret.code == RC_OK || report.position_ticket > 0)
+      if(report.ret.code == RC_OK || report.position_ticket > 0 || report.unknown_outcome)
+        {
          loop_placed_any = true;
+         if(order_req_margin > 0.0)
+            batch_reserved_margin += order_req_margin;
+        }
       State_RecordExec(report.ret, report.bracket_status != BRK_FAILED);
       if(!report.unknown_outcome &&
          (report.ret.code == RC_RETRYABLE ||
@@ -844,7 +898,7 @@ inline void Kernel_OnTradeEvent(const TradeEvent &ev)
          bool owned = TSB::IsOwnedMagic(info.magic, magic_base);
          if(!owned && info.position_id > 0)
            {
-            if(Exec_HasCachedTicket(info.position_id))
+            if(Exec_HasCachedPositionId(info.position_id))
               {
                owned = true;
               }

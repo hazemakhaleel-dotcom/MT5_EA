@@ -72,7 +72,7 @@ inline void PM_SetFlattenLatchFor(const string sym, const ExitReason reason, con
       g_pm_fl_syms[idx] = sym;
       g_pm_tracks_rev++;
      }
-   else if(g_pm_fl_reasons[idx] != reason)
+   else if(g_pm_fl_reasons[idx] != reason || g_pm_fl_labels[idx] != label)
       g_pm_tracks_rev++;
    g_pm_fl_reasons[idx] = reason;
    g_pm_fl_labels[idx]  = label;
@@ -307,7 +307,7 @@ inline double PM_GetCachedATR(const string symbol, const Timeframe tf, const int
       return(0.0);
 
    const double atr = TSB::CalcATR(bars, period, 1);
-   if(atr > 0.0)
+   if(TSB::IsFinite(atr) && atr > 0.0)
      {
       g_pm_atr_symbol   = symbol;
       g_pm_atr_tf       = tf;
@@ -331,6 +331,7 @@ inline int PM_FindForceBackoffIndex(const string symbol)
 
 inline void PM_ResetForcedBackoff(const string symbol = "")
   {
+   PM_ResetAsyncCancelDefer(symbol);
    if(symbol == "")
      {
       ArrayResize(g_pm_fb_syms, 0);
@@ -411,6 +412,7 @@ inline void PM_ClearState()
    for(int i = 0; i < 16; ++i)
       g_pm_naked_audit_keys[i] = 0;
    PM_ResetForcedBackoff();
+   PM_ResetTTLCancelBackoff();
    PM_ClearCloseSettling();
   }
 
@@ -436,13 +438,13 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
         }
       if(fr.reason == RR_AcceptedAsync)
         {
-         g_pm_fb_next[idx] = clock_now + 1;
+         g_pm_fb_next[idx] = (clock_now > 0 ? (clock_now + 1) : 0);
          g_pm_fb_sec[idx]  = 2;
         }
       else
         {
          const int cur_sec = (g_pm_fb_sec[idx] > 0 ? g_pm_fb_sec[idx] : 2);
-         g_pm_fb_next[idx] = clock_now + cur_sec;
+         g_pm_fb_next[idx] = (clock_now > 0 ? (clock_now + cur_sec) : 0);
          g_pm_fb_sec[idx]  = MathMin(30, cur_sec * 2);
         }
      }
@@ -729,14 +731,15 @@ inline bool PM_Step(const string symbol,
          if(mod_ret.code == RC_OK)
            {
             const ulong pkey_t = TSB::PositionKey(positions[i]);
-            const int didx_pre = Exec_FindDeferredIndex(pkey_t, positions[i].ticket, positions[i].symbol);
+            const int didx_pre = Exec_FindDeferredIndex(positions[i].ticket, positions[i].position_id, positions[i].symbol);
             const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
             const double prev_tp_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].tp_at_defer : 0.0);
             // V464-07: Sync deferred baseline before reconcile so own trail/BE move never triggers manual_override.
             Exec_SyncDeferredAfterOwnModify(positions[i].ticket, positions[i].position_id,
                                             positions[i].symbol, dec.new_sl, dec.new_tp);
             ReconcileReport rep;
-            const bool recon_ok = Exec_Reconcile(rep);
+            Exec_Reconcile(rep);
+            const bool recon_ok = (rep.error_count == 0);
             loop_reconciled = true;
             const double sl_tol = MathMax(1e-8, (mkt.meta.tick_size > 0.0 ? mkt.meta.tick_size : mkt.meta.point) * 0.5);
             bool trail_confirmed = false;
@@ -756,7 +759,7 @@ inline bool PM_Step(const string symbol,
               }
             if(!trail_confirmed && didx_pre >= 0)
               {
-               const int didx_post = Exec_FindDeferredIndex(pkey_t, positions[i].ticket, positions[i].symbol);
+               const int didx_post = Exec_FindDeferredIndex(positions[i].ticket, positions[i].position_id, positions[i].symbol);
                if(didx_post >= 0)
                  {
                   g_oms_deferred[didx_post].sl_at_defer = prev_sl_at_defer;

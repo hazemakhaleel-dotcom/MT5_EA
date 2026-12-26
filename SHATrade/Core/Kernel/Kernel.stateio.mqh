@@ -25,7 +25,9 @@ static ulong    g_kernel_last_save_fail_ts     = 0;
 static bool     g_kernel_last_save_fail_epoch  = false;
 static ulong    g_kernel_state_serialize_count = 0;
 static bool     g_kernel_logged_no_store       = false;
-static string   g_kernel_last_recovery_nonce   = "";
+#define KERNEL_MAX_RECOVERY_NONCES 16
+static string   g_kernel_recovery_nonces[KERNEL_MAX_RECOVERY_NONCES];
+static int      g_kernel_recovery_nonce_count  = 0;
 
 inline void Kernel_ResetStateSaveCache()
   {
@@ -42,7 +44,9 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_save_fail_epoch  = false;
    g_kernel_state_serialize_count = 0;
    g_kernel_logged_no_store       = false;
-   g_kernel_last_recovery_nonce   = "";
+   g_kernel_recovery_nonce_count  = 0;
+   for(int i = 0; i < KERNEL_MAX_RECOVERY_NONCES; ++i)
+      g_kernel_recovery_nonces[i] = "";
   }
 
 inline ulong Kernel_StateSerializeCount()
@@ -66,14 +70,98 @@ enum StateLoadStatus
    SLS_CORRUPT = 2
   };
 
+inline string Kernel_SanitizeRecoveryNonce(const string nonce)
+  {
+   string out = Kernel_SafePersistText(nonce);
+   StringReplace(out, ",", "_");
+   return(out);
+  }
+
 inline string Kernel_GetLastRecoveryNonce()
   {
-   return(g_kernel_last_recovery_nonce);
+   if(g_kernel_recovery_nonce_count <= 0)
+      return("");
+   return(g_kernel_recovery_nonces[g_kernel_recovery_nonce_count - 1]);
+  }
+
+// V466-10: Bounded history check prevents A->B->A nonce replay across restarts.
+inline bool Kernel_HasRecoveryNonce(const string nonce)
+  {
+   const string clean = Kernel_SanitizeRecoveryNonce(nonce);
+   if(clean == "")
+      return(false);
+   for(int i = 0; i < g_kernel_recovery_nonce_count; ++i)
+     {
+      if(g_kernel_recovery_nonces[i] == clean)
+         return(true);
+     }
+   return(false);
   }
 
 inline void Kernel_SetLastRecoveryNonce(const string nonce)
   {
-   g_kernel_last_recovery_nonce = Kernel_SafePersistText(nonce);
+   const string clean = Kernel_SanitizeRecoveryNonce(nonce);
+   if(clean == "")
+      return;
+   // Move/deduplicate to most recent slot so history retains up to 16 distinct nonces.
+   for(int i = 0; i < g_kernel_recovery_nonce_count; ++i)
+     {
+      if(g_kernel_recovery_nonces[i] == clean)
+        {
+         for(int j = i; j < g_kernel_recovery_nonce_count - 1; ++j)
+            g_kernel_recovery_nonces[j] = g_kernel_recovery_nonces[j + 1];
+         g_kernel_recovery_nonces[g_kernel_recovery_nonce_count - 1] = clean;
+         return;
+        }
+     }
+   if(g_kernel_recovery_nonce_count >= KERNEL_MAX_RECOVERY_NONCES)
+     {
+      for(int j = 0; j < KERNEL_MAX_RECOVERY_NONCES - 1; ++j)
+         g_kernel_recovery_nonces[j] = g_kernel_recovery_nonces[j + 1];
+      g_kernel_recovery_nonces[KERNEL_MAX_RECOVERY_NONCES - 1] = clean;
+     }
+   else
+     {
+      g_kernel_recovery_nonces[g_kernel_recovery_nonce_count++] = clean;
+     }
+  }
+
+// V466-10: Archive raw corrupt state file before operator clears quarantine.
+inline bool Kernel_ArchiveCorruptState(const bool persist_state,
+                                       const string symbol,
+                                       const ulong magic_base,
+                                       const string instance_id = "")
+  {
+   if(!persist_state || !StateStore_HasStore() || symbol == "")
+      return(false);
+   const string acct_id = Platform_GetAccountIdentity();
+   string src_key = StateStore_MakeKey(symbol, magic_base, acct_id, instance_id);
+   if(!StateStore_Exists(src_key))
+     {
+      src_key = "";
+      if(instance_id != "")
+        {
+         const string no_inst_key = StateStore_MakeKey(symbol, magic_base, acct_id);
+         if(StateStore_Exists(no_inst_key))
+            src_key = no_inst_key;
+        }
+      if(src_key == "" && acct_id != "")
+        {
+         const string legacy_key = StateStore_MakeKey(symbol, magic_base);
+         if(StateStore_Exists(legacy_key))
+            src_key = legacy_key;
+        }
+      if(src_key == "")
+         return(false);
+     }
+   string raw = "";
+   if(!StateStore_Load(src_key, raw) || raw == "")
+      raw = "UNREADABLE_OR_EMPTY_CORRUPT_STATE\n";
+   const string qkey = src_key + "_quarantine";
+   const bool ok = StateStore_Save(qkey, raw);
+   Kernel_Log(ok ? "STATE_QUARANTINE_ARCHIVED" : "STATE_QUARANTINE_ARCHIVE_FAIL",
+              StringFormat("src=%s dst=%s bytes=%d", src_key, qkey, StringLen(raw)));
+   return(ok);
   }
 
 inline uint Kernel_StateFNV1a(const string text)
@@ -98,8 +186,17 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
    payload += "KILL_REASON=" + Kernel_SafePersistText(st.kill_reason) + "\n";
    payload += StringFormat("PAUSED=%d\n", (st.paused ? 1 : 0));
    payload += "PAUSE_REASON=" + Kernel_SafePersistText(st.pause_reason) + "\n";
-   if(g_kernel_last_recovery_nonce != "")
-      payload += "REC_NONCE=" + Kernel_SafePersistText(g_kernel_last_recovery_nonce) + "\n";
+   if(g_kernel_recovery_nonce_count > 0)
+     {
+      string joined = "";
+      for(int ri = 0; ri < g_kernel_recovery_nonce_count; ++ri)
+        {
+         if(ri > 0)
+            joined += ",";
+         joined += g_kernel_recovery_nonces[ri];
+        }
+      payload += "REC_NONCES=" + joined + "\n";
+     }
    const int fl_cnt = PM_GetFlattenLatchCount();
    if(fl_cnt > 0)
      {
@@ -152,6 +249,23 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
                               (long)defs[i].last_rearm_time,
                               defs[i].position_id,
                               (long)defs[i].created_time);
+     }
+
+   // V466-07: Persist bounded async order ledger across restarts.
+   PendingAsyncOrder asyncs[];
+   const int na = Exec_GetAsyncOrders(asyncs);
+   for(int i = 0; i < na; ++i)
+     {
+      payload += StringFormat("ASYNC=%llu;%s;%llu;%d;%.8f;%.8f;%d;%lld;%d\n",
+                              asyncs[i].order_ticket,
+                              Kernel_SafePersistText(asyncs[i].symbol),
+                              asyncs[i].magic,
+                              (asyncs[i].is_long ? 1 : 0),
+                              asyncs[i].residual_vol,
+                              asyncs[i].target_pos_vol,
+                              (asyncs[i].target_is_reduction ? 1 : 0),
+                              (long)asyncs[i].created_time,
+                              asyncs[i].reconcile_ticks);
      }
    return(payload);
   }
@@ -346,6 +460,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    string   kill_reason    = "";
    bool     paused         = false;
    string   pause_reason   = "";
+   string   rec_nonces_raw = "";
    string   rec_nonce      = "";
    bool     has_ver        = false;
    bool     has_end        = false;
@@ -372,6 +487,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    int track_cnt = 0;
    DeferredBracket defs[];
    int def_cnt = 0;
+   PendingAsyncOrder asyncs[];
+   int async_cnt = 0;
    int skipped_rows = 0;
 
    for(int i = 0; i < nlines; ++i)
@@ -391,32 +508,37 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       if(k != "CRC" && k != "END")
          crc_body += line + "\n";
 
+      long lv = 0;
+      ulong uv = 0;
       if(k == "VER")                     has_ver        = (v == "1");
-      else if(k == "CRC")              { has_crc = true; expected_crc = (uint)StringToInteger(v); }
+      else if(k == "CRC")              { if(!TSB::ParseUlong(v, uv)) return(SLS_CORRUPT); has_crc = true; expected_crc = (uint)uv; }
       else if(k == "END")              { has_end = (v == "1"); end_is_last = has_end; }
-      else if(k == "LAST_ENTRY_BAR")     last_entry_bar = (datetime)StringToInteger(v);
-      else if(k == "NO_REENTRY_BAR")     no_reentry_bar = (datetime)StringToInteger(v);
-      else if(k == "DAY_KEY")            { day_key        = StringToInteger(v); has_day_key = true; }
-      else if(k == "DAY_START_EQ")       { day_start_eq   = StringToDouble(v); has_day_eq = true; }
-      else if(k == "PEAK_EQ")            { peak_eq        = StringToDouble(v); has_peak_eq = true; }
-      else if(k == "DAILY_DD_LATCH")     daily_dd_latch = (StringToInteger(v) != 0);
-      else if(k == "TOTAL_DD_LATCH")     total_dd_latch = (StringToInteger(v) != 0);
-      else if(k == "ERROR_STORM_LATCH")  err_storm      = (StringToInteger(v) != 0);
-      else if(k == "KILL_ACTIVE")        { kill_active    = (StringToInteger(v) != 0); has_kill = true; }
+      else if(k == "LAST_ENTRY_BAR")   { if(!TSB::ParseLong(v, lv) || lv < 0) return(SLS_CORRUPT); last_entry_bar = (datetime)lv; }
+      else if(k == "NO_REENTRY_BAR")   { if(!TSB::ParseLong(v, lv) || lv < 0) return(SLS_CORRUPT); no_reentry_bar = (datetime)lv; }
+      else if(k == "DAY_KEY")          { if(!TSB::ParseLong(v, lv)) return(SLS_CORRUPT); day_key = lv; has_day_key = true; }
+      else if(k == "DAY_START_EQ")     { if(!TSB::ParseDouble(v, day_start_eq)) return(SLS_CORRUPT); has_day_eq = true; }
+      else if(k == "PEAK_EQ")          { if(!TSB::ParseDouble(v, peak_eq))      return(SLS_CORRUPT); has_peak_eq = true; }
+      else if(k == "DAILY_DD_LATCH")   { if(!TSB::ParseLong(v, lv) || (lv != 0 && lv != 1)) return(SLS_CORRUPT); daily_dd_latch = (lv == 1); }
+      else if(k == "TOTAL_DD_LATCH")   { if(!TSB::ParseLong(v, lv) || (lv != 0 && lv != 1)) return(SLS_CORRUPT); total_dd_latch = (lv == 1); }
+      else if(k == "ERROR_STORM_LATCH"){ if(!TSB::ParseLong(v, lv) || (lv != 0 && lv != 1)) return(SLS_CORRUPT); err_storm      = (lv == 1); }
+      else if(k == "KILL_ACTIVE")      { if(!TSB::ParseLong(v, lv) || (lv != 0 && lv != 1)) return(SLS_CORRUPT); kill_active    = (lv == 1); has_kill = true; }
       else if(k == "KILL_REASON")        kill_reason    = v;
-      else if(k == "PAUSED")             { paused         = (StringToInteger(v) != 0); has_paused = true; }
+      else if(k == "PAUSED")           { if(!TSB::ParseLong(v, lv) || (lv != 0 && lv != 1)) return(SLS_CORRUPT); paused         = (lv == 1); has_paused = true; }
       else if(k == "PAUSE_REASON")       pause_reason   = v;
+      else if(k == "REC_NONCES")         rec_nonces_raw = v;
       else if(k == "REC_NONCE")          rec_nonce      = v;
       else if(k == "FLATTEN_LATCH_SYM")
         {
          string f[];
-         if(StringSplit(v, ';', f) >= 3 && f[0] != "")
+         long fl_r = 0;
+         if(StringSplit(v, ';', f) >= 3 && f[0] != "" && TSB::ParseLong(f[1], fl_r) &&
+            fl_r > (long)XR_None && fl_r <= (long)XR_ContractExpiry)
            {
             ArrayResize(fl_syms, fl_sym_cnt + 1);
             ArrayResize(fl_reasons, fl_sym_cnt + 1);
             ArrayResize(fl_labels, fl_sym_cnt + 1);
             fl_syms[fl_sym_cnt]    = f[0];
-            fl_reasons[fl_sym_cnt] = (ExitReason)StringToInteger(f[1]);
+            fl_reasons[fl_sym_cnt] = (ExitReason)fl_r;
             fl_labels[fl_sym_cnt]  = f[2];
             fl_sym_cnt++;
            }
@@ -426,10 +548,12 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       else if(k == "FLATTEN_LATCH")
         {
          string f[];
-         if(StringSplit(v, ';', f) >= 3)
+         long fl_on = 0, fl_r = 0;
+         if(StringSplit(v, ';', f) >= 3 && TSB::ParseLong(f[0], fl_on) && TSB::ParseLong(f[1], fl_r) &&
+            fl_r <= (long)XR_ContractExpiry && (fl_on == 0 ? (fl_r >= (long)XR_None) : (fl_r > (long)XR_None)))
            {
-            fl_latched = (StringToInteger(f[0]) != 0);
-            fl_reason  = (ExitReason)StringToInteger(f[1]);
+            fl_latched = (fl_on != 0);
+            fl_reason  = (ExitReason)fl_r;
             fl_label   = f[2];
            }
          else
@@ -441,11 +565,11 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
          if(StringSplit(v, ';', f) >= 6)
            {
             ulong raw_t = 0;
-            const double rdist  = StringToDouble(f[1]);
-            const long   raw_lm = StringToInteger(f[2]);
-            const long   raw_mw = StringToInteger(f[3]);
-            const long   raw_mc = StringToInteger(f[4]);
-            if(!TSB::ParseUlong(f[0], raw_t) || raw_t == 0 || !TSB::IsFinite(rdist) || rdist < 0.0 ||
+            double rdist = 0.0;
+            long raw_lm = 0, raw_mw = 0, raw_mc = 0, raw_be = 0;
+            if(!TSB::ParseUlong(f[0], raw_t) || raw_t == 0 || !TSB::ParseDouble(f[1], rdist) || rdist < 0.0 ||
+               !TSB::ParseLong(f[2], raw_lm) || !TSB::ParseLong(f[3], raw_mw) ||
+               !TSB::ParseLong(f[4], raw_mc) || !TSB::ParseLong(f[5], raw_be) ||
                raw_lm < 0 || raw_mw < 0 || raw_mc < 0)
               {
                skipped_rows++;
@@ -458,7 +582,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             tracks[track_cnt].last_modify_time    = (datetime)raw_lm;
             tracks[track_cnt].mod_window_start    = (datetime)raw_mw;
             tracks[track_cnt].mod_count_in_window = (int)raw_mc;
-            tracks[track_cnt].be_applied          = (StringToInteger(f[5]) != 0);
+            tracks[track_cnt].be_applied          = (raw_be != 0);
             track_cnt++;
            }
          else
@@ -470,21 +594,18 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
          if(StringSplit(v, ';', f) >= 10)
            {
             ulong raw_t = 0, raw_m = 0;
-            const double dsl    = StringToDouble(f[4]);
-            const double dtp    = StringToDouble(f[5]);
-            const double sl_def = StringToDouble(f[6]);
-            const double tp_def = StringToDouble(f[7]);
-            const long   raw_fl = StringToInteger(f[8]);
-            const long   raw_lr = StringToInteger(f[9]);
-            if(!TSB::ParseUlong(f[0], raw_t) || !TSB::ParseUlong(f[2], raw_m) || f[1] == "" || f[1] != symbol)
+            double dsl = 0.0, dtp = 0.0, sl_def = 0.0, tp_def = 0.0;
+            long raw_il = 0, raw_fl = 0, raw_lr = 0;
+            if(!TSB::ParseUlong(f[0], raw_t) || !TSB::ParseUlong(f[2], raw_m) || f[1] == "" || f[1] != symbol ||
+               !TSB::ParseLong(f[3], raw_il) || !TSB::ParseLong(f[8], raw_fl) || !TSB::ParseLong(f[9], raw_lr))
               {
                skipped_rows++;
                continue;
               }
             if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic(raw_m, magic_base))
                continue;
-            if(!TSB::IsFinite(dsl) || !TSB::IsFinite(dtp) || dsl < 0.0 || dtp < 0.0 ||
-               !TSB::IsFinite(sl_def) || !TSB::IsFinite(tp_def) || sl_def < 0.0 || tp_def < 0.0 ||
+            if(!TSB::ParseDouble(f[4], dsl) || !TSB::ParseDouble(f[5], dtp) || dsl < 0.0 || dtp < 0.0 ||
+               !TSB::ParseDouble(f[6], sl_def) || !TSB::ParseDouble(f[7], tp_def) || sl_def < 0.0 || tp_def < 0.0 ||
                raw_fl < 0 || raw_fl > 1000 || raw_lr < 0)
               {
                skipped_rows++;
@@ -494,8 +615,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             long  raw_ct  = 0;
             if(ArraySize(f) >= 12)
               {
-               raw_ct = StringToInteger(f[11]);
-               if(!TSB::ParseUlong(f[10], raw_pid) || raw_ct < 0)
+               if(!TSB::ParseUlong(f[10], raw_pid) || !TSB::ParseLong(f[11], raw_ct) || raw_ct < 0)
                  {
                   skipped_rows++;
                   continue;
@@ -506,7 +626,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
             defs[def_cnt].ticket          = raw_t;
             defs[def_cnt].symbol          = f[1];
             defs[def_cnt].magic           = raw_m;
-            defs[def_cnt].is_long         = (StringToInteger(f[3]) != 0);
+            defs[def_cnt].is_long         = (raw_il != 0);
             defs[def_cnt].desired_sl      = dsl;
             defs[def_cnt].desired_tp      = dtp;
             defs[def_cnt].sl_at_defer     = sl_def;
@@ -523,6 +643,46 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
                defs[def_cnt].created_time = now;
               }
             def_cnt++;
+           }
+         else
+            skipped_rows++;
+        }
+      else if(k == "ASYNC")
+        {
+         string f[];
+         if(StringSplit(v, ';', f) >= 9 && async_cnt < TSB_ASYNC_LEDGER_CAP)
+           {
+            ulong raw_ot = 0, raw_m = 0;
+            double rvol = 0.0, tvol = 0.0;
+            long raw_il = 0, raw_red = 0, raw_ct = 0, raw_rt = 0;
+            if(!TSB::ParseUlong(f[0], raw_ot) || !TSB::ParseUlong(f[2], raw_m) || f[1] == "" || f[1] != symbol ||
+               !TSB::ParseLong(f[3], raw_il) || (raw_il != 0 && raw_il != 1) ||
+               !TSB::ParseLong(f[6], raw_red) || (raw_red != 0 && raw_red != 1) ||
+               !TSB::ParseLong(f[7], raw_ct) || !TSB::ParseLong(f[8], raw_rt))
+              {
+               skipped_rows++;
+               continue;
+              }
+            if(filter_magic && raw_m > 0 && !TSB::IsOwnedMagic(raw_m, magic_base))
+               continue;
+            if(!TSB::ParseDouble(f[4], rvol) || !TSB::ParseDouble(f[5], tvol) || rvol < 0.0 || tvol < 0.0 ||
+               raw_ct < 0 || raw_rt < 0)
+              {
+               skipped_rows++;
+               continue;
+              }
+            ArrayResize(asyncs, async_cnt + 1, TSB_ASYNC_LEDGER_CAP);
+            asyncs[async_cnt].Reset();
+            asyncs[async_cnt].order_ticket        = raw_ot;
+            asyncs[async_cnt].symbol              = f[1];
+            asyncs[async_cnt].magic               = raw_m;
+            asyncs[async_cnt].is_long             = (raw_il != 0);
+            asyncs[async_cnt].residual_vol        = rvol;
+            asyncs[async_cnt].target_pos_vol      = tvol;
+            asyncs[async_cnt].target_is_reduction = (raw_red != 0);
+            asyncs[async_cnt].created_time        = (raw_ct > 0 ? (datetime)raw_ct : now);
+            asyncs[async_cnt].reconcile_ticks     = (int)raw_rt;
+            async_cnt++;
            }
          else
             skipped_rows++;
@@ -584,9 +744,22 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       PM_RestoreFlattenLatch(fl_latched, fl_reason, fl_label);
    if(def_cnt > 0)
       Exec_RestoreDeferredBrackets(defs);
+   if(async_cnt > 0)
+      Exec_RestoreAsyncOrders(asyncs);
    out_last_entry_bar = last_entry_bar;
    out_no_reentry_bar = no_reentry_bar;
-   g_kernel_last_recovery_nonce = rec_nonce;
+   g_kernel_recovery_nonce_count = 0;
+   for(int ri = 0; ri < KERNEL_MAX_RECOVERY_NONCES; ++ri)
+      g_kernel_recovery_nonces[ri] = "";
+   if(rec_nonces_raw != "")
+     {
+      string nparts[];
+      const int ncnt = StringSplit(rec_nonces_raw, ',', nparts);
+      for(int ri = 0; ri < ncnt; ++ri)
+         Kernel_SetLastRecoveryNonce(nparts[ri]);
+     }
+   if(rec_nonce != "")
+      Kernel_SetLastRecoveryNonce(rec_nonce);
 
    Telemetry st_after;
    State_Get(st_after);

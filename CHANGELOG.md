@@ -1,5 +1,20 @@
 # Changelog
 
+## v4.6.6 (2026-12-25)
+
+- **AMP Futures & Deinit Lifecycle (`V466-01..V466-04`, `V466-14..V466-17`, `V466-20`, `V466-22`):**
+  - Narrowed full resting-TP cancel on `OnDeinit` to `REASON_REMOVE`, `REASON_CHARTCLOSE`, and `REASON_PROGRAM`; all other `REASON_*` codes (`CHARTCHANGE`, `PARAMETERS`, `RECOMPILE`, `TEMPLATE`, `CLOSE`, `ACCOUNT`, `INITFAILED`) preserve live resting TPs and sweep orphans only.
+  - Preserved `g_amp_disabled_sweep_pending` while live parent positions remain open (sweeping newly-orphaned TPs on post-init close) and across `ValidateInputs()` failures.
+  - Forwarded canonical `pos.ticket` in `AMP::ClosePosition` (fixing `position_id != ticket`) with post-close confirmation before clearing tracking, and confirmed cancel before wiping `m_active_tp`/`m_pending_tp` in `AMP::ModifyPosition(tp<=0)`.
+  - Added `async_unconfirmed` on `AMPPendingTPRearm` (persisted on `A|` rows) so unconfirmed async TP drops re-arm (`AMP_TP_ASYNC_REJECT_REARM`) while confirmed live orders still respect same-day manual cancels; added reverse-suspect halt on unresolved 120s `pos_key==0` expiry, `LoadTPState` symbol/magic/numeric validation, `RC_SKIPPED` reverse-watch at all 3 sweep sites, and honest `suppress_new_tp_mutations` parameter naming.
+- **OMS, Reconcile & PositionManager (`V466-05..V466-07`, `V466-09`, `V466-11..V466-13`, `V466-21`):**
+  - Reordered `Exec_ReconcileAsyncOrders` to evaluate `target_is_reduction`/`target_pos_vol` before `broker_orders`, added deal-history terminal resolution (`ASYNC_ORDER_RESOLVED_HISTORY`), persisted `ASYNC=` rows across restarts with cap-16 fail-closed (`RC_FATAL`), and scoped `ExecutionOMS` `pre_open[]` by `(symbol, magic)`.
+  - Added `recovery_ambiguous` fail-closed output to `Exec_TryRecoverAfterRetry` on read failure or multi-match; decoupled `PM_ConfirmBracketViaReconcile` from global `rep.healed`; defaulted `ReconcileReport::Reset()` `healed=false`; enforced strict same-field `Exec_FindDeferredIndex` (fixing all 8 reversed callers); tightened `Exec_IsBracketSatisfied` so `sl_at_defer<=0` requires manual SL at least as tight as `desired_sl`.
+- **Kernel, Signals, Risk & Platform Contract (`V466-08`, `V466-10`, `V466-18`, `V466-19`, `V466-23`, `V466-24`):**
+  - Replaced scalar `REC_NONCE` with 16-entry `REC_NONCES` history (blocking `A->B->A` replay), moved nonce commit after all requested resets complete, and archived corrupt state to `<key>_quarantine` before clearing quarantine.
+  - Added strict finite decimal parser `TSB::ParseDouble` across `Kernel.stateio.mqh` and `AMPFuturesBlock.mqh`; clamped untrusted strategy outputs (`strength_0_100`, canonical `strategy_tag`, authoritative slot `magic`) in `SignalRegistry` and `Risk_BuildIntents`; moved `!acc_ok` gate before `g_kernel_last_entry_bar`; added `n > ArraySize(out)` guard in Checked getters; aligned `KernelConfig::ResetSafe()` `max_total_dd_pct = 8.0`.
+- **Verification (`401/401 PASS`):** Added adversarial multi-step tests `E2E-165..183` (`401/401` checks, `98/98` `ResetEnv()` parity, `2/2` presets, `0` warnings, `0` stderr).
+
 ## v4.6.5 (2026-12-25)
 
 ### Pre-Live Hardening, Lifecycle Integrity & Consistency Remediation (`V465-01`..`V465-11`)

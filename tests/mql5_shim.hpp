@@ -1179,6 +1179,16 @@ inline bool HistoryDealSelect(ulong ticket) {
     g_env().sel_deal_ticket = ticket;
     return true;
 }
+inline bool HistorySelect(datetime from_date, datetime to_date) {
+    if (g_env().deal_info_fail) return false;
+    g_env().sel_deal_ticket = 0;
+    g_env().sel_history_deals.clear();
+    for (const auto& kv : g_env().deals) {
+        if (kv.second.time >= from_date && kv.second.time <= to_date)
+            g_env().sel_history_deals.push_back(kv.first);
+    }
+    return true;
+}
 inline bool HistorySelectByPosition(long position_id) {
     g_env().sel_deal_ticket = 0;
     g_env().sel_history_deals.clear();

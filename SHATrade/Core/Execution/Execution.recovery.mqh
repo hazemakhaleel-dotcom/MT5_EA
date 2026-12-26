@@ -55,14 +55,19 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
                                       RetInfo &out_ret,
                                       bool &defer_bracket,
                                       bool &recovered_net_add,
+                                      bool &recovery_ambiguous,
                                       const datetime send_start_time = 0)
   {
+   recovery_ambiguous = false;
    if(!is_pending)
      {
       PositionInfo cur_pos[];
       int cur_cnt = 0;
       if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, cur_pos, cur_cnt))
+        {
+         recovery_ambiguous = true;
          return(false);
+        }
       int    matched_idx   = -1;
       int    matched_count = 0;
       bool   matched_net   = false;
@@ -114,13 +119,18 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
            }
          return(true);
         }
+      if(matched_count > 1)
+         recovery_ambiguous = true;
       return(false);
      }
 
    OrderInfo cur_ord[];
    int cur_cnt = 0;
    if(!Platform_GetOpenOrdersChecked(req.sig.symbol, 0, false, cur_ord, cur_cnt))
+     {
+      recovery_ambiguous = true;
       return(false);
+     }
    const double px_tol = MathMax(1e-8, (tick_size > 0.0 ? tick_size * 0.5 : 1e-8));
    int matched_idx   = -1;
    int matched_count = 0;
@@ -145,6 +155,8 @@ inline bool Exec_TryRecoverAfterRetry(const ExecRequest &req,
       out_ret                = RetOk("ORDER_RECOVERED_AFTER_RETRY");
       return(true);
      }
+   if(matched_count > 1)
+      recovery_ambiguous = true;
    return(false);
   }
 
@@ -176,11 +188,12 @@ inline bool Exec_PollAmbiguousRecovery(const ExecPolicy &pol,
    for(int p = 1; p <= polls; ++p)
      {
       Exec_RetryDelay(p, pol.retry_backoff_ms, pol.non_blocking_poll);
+      bool rec_ambig = false;
       if(Exec_TryRecoverAfterRetry(req, is_long, is_pending, o_kind, has_bracket,
                                    norm_sl, norm_tp, norm_pending_px, tick_size, acct_mode,
                                    pre_tickets, pre_keys, pre_volumes, pre_count,
                                    pre_order_tickets, last_res, out_ret,
-                                   defer_bracket, recovered_net_add, send_start_time))
+                                   defer_bracket, recovered_net_add, rec_ambig, send_start_time))
          return(true);
      }
    return(false);
@@ -202,6 +215,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                                         bool &slip_recorded)
   {
    ulong  pos_ticket   = report.position_ticket;
+   ulong  pos_id       = 0;
    ulong  pos_key      = report.position_ticket;
    bool   pos_verified = false;
    double matched_sl   = 0.0;
@@ -287,6 +301,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
       if(matched_idx >= 0)
         {
          pos_ticket   = open_pos[matched_idx].ticket;
+         pos_id       = open_pos[matched_idx].position_id;
          pos_key      = TSB::PositionKey(open_pos[matched_idx]);
          matched_sl   = open_pos[matched_idx].sl;
          matched_tp   = open_pos[matched_idx].tp;
@@ -408,7 +423,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
    else if(pos_verified)
      {
       report.bracket_status = BRK_DEFERRED;
-      Exec_MarkBracketDeferred(pos_key, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp);
+      Exec_MarkBracketDeferred(pos_ticket, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp, pos_id);
       Kernel_Log("BRACKET_DEFERRED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
                  req.sig.symbol, pos_key, norm_sl, norm_tp));
      }

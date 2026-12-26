@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.65"
-#property description "SHATrade v4.6.5 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.66"
+#property description "SHATrade v4.6.6 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -300,6 +300,13 @@ bool ValidateInputs()
    return(true);
   }
 
+void PersistDisabledReverseHaltIfSuspect(const ulong magic_base, const string sym,
+                                         const string inst, const bool persist_enabled)
+  {
+   if(AMP_ConsumeDisabledReverseSuspect() && persist_enabled && MQLInfoInteger(MQL_TESTER) == 0)
+      AMP_PersistDisabledReverseHalt(TSB::MagicBase(magic_base), (sym != "" ? sym : _Symbol), inst);
+  }
+
 int OnInit()
   {
    if(!ValidateInputs())
@@ -310,8 +317,9 @@ int OnInit()
          const string sw_sym  = (INP_KernelSymbol != "" ? INP_KernelSymbol : _Symbol);
          const string sw_inst = (INP_InstanceId != "" ? INP_InstanceId : ("C" + IntegerToString((long)ChartID())));
          PlatformMT5_Bind();
+         // V466-22: Preserve pending disabled-sweep state if transient broker read failed.
          AMP_SweepOrphanRestingTPsIfDisabled(TSB::MagicBase(INP_KernelMagicBase), sw_sym, sw_inst);
-         AMP_ResetDisabledSweepState();
+         PersistDisabledReverseHaltIfSuspect(INP_KernelMagicBase, sw_sym, sw_inst, INP_KernelPersistState);
          PlatformMT5_Unbind();
         }
       return(INIT_PARAMETERS_INCORRECT);
@@ -342,6 +350,7 @@ int OnInit()
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
+      PersistDisabledReverseHaltIfSuspect(cfg.magic_base, cfg.symbol, cfg.instance_id, cfg.persist_state);
       AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -349,6 +358,7 @@ int OnInit()
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
+      PersistDisabledReverseHaltIfSuspect(cfg.magic_base, cfg.symbol, cfg.instance_id, cfg.persist_state);
       AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -357,6 +367,7 @@ int OnInit()
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
+      PersistDisabledReverseHaltIfSuspect(cfg.magic_base, cfg.symbol, cfg.instance_id, cfg.persist_state);
       AMP_Unbind(TSB::MagicBase(cfg.magic_base), true, true);
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -368,7 +379,7 @@ int OnInit()
    const bool any_rec = (INP_KernelClearKillOnStart || INP_KernelResetTotalDDOnStart || INP_KernelResetErrorStormOnStart);
    if(any_rec)
      {
-      if(INP_KernelRecoveryNonce != "" && INP_KernelRecoveryNonce != Kernel_GetLastRecoveryNonce())
+      if(INP_KernelRecoveryNonce != "" && !Kernel_HasRecoveryNonce(INP_KernelRecoveryNonce))
         {
          if(Kernel_IsStateCorrupt() && !INP_KernelClearKillOnStart)
            {
@@ -376,13 +387,20 @@ int OnInit()
            }
          else
            {
-            Kernel_SetLastRecoveryNonce(INP_KernelRecoveryNonce);
             if(INP_KernelClearKillOnStart)
                Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
-            if(INP_KernelResetTotalDDOnStart)
-               Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
-            if(INP_KernelResetErrorStormOnStart)
-               Kernel_ResetErrorStorm("OPERATOR_INPUT_RESET");
+            if(Kernel_IsStateCorrupt())
+              {
+               Kernel_Log("RECOVERY_BLOCKED_QUARANTINE", StringFormat("nonce=%s reason=ARCHIVE_OR_CLEAR_FAILED", INP_KernelRecoveryNonce));
+              }
+            else
+              {
+               if(INP_KernelResetTotalDDOnStart)
+                  Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
+               if(INP_KernelResetErrorStormOnStart)
+                  Kernel_ResetErrorStorm("OPERATOR_INPUT_RESET");
+               Kernel_CommitRecoveryNonce(INP_KernelRecoveryNonce);
+              }
            }
         }
       else
@@ -390,6 +408,9 @@ int OnInit()
          Kernel_Log("RECOVERY_NONCE_CONSUMED", StringFormat("nonce=%s", INP_KernelRecoveryNonce));
         }
      }
+
+   if(AMP_ConsumeDisabledReverseSuspect())
+      Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
       Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
@@ -406,12 +427,13 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   // V466-01: Enumerate all MT5 REASON_* cases: full cancel on permanent removal (REMOVE/CHARTCLOSE/PROGRAM),
+   // orphan-only sweep on every other reason (CLOSE/ACCOUNT/INITFAILED/PARAMETERS/RECOMPILE/TEMPLATE/CHARTCHANGE/unknown)
+   // so live TPs stay intact while already-orphaned TPs are never abandoned across config/symbol/magic reloads.
    const bool is_full_remove = (reason == REASON_REMOVE || reason == REASON_CHARTCLOSE ||
                                 reason == REASON_PROGRAM);
-   const bool is_orphan_only = (reason == REASON_CLOSE || reason == REASON_ACCOUNT ||
-                                reason == REASON_INITFAILED);
-   const bool sweep_tps      = (is_full_remove || is_orphan_only);
-   AMP_Unbind(Kernel_MagicBase(), sweep_tps, is_orphan_only);
+   const bool is_orphan_only = !is_full_remove;
+   AMP_Unbind(Kernel_MagicBase(), true, is_orphan_only);
    Kernel_Deinit(reason);
    Signals_ClearAll();
    PlatformMT5_Unbind();
@@ -420,14 +442,22 @@ void OnDeinit(const int reason)
 void OnTick()
   {
    if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
+     {
       AMP_RetryDisabledOrphanSweepIfPending();
+      if(AMP_ConsumeDisabledReverseSuspect())
+         Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+     }
    Kernel_Tick();
   }
 
 void OnTimer()
   {
    if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
+     {
       AMP_RetryDisabledOrphanSweepIfPending();
+      if(AMP_ConsumeDisabledReverseSuspect())
+         Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+     }
    Kernel_Timer();
   }
 

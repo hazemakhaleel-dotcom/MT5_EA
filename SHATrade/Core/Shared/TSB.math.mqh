@@ -122,7 +122,11 @@ namespace TSB
       const int seed_start = eff_size - period;
       double sum = 0.0;
       for(int i = seed_start; i < eff_size; ++i)
+        {
+         if(!IsFinite(bars[i].close))
+            return(false);
          sum += bars[i].close;
+        }
 
       double ema = sum / (double)period;
       const double alpha = 2.0 / ((double)period + 1.0);
@@ -130,11 +134,15 @@ namespace TSB
          prev_out = ema;
       for(int i = seed_start - 1; i >= target_shift; --i)
         {
+         if(!IsFinite(bars[i].close))
+            return(false);
          ema = (bars[i].close * alpha) + (ema * (1.0 - alpha));
          if(want_prev && i == target_shift + 1)
             prev_out = ema;
         }
 
+      if(!IsFinite(ema) || (want_prev && !IsFinite(prev_out)))
+         return(false);
       ema_out = ema;
       return(true);
      }
@@ -171,6 +179,8 @@ namespace TSB
       double tr_sum = 0.0;
       for(int i = oldest_tr; i >= seed_end; --i)
         {
+         if(!IsFinite(bars[i].high) || !IsFinite(bars[i].low) || !IsFinite(bars[i + 1].close))
+            return(0.0);
          const double hl = bars[i].high - bars[i].low;
          const double hc = MathAbs(bars[i].high - bars[i + 1].close);
          const double lc = MathAbs(bars[i].low  - bars[i + 1].close);
@@ -180,6 +190,8 @@ namespace TSB
       double atr = tr_sum / (double)period;
       for(int i = seed_end - 1; i >= shift; --i)
         {
+         if(!IsFinite(bars[i].high) || !IsFinite(bars[i].low) || !IsFinite(bars[i + 1].close))
+            return(0.0);
          const double hl = bars[i].high - bars[i].low;
          const double hc = MathAbs(bars[i].high - bars[i + 1].close);
          const double lc = MathAbs(bars[i].low  - bars[i + 1].close);
@@ -187,7 +199,7 @@ namespace TSB
          atr = ((atr * (double)(period - 1)) + tr) / (double)period;
         }
 
-      return(atr);
+      return(IsFinite(atr) ? atr : 0.0);
      }
   }
 

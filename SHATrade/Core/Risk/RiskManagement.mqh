@@ -528,8 +528,10 @@ inline int Risk_BuildIntents(const RiskContext &rc,
       int best = i;
       for(int j = i + 1; j < n; ++j)
         {
-         if(signals[order[j]].strength_0_100 > signals[order[best]].strength_0_100 ||
-            (signals[order[j]].strength_0_100 == signals[order[best]].strength_0_100 && order[j] < order[best]))
+         // V466-08: Clamp untrusted strength_0_100 to [0..100] before margin-budget ranking.
+         const int sj = MathMax(0, MathMin(100, signals[order[j]].strength_0_100));
+         const int sb = MathMax(0, MathMin(100, signals[order[best]].strength_0_100));
+         if(sj > sb || (sj == sb && order[j] < order[best]))
             best = j;
         }
       if(best != i)
@@ -579,19 +581,24 @@ inline int Risk_BuildIntents(const RiskContext &rc,
         }
 
       out_intents[count].Reset();
-      out_intents[count].sig             = signals[idx];
-      out_intents[count].sig.entry_price = eff_entry_px;
-      out_intents[count].sizing          = sz;
-      ulong resolved_magic = TSB::MagicFor(signals[idx].strategy_tag, magic_base);
+      out_intents[count].sig                = signals[idx];
+      out_intents[count].sig.strength_0_100 = MathMax(0, MathMin(100, signals[idx].strength_0_100));
+      if(out_intents[count].sig.strategy_tag == "")
+         out_intents[count].sig.strategy_tag = "UNNAMED";
+      out_intents[count].sig.entry_price    = eff_entry_px;
+      out_intents[count].sizing             = sz;
+      const ulong eff_base = TSB::MagicBase(magic_base);
+      ulong resolved_magic = TSB::MagicFor(out_intents[count].sig.strategy_tag, eff_base);
       if(signals[idx].magic > 0)
         {
-         if(magic_base == 0 || TSB::IsOwnedMagic(signals[idx].magic, magic_base))
+         if(signals[idx].magic == resolved_magic)
             resolved_magic = signals[idx].magic;
          else
-            Kernel_Log("RISK_UNOWNED_SIG_MAGIC", StringFormat("sym=%s magic=%llu base=%llu", signals[idx].symbol, signals[idx].magic, magic_base));
+            Kernel_Log("RISK_UNOWNED_SIG_MAGIC", StringFormat("sym=%s tag=%s magic=%llu expected=%llu base=%llu",
+                       signals[idx].symbol, out_intents[count].sig.strategy_tag, signals[idx].magic, resolved_magic, eff_base));
         }
       out_intents[count].magic   = resolved_magic;
-      out_intents[count].comment = "SHA|" + signals[idx].strategy_tag;
+      out_intents[count].comment = "SHA|" + out_intents[count].sig.strategy_tag;
       count++;
      }
 

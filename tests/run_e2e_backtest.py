@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-SHATrade v4.6.5 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
+SHATrade v4.6.6 Headless Verification, 2-Bucket Portability, E2E Stress & MTF Backtest Runner.
 Runs:
   1. Strict DAG + Bucket 1 Portability Gate (zero MT5/AMP leaks in Core/ & Strategies/)
   2. All 6 MQL5 test scripts compiled against tests/mql5_shim.hpp
-  3. 164 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
+  3. 183 E2E Kernel stress, regression, persistence, optimization, futures, AMP & portability scenarios
   4. 9 deterministic offline FX backtests (M1/M15/H1/H4/D1) + 2 multi-week CME MES Futures/AMP backtests
 """
 import math
@@ -80,7 +80,7 @@ def block_layer(path: Path):
 
 
 def static_checks(files):
-    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.5) ===")
+    print(f"=== Static checks on {len(files)} MQL5 files (2-Bucket v4.6.6) ===")
     guards = {}
     graph = {}
 
@@ -1026,7 +1026,7 @@ static bool CheckInvalidInput(T &inp, const T bad) {
 }
 
 static void RunScenarios() {
-    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..164)...\n");
+    std::printf("[SCENARIO] Running E2E Kernel stress, regression & portability scenarios (E2E-1..183)...\n");
 
     // 1. Non-reversal exit MUST suppress same-bar opposite re-entry even when entry_on_new_bar_only=false.
     {
@@ -2642,7 +2642,7 @@ static void RunScenarios() {
 
         // (d) P1-10: TP-only manual edit does NOT clear deferred SL protection when actual_sl == 0.
         bool p110_ok = (!Exec_IsBracketSatisfied(0.0, 1.12000, 1.09500, 1.11000, 0.0, 0.0) &&
-                         Exec_IsBracketSatisfied(1.09400, 0.0, 1.09500, 1.11000, 0.0, 0.0));
+                         Exec_IsBracketSatisfied(1.09600, 0.0, 1.09500, 1.11000, 0.0, 0.0));
 
         // (e) P1-11: Portfolio open-risk cap rejects when equity<=0 or an open position has no SL.
         MqlArray<OrderIntent> ints; ints.resize(1);
@@ -7438,13 +7438,13 @@ static void RunScenarios() {
             const bool r2_noop = (State_IsKillActive() && State_HasHealth((uint)HF_ErrorStorm));
             OnDeinit(0);
 
-            // V465-06: KernelConfig::ResetSafe() sets non-zero max_total_dd_pct == 10.0 and trips Kill on >10% drop
+            // V465-06: KernelConfig::ResetSafe() sets non-zero max_total_dd_pct == 8.0 and trips Kill on >8% drop
             KernelConfig kc160_safe; kc160_safe.ResetSafe();
             kc160_safe.symbol = "EURUSD"; kc160_safe.timeframe = TF_H1; kc160_safe.persist_state = false;
             g_env().equity = 10000.0; g_env().balance = 10000.0;
             Kernel_Init(kc160_safe);
-            State_UpdateAccount(8900.0, g_env().server_time + 60); // 11% DD > 10%
-            const bool safe_tdd_ok = (MathAbs(kc160_safe.state_cfg.max_total_dd_pct - 10.0) < 1e-6 &&
+            State_UpdateAccount(8900.0, g_env().server_time + 60); // 11% DD > 8%
+            const bool safe_tdd_ok = (MathAbs(kc160_safe.state_cfg.max_total_dd_pct - 8.0) < 1e-6 &&
                                       kc160_safe.state_cfg.kill_on_total_dd &&
                                       State_HasHealth((uint)HF_TotalDDReached) && State_IsKillActive());
             Kernel_Deinit(0);
@@ -7506,10 +7506,10 @@ static void RunScenarios() {
             np162.type = POSITION_TYPE_BUY; np162.volume = 1.5; np162.open_price = 5000.0; np162.magic = 900000;
             g_env().positions.push_back(np162);
             ReconcileReport r162a; Exec_Reconcile(r162a, "MES", 900000, true);
-            const bool net_holds_partial = (Exec_AsyncOrderCount() == 1); // 1.5 < 3.0 -> still pending
+            const bool net_holds_partial = (ArraySize(g_oms_async_orders) == 1); // 1.5 < 3.0 -> still pending
             g_env().positions[0].volume = 3.0; // residual 1.5 fills into original position_id 5001 (!= 5002)
             ReconcileReport r162b; Exec_Reconcile(r162b, "MES", 900000, true);
-            const bool net_resolves_full = (Exec_AsyncOrderCount() == 0);
+            const bool net_resolves_full = (ArraySize(g_oms_async_orders) == 0);
 
             // (b) Hedging partial fill: new entry 2.0 (ticket 6001) partially fills 0.8 (target=2.0)
             ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -7519,10 +7519,10 @@ static void RunScenarios() {
             hp162.type = POSITION_TYPE_BUY; hp162.volume = 0.8; hp162.open_price = 1.10000; hp162.magic = 900000;
             g_env().positions.push_back(hp162);
             ReconcileReport r162c; Exec_Reconcile(r162c, "EURUSD", 900000, true);
-            const bool hdg_holds_partial = (Exec_AsyncOrderCount() == 1); // 0.8 < 2.0 even though ticket==order_ticket!
+            const bool hdg_holds_partial = (ArraySize(g_oms_async_orders) == 1); // 0.8 < 2.0 even though ticket==order_ticket!
             g_env().positions[0].volume = 2.0;
             ReconcileReport r162d; Exec_Reconcile(r162d, "EURUSD", 900000, true);
-            const bool hdg_resolves_full = (Exec_AsyncOrderCount() == 0);
+            const bool hdg_resolves_full = (ArraySize(g_oms_async_orders) == 0);
 
             // (c) Netting opposite-side partial reduction (LONG 3.0, SHORT 2.0 partial -> target_is_reduction, target=1.0) & exact close (target=0.0)
             ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
@@ -7532,18 +7532,18 @@ static void RunScenarios() {
             nr162.type = POSITION_TYPE_BUY; nr162.volume = 2.5; nr162.open_price = 5000.0; nr162.magic = 900000;
             g_env().positions.push_back(nr162);
             ReconcileReport r162e; Exec_Reconcile(r162e, "MES", 900000, true);
-            const bool net_red_holds = (Exec_AsyncOrderCount() == 1); // opp LONG 2.5 > 1.0 -> holds
+            const bool net_red_holds = (ArraySize(g_oms_async_orders) == 1); // opp LONG 2.5 > 1.0 -> holds
             g_env().positions[0].volume = 1.0;
             ReconcileReport r162f; Exec_Reconcile(r162f, "MES", 900000, true);
-            const bool net_red_resolves = (Exec_AsyncOrderCount() == 0);
+            const bool net_red_resolves = (ArraySize(g_oms_async_orders) == 0);
             // Exact close: LONG 1.0, SHORT 1.0 partial -> target_is_reduction=true, target=0.0
             Exec_RecordAsyncOrder(5011, "MES", 900000, false, 0.5, 0.0, true);
             g_env().positions[0].volume = 0.5;
             ReconcileReport r162g; Exec_Reconcile(r162g, "MES", 900000, true);
-            const bool net_cls_holds = (Exec_AsyncOrderCount() == 1);
+            const bool net_cls_holds = (ArraySize(g_oms_async_orders) == 1);
             g_env().positions.clear();
             ReconcileReport r162h; Exec_Reconcile(r162h, "MES", 900000, true);
-            const bool net_cls_resolves = (Exec_AsyncOrderCount() == 0);
+            const bool net_cls_resolves = (ArraySize(g_oms_async_orders) == 0);
 
             ECheck(net_holds_partial && net_resolves_full && hdg_holds_partial && hdg_resolves_full &&
                    net_red_holds && net_red_resolves && net_cls_holds && net_cls_resolves,
@@ -7694,6 +7694,1539 @@ static void RunScenarios() {
 
             ECheck(tf_preserved_kill && sweep_on_bad_inp && close_preserves_live_tp,
                    "E2E-164: v4.6.5 chart TF-switch continuity, orphan sweep on bad inputs & REASON_CLOSE live-TP preservation");
+        }
+
+        // E2E-165: V466-01 + V466-02 + V466-22
+        // (1) OnDeinit REASON_CHARTCHANGE/PARAMETERS/RECOMPILE preserve live TP while sweeping orphan TP; REASON_REMOVE cancels all.
+        // (2) Disabled mode (INP_AMPEnable=false) keeps sweep pending while parent is live, then sweeps once parent closes post-init.
+        // (3) Invalid inputs on OnInit do NOT clear pending disabled sweep latch.
+        {
+            MockPos lp{}; lp.ticket = 7401; lp.position_id = 7401; lp.symbol = "MES"; lp.type = POSITION_TYPE_BUY;
+            lp.volume = 1.0; lp.open_price = 5000.00; lp.sl = 4990.00; lp.magic = 900001;
+            MockOrd ltp{}; ltp.ticket = 7402; ltp.symbol = "MES"; ltp.type = ORDER_TYPE_SELL_LIMIT;
+            ltp.volume = 1.0; ltp.price_open = 5020.00; ltp.magic = 900001; ltp.comment = "AMP_TP|7401";
+            MockOrd otp{}; otp.ticket = 7403; otp.symbol = "MES"; otp.type = ORDER_TYPE_SELL_LIMIT;
+            otp.volume = 1.0; otp.price_open = 5025.00; otp.magic = 900001; otp.comment = "AMP_TP|9999";
+
+            auto run_deinit_case = [&](int reason) -> int {
+                ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+                g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+                g_env().bid = 5000.00; g_env().ask = 5000.25;
+                INP_AMPEnable = true; INP_AMPUseRestingLimitTP = true; INP_KernelMagicBase = 900000; INP_KernelUseTimer = false;
+                OnInit();
+                g_env().positions.push_back(lp);
+                g_env().orders.push_back(ltp);
+                g_env().orders.push_back(otp);
+                OnDeinit(reason);
+                return (int)g_env().orders.size();
+            };
+
+            const bool cc_ok        = (run_deinit_case(REASON_CHARTCHANGE) == 1 && g_env().orders[0].ticket == 7402);
+            const bool param_ok     = (run_deinit_case(REASON_PARAMETERS)  == 1 && g_env().orders[0].ticket == 7402);
+            const bool recompile_ok = (run_deinit_case(REASON_RECOMPILE)   == 1 && g_env().orders[0].ticket == 7402);
+            const bool rem_ok       = (run_deinit_case(REASON_REMOVE)      == 0);
+
+            // Disabled mode continuous sweep + ValidateInputs failure preserves pending latch
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            INP_AMPEnable = false; INP_KernelMagicBase = 900000; INP_KernelUseTimer = false;
+            g_env().positions.push_back(lp);
+            g_env().orders.push_back(ltp);
+            OnInit();
+            const bool live_kept_at_init = (g_env().orders.size() == 1 && g_env().orders[0].ticket == 7402);
+            const double saved_risk = INP_RiskPerTradePct;
+            INP_RiskPerTradePct = -1.0;
+            const int bad_rc = OnInit();
+            const bool latch_kept_on_bad = (bad_rc == INIT_PARAMETERS_INCORRECT && g_amp_disabled_sweep_pending);
+            INP_RiskPerTradePct = saved_risk;
+            OnInit(); // re-bind with valid inputs while parent is still live
+            g_env().positions.clear();
+            g_env().server_time += 10;
+            OnTick();
+            const bool swept_post_close = (latch_kept_on_bad && g_env().orders.empty() && !g_amp_disabled_sweep_pending);
+            OnDeinit(0);
+
+            ECheck(cc_ok && param_ok && recompile_ok && rem_ok && live_kept_at_init && swept_post_close,
+                   "E2E-165: v4.6.6 OnDeinit REASON_* matrix, disabled-mode post-init orphan sweep & ValidateInputs latch preservation");
+        }
+
+        // E2E-166: V466-03 + V466-04 + V466-14 + V466-17
+        // (1) AMP ClosePosition forwards canonical pos.ticket when position_id != ticket.
+        // (2) AMP ModifyPosition(tp<=0) confirms cancel before wiping m_active_tp (preserves on RC_SKIPPED/RR_AcceptedAsync).
+        // (3) Unresolved m_pending_tp expiring past 120s with live owned position triggers reverse-suspect halt.
+        // (4) CancelAllOwnedRestingTPs with RC_SKIPPED arms reverse-watch (detects subsequent opposite position).
+        {
+            struct CAsyncCancelInner : public CPlatformAdapterDecorator {
+                int cancel_mode = 0; // 1 = RR_AcceptedAsync, 2 = RR_OrderNotFound
+                RetInfo CancelOrder(const ulong t) override {
+                    if(cancel_mode == 1) return RetMakeReason(RC_SKIPPED, 0, RR_AcceptedAsync, "ASYNC_CANCEL");
+                    if(cancel_mode == 2) return RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORDER_NOT_FOUND");
+                    return m_inner->CancelOrder(t);
+                }
+            };
+
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            AMPFuturesConfig ac; ac.Reset(); ac.enabled = true; ac.use_resting_limit_tp = true;
+            ac.magic_base = 900000; ac.persist_state = false;
+            CAsyncCancelInner cin; cin.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp; amp.SetInner(GetPointer(cin)); amp.SetConfig(ac);
+
+            // (1) ClosePosition with position_id != ticket
+            MockPos p{}; p.ticket = 7501; p.position_id = 88501; p.symbol = "MES"; p.type = POSITION_TYPE_BUY;
+            p.volume = 1.0; p.open_price = 5000.00; p.sl = 4990.00; p.magic = 900001;
+            g_env().positions.push_back(p);
+            const RetInfo cr = amp.ClosePosition(88501, 10);
+            const bool close_canon_ok = (cr.code == RC_OK && g_env().positions.empty());
+
+            // (2) ModifyPosition(tp<=0) preserves tracking when cancel is RC_SKIPPED/RR_AcceptedAsync
+            MockPos p2{}; p2.ticket = 7510; p2.position_id = 7510; p2.symbol = "MES"; p2.type = POSITION_TYPE_BUY;
+            p2.volume = 1.0; p2.open_price = 5000.00; p2.sl = 4990.00; p2.magic = 900001;
+            g_env().positions.push_back(p2);
+            const RetInfo mr1 = amp.ModifyPosition(7510, 4990.00, 5020.00);
+            const bool tp_placed = (mr1.code == RC_OK && g_env().orders.size() == 1);
+            cin.cancel_mode = 1;
+            const RetInfo mr2 = amp.ModifyPosition(7510, 4990.00, 0.0);
+            const bool wipe_guarded = (mr2.code == RC_RETRYABLE && mr2.reason == RR_AcceptedAsync && g_env().orders.size() == 1);
+
+            // (4) CancelAllOwnedRestingTPs RC_SKIPPED(RR_OrderNotFound) arms reverse-watch -> opposite position trips halt
+            cin.cancel_mode = 2;
+            amp.CancelAllOwnedRestingTPs(900000);
+            g_env().positions.clear(); g_env().orders.clear();
+            MockPos rev{}; rev.ticket = 7515; rev.position_id = 7515; rev.symbol = "MES"; rev.type = POSITION_TYPE_SELL;
+            rev.volume = 1.0; rev.open_price = 5020.00; rev.magic = 900001;
+            g_env().positions.push_back(rev);
+            amp.MaintainBroker("MES", 900000, true, false);
+            const bool watch_tripped = amp.HasReverseSuspectHalt();
+
+            // (3) Unresolved pos_key==0 pending TP expiring > 120s with live owned position trips halt
+            struct CAsyncEntryInner : public CPlatformAdapterDecorator {
+                RetInfo SendOrder(const SendRequest &req, SendResult &res) override {
+                    res.Reset(); res.order_ticket = 7599;
+                    return RetMakeReason(RC_OK, TRADE_RETCODE_PLACED, RR_AcceptedAsync, "ASYNC_ENTRY");
+                }
+            };
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            CAsyncEntryInner aen; aen.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp3; amp3.SetInner(GetPointer(aen)); amp3.SetConfig(ac);
+            SendRequest sr3; sr3.Reset(); sr3.symbol = "MES"; sr3.side = ES_Long; sr3.kind = OK_Market;
+            sr3.volume = 1.0; sr3.price = 5000.25; sr3.sl = 4990.00; sr3.tp = 5020.00; sr3.magic = 900001;
+            SendResult sres3; sres3.Reset();
+            const RetInfo mr3 = amp3.SendOrder(sr3, sres3); // queues pos_key==0 m_pending_tp
+            // Add two live owned positions with same magic (900001) so pos_key==0 stays ambiguous (match_cnt==2), then expire > 120s
+            MockPos p3a{}; p3a.ticket = 7520; p3a.position_id = 7520; p3a.symbol = "MES"; p3a.type = POSITION_TYPE_BUY;
+            p3a.volume = 1.0; p3a.open_price = 5000.00; p3a.sl = 4990.00; p3a.magic = 900001;
+            MockPos p3b{}; p3b.ticket = 7521; p3b.position_id = 7521; p3b.symbol = "MES"; p3b.type = POSITION_TYPE_BUY;
+            p3b.volume = 1.0; p3b.open_price = 5000.00; p3b.sl = 4990.00; p3b.magic = 900001;
+            g_env().positions.push_back(p3a);
+            g_env().positions.push_back(p3b);
+            g_env().server_time += 130;
+            amp3.MaintainBroker("MES", 900000, true, false);
+            const bool expired_halted = (mr3.code == RC_OK && amp3.HasReverseSuspectHalt());
+
+            ECheck(close_canon_ok && tp_placed && wipe_guarded && watch_tripped && expired_halted,
+                   "E2E-166: v4.6.6 AMP canonical ClosePosition, confirm-before-wipe ModifyPosition, 120s expiry halt & RC_SKIPPED watch");
+        }
+
+        // E2E-167: V466-05 + V466-06 + V466-07
+        // (1) Async ledger evaluates target_is_reduction/target_pos_vol BEFORE resting broker_orders match.
+        // (2) Async order filled & immediately closed resolves cleanly via Platform_GetDealInfo (no false STALE).
+        // (3) Async ledger persists via Kernel_SaveState/LoadState & cap-16 fails closed.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().is_tester = 0;
+            g_env().digits = 5; g_env().point = 0.00001;
+            g_env().bid = 1.10000; g_env().ask = 1.10010;
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false; INP_KernelPersistState = true;
+            OnInit();
+
+            // (1) Reduction with resting remainder still on book: stays active while vol > target, resolves once vol <= target
+            MockPos rp{}; rp.ticket = 7601; rp.position_id = 7601; rp.symbol = "EURUSD"; rp.type = POSITION_TYPE_BUY;
+            rp.volume = 1.5; rp.open_price = 1.10000; rp.magic = 900001;
+            MockOrd ro{}; ro.ticket = 7602; ro.symbol = "EURUSD"; ro.type = ORDER_TYPE_SELL_LIMIT;
+            ro.volume = 0.5; ro.price_open = 1.10500; ro.magic = 900001;
+            g_env().positions.push_back(rp);
+            g_env().orders.push_back(ro);
+            ArrayResize(g_oms_async_orders, 0);
+            const bool rec_red = Exec_RecordAsyncOrder(7602, "EURUSD", 900001, false, 1.0, 1.0, true);
+            ReconcileReport rep1a; rep1a.Reset();
+            Exec_Reconcile(rep1a);
+            const bool still_pending_before_target = (rec_red && ArraySize(g_oms_async_orders) == 1);
+            g_env().positions[0].volume = 1.0;
+            ReconcileReport rep1b; rep1b.Reset();
+            Exec_Reconcile(rep1b);
+            const bool red_resolved_first = (still_pending_before_target && ArraySize(g_oms_async_orders) == 0);
+
+            // (2) Filled & immediately closed resolves via deal history
+            g_env().positions.clear();
+            g_env().orders.clear();
+            MockDeal d{}; d.ticket = 7610; d.order = 7610; d.position_id = 7610;
+            d.symbol = "EURUSD"; d.magic = 900001; d.volume = 0.10; d.price = 1.10000;
+            d.entry = DEAL_ENTRY_IN; d.type = DEAL_TYPE_BUY; d.time = g_env().server_time;
+            g_env().deals[7610] = d;
+            ArrayResize(g_oms_async_orders, 0);
+            Exec_RecordAsyncOrder(7610, "EURUSD", 900001, true, 0.10);
+            ReconcileReport rep2; rep2.Reset();
+            Exec_Reconcile(rep2);
+            const bool hist_resolved = (ArraySize(g_oms_async_orders) == 0 && rep2.error_count == 0);
+
+            // (3) Persistence + cap-16 fail-closed
+            ArrayResize(g_oms_async_orders, 0);
+            Exec_RecordAsyncOrder(7620, "EURUSD", 900001, true, 0.25, 0.50, false);
+            g_env().server_time += 2;
+            Kernel_SaveState(true);
+            ArrayResize(g_oms_async_orders, 0);
+            const StateLoadStatus lst = Kernel_LoadState(g_env().server_time);
+            const bool persisted_ok = (lst == SLS_LOADED && ArraySize(g_oms_async_orders) == 1);
+
+            ArrayResize(g_oms_async_orders, 0);
+            bool all_16 = true;
+            for(int k = 0; k < 16; ++k) {
+                if(!Exec_RecordAsyncOrder(7700 + (ulong)k, "EURUSD", 900001, true, 0.10)) all_16 = false;
+            }
+            const bool cap_17_rejected = !Exec_RecordAsyncOrder(7799, "EURUSD", 900001, true, 0.10);
+            OnDeinit(0);
+
+            ECheck(red_resolved_first && hist_resolved && persisted_ok && all_16 && cap_17_rejected,
+                   "E2E-167: v4.6.6 async ledger reduction-first order, deal-history resolution, state persistence & cap-16 fail-closed");
+        }
+
+        // E2E-168: V466-08 + V466-19 + V466-20 + V466-23 + V466-24
+        // (1) Risk_BuildIntents clamps strength_0_100 [0,100], stamps canonical tag & owned magic.
+        // (2) RuntimeKernel acc_ok failure skips entry bar stamp so recovery on same bar still evaluates.
+        // (3) ResetSafe() max_total_dd_pct == 8.0.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            KernelConfig kc; kc.ResetSafe();
+            const bool dd_aligned = (MathAbs(kc.state_cfg.max_total_dd_pct - 8.0) < 1e-9);
+
+            // Risk_BuildIntents clamps strength_0_100 and stamps canonical tag/magic
+            g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.00001; g_env().tick_value = 1.0;
+            g_env().bid = 1.10000; g_env().ask = 1.10010;
+            EntrySignal s; s.Reset();
+            s.symbol = "EURUSD"; s.side = ES_Long; s.order_kind = OK_Market; s.entry_price = 1.10010; s.sl_price = 1.09510; s.tp_price = 1.11510;
+            s.strength_0_100 = 250; s.strategy_tag = ""; s.magic = 12345;
+            MqlArray<EntrySignal> sigs; ArrayResize(sigs, 1); sigs[0] = s;
+            RiskContext rc; rc.Reset();
+            rc.equity = 10000.0; rc.margin_free = 10000.0; rc.risk_per_trade = 1.0;
+            rc.min_rr = 1.5; rc.min_stop_pts = 5.0; rc.max_margin_usage_pct = 50.0;
+            MqlArray<OrderIntent> intents;
+            const int ni = Risk_BuildIntents(rc, sigs, 900000, intents);
+            const bool risk_sanitized = (ni == 1 && intents[0].sig.strength_0_100 == 100 &&
+                                         intents[0].sig.strategy_tag != "" &&
+                                         TSB::IsOwnedMagic(intents[0].magic, 900000));
+
+            // V466-19: acc_ok failure must not stamp g_kernel_last_entry_bar
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().digits = 5; g_env().point = 0.00001;
+            g_env().bid = 1.10000; g_env().ask = 1.10010;
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false; INP_KernelStartPaused = false;
+            OnInit();
+            const datetime bar_before = g_kernel_last_entry_bar;
+            g_env().equity = std::numeric_limits<double>::quiet_NaN();
+            OnTick();
+            const bool bar_not_stamped = (g_kernel_last_entry_bar == bar_before);
+            OnDeinit(0);
+
+            // V466-23: Checked getters fail closed if adapter returns n > ArraySize(out)
+            struct COverflowInner : public CPlatformAdapterDecorator {
+                int GetOpenPositions(const string, const ulong, const bool, MqlArray<PositionInfo> &out) override {
+                    ArrayResize(out, 1); return 5;
+                }
+                int GetOpenOrders(const string, const ulong, const bool, MqlArray<OrderInfo> &out) override {
+                    ArrayResize(out, 1); return 5;
+                }
+            };
+            COverflowInner ovin; ovin.SetInner(GetPointer(g_mt5_adapter));
+            Platform_SetAdapter(GetPointer(ovin));
+            MqlArray<PositionInfo> ov_p; int ov_np = 0;
+            MqlArray<OrderInfo> ov_o; int ov_no = 0;
+            const bool ov_guarded = (!Platform_GetOpenPositionsChecked("", 900000, true, ov_p, ov_np) &&
+                                     !Platform_GetOpenOrdersChecked("", 900000, true, ov_o, ov_no));
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+
+            // V466-20: MaintainBroker(..., suppress_new_tp_mutations=true) blocks new TP placement while still sweeping orphans
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            AMPFuturesConfig ac20; ac20.Reset(); ac20.enabled = true; ac20.use_resting_limit_tp = true;
+            ac20.magic_base = 900000; ac20.persist_state = false;
+            struct CFailOnceSend : public CPlatformAdapterDecorator {
+                bool fail_next = true;
+                virtual RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                    if(fail_next) { fail_next = false; out.Reset(); return RetMake(RC_RETRYABLE, 10004, "REQUOTE_ONCE"); }
+                    return CPlatformAdapterDecorator::SendOrder(req, out);
+                }
+            };
+            CFailOnceSend fos20; fos20.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp20; amp20.SetInner(GetPointer(fos20)); amp20.SetConfig(ac20);
+            MockPos live20{}; live20.ticket = 8819; live20.position_id = 8819; live20.symbol = "MES"; live20.type = POSITION_TYPE_BUY;
+            live20.volume = 1.0; live20.open_price = 5000.00; live20.sl = 4990.00; live20.magic = 900001;
+            g_env().positions.push_back(live20);
+            // First SendOrder fails with RC_RETRYABLE -> queues RecordPendingTP for live20
+            amp20.ModifyPosition(8819, 4990.00, 5020.00);
+            MockOrd orph20{}; orph20.ticket = 8820; orph20.symbol = "MES"; orph20.type = ORDER_TYPE_SELL_LIMIT;
+            orph20.volume = 1.0; orph20.price_open = 5025.00; orph20.magic = 900001; orph20.comment = "AMP_TP|9999";
+            g_env().orders.push_back(orph20);
+            // suppress_new_tp_mutations=true must cancel orphan 8820 AND NOT place a new TP for live20
+            amp20.MaintainBroker("MES", 900000, true, true);
+            const bool suppress_blocked_new_and_swept = (g_env().orders.empty());
+            // When suppress_new_tp_mutations=false, pending TP for live20 IS placed
+            g_env().server_time += 5;
+            amp20.MaintainBroker("MES", 900000, true, false);
+            const bool suppress_ok = (suppress_blocked_new_and_swept && g_env().orders.size() == 1);
+
+            ECheck(dd_aligned && risk_sanitized && bar_not_stamped && ov_guarded && suppress_ok,
+                   "E2E-168: v4.6.6 ResetSafe DD=8.0, suppress_new_tp_mutations, Checked-getter bounds, risk sanitization & acc_ok gate");
+        }
+
+        // E2E-169: V466-09 + V466-11 + V466-12 + V466-21
+        // (1) ReconcileReport::Reset() defaults healed == false.
+        // (2) PM_ConfirmBracketViaReconcile confirms pos A even when unrelated pos B leaves rep.healed == false.
+        // (3) Exec_FindDeferredIndex enforces strict same-field tagged matching (no ticket<->position_id cross-match).
+        // (4) Exec_IsBracketSatisfied with sl_at_defer<=0 rejects looser-than-desired manual SL and accepts tighter.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().digits = 5; g_env().point = 0.00001;
+            g_env().bid = 1.10000; g_env().ask = 1.10010;
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false;
+            OnInit();
+
+            ReconcileReport rr; rr.Reset();
+            const bool healed_default_false = (!rr.healed && !rr.clean_sync);
+
+            // (3) Strict tagged matching
+            Exec_ClearCache();
+            MockPos pd_tag{}; pd_tag.ticket = 8001; pd_tag.position_id = 8002; pd_tag.symbol = "EURUSD"; pd_tag.type = POSITION_TYPE_BUY;
+            pd_tag.volume = 0.10; pd_tag.open_price = 1.10000; pd_tag.magic = 900001;
+            g_env().positions.push_back(pd_tag);
+            ReconcileReport rep_tag; rep_tag.Reset(); Exec_Reconcile(rep_tag);
+            Exec_MarkBracketDeferred(8001, "EURUSD", 1.09500, 1.11000, 0.0, 0.0);
+            const bool exact_match = (Exec_FindDeferredIndex(8001, 0, "EURUSD") >= 0 &&
+                                      Exec_FindDeferredIndex(0, 8002, "EURUSD") >= 0);
+            const bool no_cross_match = (Exec_FindDeferredIndex(8002, 0, "EURUSD") < 0 &&
+                                         Exec_FindDeferredIndex(0, 8001, "EURUSD") < 0);
+            g_env().positions.clear();
+
+            // (4) sl_at_defer <= 0.0 tightness check
+            const bool loose_rejected = (!Exec_IsBracketSatisfied(1.09000, 1.11000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000) &&
+                                         !Exec_IsBracketSatisfied(1.11000, 1.09000, 1.10500, 1.09000, 0.0, 0.0, false, 1.10000));
+            const bool tight_accepted = (Exec_IsBracketSatisfied(1.09600, 1.11000, 1.09500, 1.11000, 0.0, 0.0, true, 1.10000) &&
+                                         Exec_IsBracketSatisfied(1.10400, 1.09000, 1.10500, 1.09000, 0.0, 0.0, false, 1.10000));
+
+            // (2) Per-entity PM_ConfirmBracketViaReconcile isolation
+            Exec_ClearCache();
+            MockPos pa{}; pa.ticket = 8101; pa.position_id = 8101; pa.symbol = "EURUSD"; pa.type = POSITION_TYPE_BUY;
+            pa.volume = 0.10; pa.open_price = 1.10000; pa.sl = 1.09500; pa.tp = 1.11000; pa.magic = 900001;
+            MockPos pb{}; pb.ticket = 8102; pb.position_id = 8102; pb.symbol = "EURUSD"; pb.type = POSITION_TYPE_BUY;
+            pb.volume = 0.10; pb.open_price = 1.10000; pb.sl = 0.0; pb.tp = 0.0; pb.magic = 900001;
+            g_env().positions.push_back(pa);
+            g_env().positions.push_back(pb);
+            ReconcileReport rep_init; rep_init.Reset(); Exec_Reconcile(rep_init);
+            Exec_MarkBracketDeferred(8102, "EURUSD", 1.09999, 1.11000, 0.0, 0.0);
+            // Put an unresolved async order on pb so global rep.healed == false while error_count == 0
+            Exec_RecordAsyncOrder(8999, "EURUSD", 900001, true, 0.10);
+            double ver_sl = 0.0; RetInfo confirmed_ret;
+            const bool pm_iso = PM_ConfirmBracketViaReconcile(8101, 8101, "EURUSD", false, 1.09500, g_env().server_time, true, ver_sl, confirmed_ret) && confirmed_ret.code == RC_OK;
+            OnDeinit(0);
+
+            ECheck(healed_default_false && exact_match && no_cross_match && loose_rejected && tight_accepted && pm_iso,
+                   "E2E-169: v4.6.6 ReconcileReport healed=false, per-entity PM confirm, strict tagged lookup & manual-SL tightness");
+        }
+
+        // E2E-170: V466-10 + V466-18
+        // (1) A->B->A recovery nonce replay blocked by 16-entry REC_NONCES history; Kernel_ArchiveCorruptState archives corrupt state.
+        // (2) TSB::ParseDouble rejects malformed/NaN/Inf strings and Kernel_LoadStateImpl fails closed to SLS_CORRUPT.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            double dv = 0.0;
+            const bool pd_ok = (TSB::ParseDouble("123.45", dv) && MathAbs(dv - 123.45) < 1e-9 &&
+                                TSB::ParseDouble("-0.5", dv) && MathAbs(dv + 0.5) < 1e-9 &&
+                                !TSB::ParseDouble("", dv) &&
+                                !TSB::ParseDouble("12.3abc", dv) &&
+                                !TSB::ParseDouble("NaN", dv) &&
+                                !TSB::ParseDouble("inf", dv));
+
+            long plv = 0;
+            const bool pl_ok = (TSB::ParseLong("0", plv) && plv == 0 &&
+                                TSB::ParseLong("-42", plv) && plv == -42 &&
+                                TSB::ParseLong("1700000000", plv) && plv == 1700000000LL &&
+                                !TSB::ParseLong("", plv) &&
+                                !TSB::ParseLong("yes", plv) &&
+                                !TSB::ParseLong("123abc", plv));
+
+            // Full OnInit() A->B->A restart replay + 16-entry ring-buffer eviction boundary
+            g_env().is_tester = 0; g_env().account_login = 170001; g_env().account_server = "RecSrv170";
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false; INP_KernelPersistState = true;
+            INP_KernelStartPaused = false; INP_KernelStartKill = false;
+            INP_InstanceId = "v466_aba";
+            OnInit();
+            Kernel_TriggerKill("TEST_KILL");
+            OnDeinit(0);
+            // Restart 1 with NONCE_A clears kill and commits NONCE_A
+            INP_KernelClearKillOnStart = true; INP_KernelRecoveryNonce = "NONCE_A";
+            OnInit();
+            const bool r1_cleared = (!State_IsKillActive() && Kernel_HasRecoveryNonce("NONCE_A"));
+            Kernel_TriggerKill("TEST_KILL_2");
+            OnDeinit(0);
+            // Restart 2 with NONCE_B clears kill and commits NONCE_B
+            INP_KernelRecoveryNonce = "NONCE_B";
+            OnInit();
+            const bool r2_cleared = (!State_IsKillActive() && Kernel_HasRecoveryNonce("NONCE_A") && Kernel_HasRecoveryNonce("NONCE_B"));
+            Kernel_TriggerKill("TEST_KILL_3");
+            OnDeinit(0);
+            // Restart 3 replaying NONCE_A must NOT clear kill!
+            INP_KernelRecoveryNonce = "NONCE_A";
+            OnInit();
+            const bool r3_replay_blocked = (State_IsKillActive());
+            // Verify 16-entry ring-buffer eviction boundary (14 more -> 16 total, 17th evicts NONCE_A)
+            for(int nk = 1; nk <= 14; ++nk)
+                Kernel_CommitRecoveryNonce("N_" + IntegerToString(nk));
+            const bool still_has_a_at_16 = Kernel_HasRecoveryNonce("NONCE_A");
+            Kernel_CommitRecoveryNonce("N_15");
+            const bool evicted_a_at_17 = (!Kernel_HasRecoveryNonce("NONCE_A") && Kernel_HasRecoveryNonce("NONCE_B") && Kernel_HasRecoveryNonce("N_15"));
+            OnDeinit(0);
+            const bool aba_blocked = (pl_ok && r1_cleared && r2_cleared && r3_replay_blocked && still_has_a_at_16 && evicted_a_at_17);
+
+            // Corrupt state archive before clearing quarantine
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            CMemStateStore st170;
+            StateStore_Set(GetPointer(st170));
+            const string ckey = StateStore_MakeKey("EURUSD", 900000, Platform_GetAccountIdentity(), "v466_corrupt");
+            st170.kv[ckey] = "VER=2\nDAY_START_EQ=12.34BAD\n";
+            datetime d_bar = 0, d_cd = 0;
+            const StateLoadStatus load_st = Kernel_LoadStateImpl(true, "EURUSD", 900000, false, false, g_env().server_time, d_bar, d_cd, false, "v466_corrupt");
+            const bool archived_ok = Kernel_ArchiveCorruptState(true, "EURUSD", 900000, "v466_corrupt") &&
+                                     (st170.kv.find(ckey + "_quarantine") != st170.kv.end());
+            // Strict ParseLong rejects non-numeric integer field even with valid CRC
+            const string bad_int_body = "VER=1\nLAST_ENTRY_BAR=0\nNO_REENTRY_BAR=0\nDAY_KEY=NOTANINT\nDAY_START_EQ=10000.0\nPEAK_EQ=10000.0\nKILL_ACTIVE=0\nPAUSED=0\n";
+            const uint bi_crc = Kernel_StateFNV1a(bad_int_body);
+            st170.kv[ckey] = bad_int_body + "CRC=" + IntegerToString((long)bi_crc) + "\nEND=1\n";
+            const bool bad_int_rejected = (Kernel_LoadStateImpl(true, "EURUSD", 900000, false, false, g_env().server_time, d_bar, d_cd, false, "v466_corrupt") == SLS_CORRUPT);
+            StateStore_Clear();
+
+            ECheck(pd_ok && aba_blocked && load_st == SLS_CORRUPT && archived_ok && bad_int_rejected,
+                   "E2E-170: v4.6.6 TSB::ParseDouble strictness, A->B->A 16-nonce replay block & corrupt-state quarantine archive");
+        }
+
+        // E2E-171: V466-13
+        // Exec_TryRecoverAfterRetry sets recovery_ambiguous=true when >1 matching new position appears after ambiguous send.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().digits = 5; g_env().point = 0.00001;
+            g_env().bid = 1.10000; g_env().ask = 1.10010;
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false;
+            OnInit();
+
+            MockPos p1{}; p1.ticket = 8201; p1.position_id = 8201; p1.symbol = "EURUSD"; p1.type = POSITION_TYPE_BUY;
+            p1.volume = 0.10; p1.open_price = 1.10010; p1.magic = 900001; p1.time = g_env().server_time;
+            MockPos p2{}; p2.ticket = 8202; p2.position_id = 8202; p2.symbol = "EURUSD"; p2.type = POSITION_TYPE_BUY;
+            p2.volume = 0.10; p2.open_price = 1.10010; p2.magic = 900001; p2.time = g_env().server_time;
+            g_env().positions.push_back(p1);
+            g_env().positions.push_back(p2);
+
+            ExecRequest req; req.Reset();
+            req.sig.symbol = "EURUSD"; req.sig.side = ES_Long; req.sig.order_kind = OK_Market; req.sig.entry_price = 1.10010;
+            req.sig.sl_price = 1.09500; req.sig.tp_price = 1.11000;
+            req.lots = 0.10; req.magic = 900001;
+            MqlArray<ulong> pre_t, pre_k, pre_o;
+            MqlArray<double> pre_v;
+            SendResult lres; lres.Reset();
+            RetInfo oret;
+            bool def_b = false, rec_net = false, rec_amb = false;
+            const bool rec_ret = Exec_TryRecoverAfterRetry(req, true, false, OK_Market, true,
+                                                           1.09500, 1.11000, 0.0, 0.00001, AM_Hedging,
+                                                           pre_t, pre_k, pre_v, 0, pre_o,
+                                                           lres, oret, def_b, rec_net, rec_amb, g_env().server_time);
+            OnDeinit(0);
+            ECheck(!rec_ret && rec_amb,
+                   "E2E-171: v4.6.6 Exec_TryRecoverAfterRetry sets recovery_ambiguous fail-closed on multi-match");
+        }
+
+        // E2E-172: V466-15 + V466-16
+        // (1) AMP LoadTPState rejects wrong symbol, unowned magic & malformed numbers.
+        // (2) AMP async_unconfirmed TP re-arms on same-day disappearance (seq=0) instead of manual-cancel block,
+        //     and clears async_unconfirmed once seen live so subsequent manual cancel is respected.
+        {
+            struct CAsyncUnconfirmedInner : public CPlatformAdapterDecorator {
+                bool drop_next_limit = false;
+                RetInfo SendOrder(const SendRequest &req, SendResult &res) override {
+                    if(drop_next_limit && (req.kind == OK_Limit)) {
+                        drop_next_limit = false;
+                        res.Reset();
+                        res.order_ticket = 88999;
+                        return RetMakeReason(RC_OK, TRADE_RETCODE_PLACED, RR_AcceptedAsync, "ASYNC_TP_PLACED");
+                    }
+                    return m_inner->SendOrder(req, res);
+                }
+            };
+
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+            CMemStateStore st172;
+            StateStore_Set(GetPointer(st172));
+            AMPFuturesConfig ac; ac.Reset(); ac.enabled = true; ac.use_resting_limit_tp = true;
+            ac.symbol = "MES"; ac.magic_base = 900000; ac.persist_state = true; ac.instance_id = "v466_amp172";
+            // 3 independent LoadTPState negative checks (wrong symbol, unowned magic, malformed TP)
+            const string amp_k = "AMP_TP_" + StateStore_MakeKey("MES", 900000, g_mt5_adapter.GetAccountIdentity(), "v466_amp172");
+            auto check_bad_amp = [&](const string &row) -> bool {
+                const string b = "V=1\n" + row + "\n";
+                const uint c = TSB_FNV1a(b);
+                st172.kv[amp_k] = b + "CRC=" + IntegerToString((long)c) + "\nEND=1\n";
+                CPlatformAdapterAMP a; a.SetInner(GetPointer(g_mt5_adapter)); a.SetConfig(ac);
+                a.MaintainBroker("MES", 900000, true, false);
+                return (g_env().orders.empty() && a.HasReverseSuspectHalt());
+            };
+            const bool bad_sym_rej   = check_bad_amp("A|9001|9002|MNQ|5020.00|900001|19000|0|0");
+            const bool bad_magic_rej = check_bad_amp("A|9003|9004|MES|5020.00|555555|19000|0|0");
+            const bool bad_tp_rej    = check_bad_amp("A|9005|9006|MES|BADTP|900001|19000|0|0");
+            const bool foreign_rejected = (bad_sym_rej && bad_magic_rej && bad_tp_rej);
+
+            // (2) async_unconfirmed: PlaceRestingTP gets RR_AcceptedAsync & order NOT visible -> re-arms on next MaintainBroker
+            StateStore_Clear();
+            ac.persist_state = false;
+            CAsyncUnconfirmedInner ain; ain.SetInner(GetPointer(g_mt5_adapter)); ain.drop_next_limit = true;
+            CPlatformAdapterAMP amp_async; amp_async.SetInner(GetPointer(ain)); amp_async.SetConfig(ac);
+            MockPos pm{}; pm.ticket = 8301; pm.position_id = 8301; pm.symbol = "MES"; pm.type = POSITION_TYPE_BUY;
+            pm.volume = 1.0; pm.open_price = 5000.00; pm.sl = 4990.00; pm.magic = 900001;
+            g_env().positions.push_back(pm);
+            const RetInfo mp = amp_async.ModifyPosition(8301, 4990.00, 5020.00);
+            // Order 88999 is NOT in g_env().orders -> MaintainBroker must re-arm via AMP_TP_ASYNC_REJECT_REARM
+            g_env().server_time += 5;
+            amp_async.MaintainBroker("MES", 900000, true, false);
+            const bool rearmed_after_async_drop = (mp.code == RC_OK && g_env().orders.size() == 1);
+
+            // Now order IS visible live -> MaintainBroker clears async_unconfirmed; subsequent same-day cancel is respected
+            g_env().server_time += 5;
+            amp_async.MaintainBroker("MES", 900000, true, false);
+            g_env().orders.clear();
+            g_env().server_time += 5;
+            amp_async.MaintainBroker("MES", 900000, true, false);
+            const bool manual_cancel_respected = (g_env().orders.empty());
+
+            ECheck(foreign_rejected && rearmed_after_async_drop && manual_cancel_respected,
+                   "E2E-172: v4.6.6 AMP LoadTPState symbol/magic/number validation & async_unconfirmed re-arm vs manual cancel");
+        }
+
+        // E2E-173: Stage 5 Round 1 Core fixes:
+        // (1) Exec_MarkBracketDeferred stores both ticket & position_id when position_id != ticket.
+        // (2) Exec_ReconcileAsyncOrders rejects mismatched deal symbol / unowned magic.
+        // (3) Exec_RecordAsyncOrder cap-16 sets HF_ReconcileMismatch.
+        // (4) PM_Step trail confirmation succeeds when rep.healed == false (unrelated unhealed row) but rep.error_count == 0.
+        // (5) Kernel_CommitRecoveryNonce refuses while quarantined.
+        {
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            Exec_ClearCache();
+            Exec_SetScope("EURUSD", 900000, true);
+            StateConfig sc173; sc173.Reset(); State_Init(sc173, 10000.0, g_env().server_time);
+
+            // (1) position_id != ticket stored & matched by strict Exec_FindDeferredIndex
+            Exec_MarkBracketDeferred(9101, "EURUSD", 1.09500, 1.11500, 0.0, 0.0, 99101);
+            const bool def_pid_ok = (Exec_FindDeferredIndex(9101, 99101, "EURUSD") >= 0 &&
+                                     Exec_FindDeferredIndex(0, 99101, "EURUSD") >= 0 &&
+                                     Exec_FindDeferredIndex(99101, 0, "EURUSD") < 0);
+
+            // (2) Exec_ReconcileAsyncOrders rejects foreign symbol & unowned magic deal
+            g_env().positions.clear(); g_env().orders.clear(); g_env().deals.clear();
+            MockDeal df{}; df.ticket = 9201; df.order = 9201; df.position_id = 9201;
+            df.symbol = "GBPUSD"; df.magic = 900001; df.volume = 0.10; df.price = 1.25;
+            df.entry = DEAL_ENTRY_IN; df.type = DEAL_TYPE_BUY; df.time = g_env().server_time;
+            g_env().deals[9201] = df;
+            MockDeal dm{}; dm.ticket = 9202; dm.order = 9202; dm.position_id = 9202;
+            dm.symbol = "EURUSD"; dm.magic = 555555; dm.volume = 0.10; dm.price = 1.10;
+            dm.entry = DEAL_ENTRY_IN; dm.type = DEAL_TYPE_BUY; dm.time = g_env().server_time;
+            g_env().deals[9202] = dm;
+            ArrayResize(g_oms_async_orders, 0);
+            Exec_RecordAsyncOrder(9201, "EURUSD", 900001, true, 0.10);
+            Exec_RecordAsyncOrder(9202, "EURUSD", 900001, true, 0.10);
+            ReconcileReport rep173; rep173.Reset();
+            Exec_Reconcile(rep173);
+            const bool foreign_deals_rejected = (ArraySize(g_oms_async_orders) == 2);
+
+            // (3) Cap-16 overflow sets HF_ReconcileMismatch
+            ArrayResize(g_oms_async_orders, 0);
+            State_ClearHealth(HF_ReconcileMismatch);
+            for(int k = 0; k < 16; ++k)
+                Exec_RecordAsyncOrder(9300 + (ulong)k, "EURUSD", 900001, true, 0.10);
+            const bool cap_sets_hf = (!Exec_RecordAsyncOrder(9399, "EURUSD", 900001, true, 0.10) &&
+                                      State_HasHealth((uint)HF_ReconcileMismatch));
+
+            // (4) PM_Step trail confirmation succeeds even when an unrelated unhealed async row makes rep.healed == false
+            ArrayResize(g_oms_async_orders, 0);
+            ArrayResize(g_oms_deferred, 0);
+            g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.00001; g_env().tick_value = 1.0;
+            g_env().bid = 1.11000; g_env().ask = 1.11010;
+            MockPos pt{}; pt.ticket = 9401; pt.position_id = 9401; pt.symbol = "EURUSD"; pt.type = POSITION_TYPE_BUY;
+            pt.volume = 0.10; pt.open_price = 1.10000; pt.sl = 1.09500; pt.tp = 1.12000; pt.magic = 900001;
+            g_env().positions.push_back(pt);
+            // Add an unrelated unresolved deferred bracket so Exec_Reconcile sets rep.healed == false while rep.error_count == 0
+            Exec_MarkUnverifiedBracket("EURUSD", 900002, false, 1.12000, 1.09000);
+            ReconcileReport rep_pre; rep_pre.Reset(); Exec_Reconcile(rep_pre);
+            PMConfig pmc; pmc.Reset();
+            pmc.trail.mode = PM_TRAIL_BE_ONLY; pmc.trail.be_trigger_r = 1.0; pmc.trail.be_buffer_pts = 0.0;
+            pmc.trail.modify_throttle_sec = 0; pmc.trail.max_mod_per_min = 10;
+            MarketConfig mc173; mc173.Reset(); Market_Configure(mc173); Market_InitSymbol("EURUSD", TF_H1);
+            MarketSnapshot mkt173; Market_Snapshot("EURUSD", mkt173);
+            ArrayResize(g_pm_tracks, 0);
+            PMStepResult pmr; pmr.Reset();
+            PM_Step("EURUSD", TF_H1, mkt173, g_env().server_time, pmc, pmr);
+            const bool trail_isolated_ok = (pmr.trails_executed == 1 && !rep_pre.healed && rep_pre.error_count == 0);
+
+            // (5) Kernel_CommitRecoveryNonce refuses while g_kernel_state_corrupt == true
+            g_kernel_state_corrupt = true;
+            const bool nonce_refused_corrupt = (!Kernel_CommitRecoveryNonce("QUARANTINE_NONCE") &&
+                                                !Kernel_HasRecoveryNonce("QUARANTINE_NONCE"));
+            g_kernel_state_corrupt = false;
+
+            ECheck(def_pid_ok && foreign_deals_rejected && cap_sets_hf && trail_isolated_ok && nonce_refused_corrupt,
+                   "E2E-173: Stage 5 R1 Core fixes (deferred pos_id, async deal validation, cap HF, PM trail isolation, quarantine nonce)");
+        }
+
+        // E2E-174: Stage 5 Round 1 AMP & Main fixes:
+        // (1) AMP ModifyPosition RC_SKIPPED (PositionClosed) cancels resting TP BEFORE wiping tracking & propagates async cancel.
+        // (2) AMP ModifyPosition MOD_REPLACE RC_SKIPPED detects opposite-side reverse fill with new ticket via CheckReverseAfterSkippedCancel.
+        // (3) Main.mq5 OnInit blocks ResetTotalDD / ResetErrorStorm / CommitRecoveryNonce if quarantine archive fails.
+        {
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25;
+
+            // (1) ModifyPosition PositionClosed + async cancel returns RC_RETRYABLE and does not discard cancel status
+            struct CAsyncCancelModInner : public CPlatformAdapterDecorator {
+                virtual RetInfo ModifyPosition(const ulong t, const double sl, const double tp) override {
+                    return RetMakeReason(RC_SKIPPED, 10036, RR_PositionClosed, "POS_CLOSED");
+                }
+                virtual RetInfo CancelOrder(const ulong t) override {
+                    return RetMakeReason(RC_SKIPPED, 0, RR_AcceptedAsync, "ASYNC_CANCEL");
+                }
+            };
+            CAsyncCancelModInner acmi; acmi.SetInner(GetPointer(g_mt5_adapter));
+            AMPFuturesConfig ac174; ac174.Reset(); ac174.enabled = true; ac174.use_resting_limit_tp = true;
+            ac174.symbol = "MES"; ac174.magic_base = 900000; ac174.persist_state = false;
+            CPlatformAdapterAMP amp174a; amp174a.SetInner(GetPointer(acmi)); amp174a.SetConfig(ac174);
+            MockPos p174{}; p174.ticket = 9501; p174.position_id = 9501; p174.symbol = "MES"; p174.type = POSITION_TYPE_BUY;
+            p174.volume = 1.0; p174.open_price = 5000.00; p174.sl = 4990.00; p174.magic = 900001;
+            g_env().positions.push_back(p174);
+            MockOrd o174{}; o174.ticket = 9502; o174.symbol = "MES"; o174.type = ORDER_TYPE_SELL_LIMIT;
+            o174.volume = 1.0; o174.price_open = 5020.00; o174.magic = 900001; o174.comment = "AMP_TP|9501";
+            g_env().orders.push_back(o174);
+            const RetInfo mr_async = amp174a.ModifyPosition(9501, 4995.00, 5025.00);
+            const bool mod_closed_async_propagated = (mr_async.code == RC_RETRYABLE && mr_async.reason == RR_AcceptedAsync);
+
+            // (2) ModifyPosition MOD_REPLACE RC_SKIPPED detects opposite-side reverse position with a brand-new ticket
+            struct CReverseOnCancelInner : public CPlatformAdapterDecorator {
+                virtual RetInfo CancelOrder(const ulong t) override {
+                    g_env().orders.clear();
+                    g_env().positions.clear();
+                    MockPos rev{}; rev.ticket = 9999; rev.position_id = 9999; rev.symbol = "MES"; rev.type = POSITION_TYPE_SELL;
+                    rev.volume = 1.0; rev.open_price = 5020.00; rev.magic = 900001;
+                    g_env().positions.push_back(rev);
+                    return RetMakeReason(RC_SKIPPED, 0, RR_OrderNotFound, "ORD_FILLED");
+                }
+            };
+            CReverseOnCancelInner roci; roci.SetInner(GetPointer(g_mt5_adapter));
+            CPlatformAdapterAMP amp174b; amp174b.SetInner(GetPointer(roci)); amp174b.SetConfig(ac174);
+            const RetInfo mr_rev = amp174b.ModifyPosition(9501, 4990.00, 5030.00);
+            const bool mod_replace_reverse_halted = (mr_rev.code == RC_FATAL && mr_rev.msg == "AMP_TP_REVERSE_SUSPECT" && amp174b.HasReverseSuspectHalt());
+
+            // (3) Main.mq5 OnInit blocks ResetTotalDD/ResetErrorStorm & nonce commit when corrupt state archive fails
+            struct CFailArchiveStore : public IStateStore {
+                std::map<string, string> kv;
+                virtual bool Save(const string key, const string payload) override {
+                    if(StringFind(key, "_quarantine") >= 0) return false;
+                    kv[key] = payload; return true;
+                }
+                virtual bool Load(const string key, string &payload) override {
+                    auto it = kv.find(key); if(it == kv.end()) return false; payload = it->second; return true;
+                }
+                virtual bool Remove(const string key) override { kv.erase(key); return true; }
+                virtual bool Exists(const string key) override { return kv.find(key) != kv.end(); }
+            };
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().is_tester = 0;
+            g_env().digits = 5; g_env().point = 0.00001; g_env().bid = 1.10000; g_env().ask = 1.10010;
+            g_env().equity = 10000.0; g_env().balance = 10000.0;
+            INP_KernelMagicBase = 900000; INP_KernelUseTimer = false; INP_KernelPersistState = true;
+            INP_InstanceId = "v466_qblock";
+            const string fk = StateStore_MakeKey("EURUSD", 900000, g_mt5_adapter.GetAccountIdentity(), "v466_qblock");
+            CFailArchiveStore fas;
+            fas.kv[fk] = "VER=2\nCORRUPT=1\n";
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            StateStore_Set(GetPointer(fas));
+            // Test 3a: Kernel_ClearKill with failing archive store keeps quarantine, Kill, and refuses nonce commit
+            KernelConfig kc174; kc174.ResetSafe();
+            kc174.symbol = "EURUSD"; kc174.magic_base = 900000; kc174.persist_state = true; kc174.instance_id = "v466_qblock";
+            Kernel_Init(kc174);
+            Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
+            const bool fail_archive_kept_quarantine = (Kernel_IsStateCorrupt() && State_IsKillActive() &&
+                                                       !Kernel_CommitRecoveryNonce("Q_NONCE") &&
+                                                       !Kernel_HasRecoveryNonce("Q_NONCE"));
+            Kernel_Deinit(0);
+            StateStore_Clear();
+            // Test 3b: Main.mq5 OnInit() with corrupt .dat file and ResetTotalDD+ResetErrorStorm WITHOUT ClearKill keeps quarantine & blocks resets
+            g_env().files["state/" + fk + ".dat"] = "VER=2\nCORRUPT=1\n";
+            INP_KernelClearKillOnStart = false;
+            INP_KernelResetTotalDDOnStart = true;
+            INP_KernelResetErrorStormOnStart = true;
+            INP_KernelRecoveryNonce = "Q_NONCE_B";
+            OnInit();
+            const bool oninit_corrupt_blocked = (Kernel_IsStateCorrupt() && State_IsKillActive() && !Kernel_HasRecoveryNonce("Q_NONCE_B"));
+            OnDeinit(0);
+            const bool quarantine_blocked_resets = (fail_archive_kept_quarantine && oninit_corrupt_blocked);
+
+            ECheck(mod_closed_async_propagated && mod_replace_reverse_halted && quarantine_blocked_resets,
+                   "E2E-174: Stage 5 R1 AMP ModifyPosition confirm-before-wipe/MOD_REPLACE reverse halt & Main quarantine guard");
+        }
+
+        // E2E-175: Stage 5 Round 2 cold-start audit fixes:
+        // (1) PM_ExecuteForcedExit does not starve live position close when pending-order cancel returns RR_AcceptedAsync;
+        // (2) Kernel_ClearKill(..., true) archives corrupt fallback (no_inst_key) state file before clearing quarantine;
+        // (3) FLATTEN_LATCH_SYM with XR_None (0) is rejected as SLS_CORRUPT;
+        // (4) Exec_MarkBracketDeferred(0, ..., pos_id) immediately marks cached position bracket_deferred=true;
+        // (5) AMP async_rearm_count & A| created_time persist across restart (preserving 3s grace), and day-rollover preserves is_long=false.
+        {
+            // (1) PM_ExecuteForcedExit: async pending-order cancel must NOT skip closing live position
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            g_env().digits = 5; g_env().point = 0.00001; g_env().bid = 1.10000; g_env().ask = 1.10010;
+            struct CAsyncCancelAdapter : public CPlatformAdapterMT5 {
+                int close_calls;
+                CAsyncCancelAdapter() : close_calls(0) {}
+                virtual RetInfo CancelOrder(const ulong t) override {
+                    (void)t;
+                    return RetMakeReason(RC_RETRYABLE, 10008, RR_AcceptedAsync, "ASYNC_CANCEL");
+                }
+                virtual RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                    close_calls++;
+                    return CPlatformAdapterMT5::ClosePosition(ticket, dev);
+                }
+            };
+            CAsyncCancelAdapter aca;
+            Platform_SetAdapter(GetPointer(aca));
+            KernelConfig kc175; kc175.ResetSafe();
+            kc175.symbol = "EURUSD"; kc175.magic_base = 900000; kc175.persist_state = false;
+            Kernel_Init(kc175);
+            MockOrd mo175{}; mo175.ticket = 7001; mo175.symbol = "EURUSD"; mo175.type = ORDER_TYPE_BUY_LIMIT;
+            mo175.volume = 0.1; mo175.price_open = 1.09500; mo175.magic = 900001;
+            g_env().orders.push_back(mo175);
+            MockPos mp175{}; mp175.ticket = 7002; mp175.position_id = 7002; mp175.symbol = "EURUSD";
+            mp175.type = POSITION_TYPE_BUY; mp175.volume = 0.1; mp175.open_price = 1.10000; mp175.magic = 900001;
+            g_env().positions.push_back(mp175);
+            PM_ResetForcedBackoff();
+            const RetInfo fr175_1 = PM_ExecuteForcedExit("EURUSD", XR_Kill, "TEST_KILL");
+            const bool defer_first = (aca.close_calls == 0 && !g_env().positions.empty() && fr175_1.reason == RR_AcceptedAsync);
+            const RetInfo fr175_2 = PM_ExecuteForcedExit("EURUSD", XR_Kill, "TEST_KILL");
+            const bool forced_no_starve = (defer_first && aca.close_calls == 1 && g_env().positions.empty() && fr175_2.reason == RR_AcceptedAsync);
+            Kernel_Deinit(0);
+
+            // (2) Corrupt fallback (no_inst_key) archived on Kernel_ClearKill(..., true)
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            CMemStateStore st175;
+            StateStore_Set(GetPointer(st175));
+            const string no_inst_k = StateStore_MakeKey("EURUSD", 900000, g_mt5_adapter.GetAccountIdentity());
+            st175.kv[no_inst_k] = "VER=2\nCORRUPT_LEGACY=1\n";
+            KernelConfig kc175b; kc175b.ResetSafe();
+            kc175b.symbol = "EURUSD"; kc175b.magic_base = 900000; kc175b.persist_state = true; kc175b.instance_id = "inst_new";
+            Kernel_Init(kc175b);
+            const bool legacy_quarantined = (Kernel_IsStateCorrupt() && State_IsKillActive());
+            Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
+            const bool legacy_archived = (legacy_quarantined && !Kernel_IsStateCorrupt() &&
+                                          st175.kv.find(no_inst_k + "_quarantine") != st175.kv.end());
+            Kernel_Deinit(0);
+
+            // (3) FLATTEN_LATCH_SYM with XR_None (0) rejected as SLS_CORRUPT
+            const string fl_key = StateStore_MakeKey("EURUSD", 900000, g_mt5_adapter.GetAccountIdentity(), "inst_fl");
+            const string bad_fl_body = "VER=1\nLAST_ENTRY_BAR=0\nNO_REENTRY_BAR=0\nDAY_KEY=20000\nDAY_START_EQ=10000.0\nPEAK_EQ=10000.0\nKILL_ACTIVE=0\nPAUSED=0\nFLATTEN_LATCH_SYM=EURUSD;0;BAD\n";
+            const uint fl_crc = Kernel_StateFNV1a(bad_fl_body);
+            st175.kv[fl_key] = bad_fl_body + "CRC=" + IntegerToString((long)fl_crc) + "\nEND=1\n";
+            datetime d_b175 = 0, d_c175 = 0;
+            const bool bad_fl_rejected = (Kernel_LoadStateImpl(true, "EURUSD", 900000, false, false, g_env().server_time, d_b175, d_c175, false, "inst_fl") == SLS_CORRUPT);
+
+            // (4) Exec_MarkBracketDeferred(0, ..., pos_id) marks cached position immediately
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            KernelConfig kc175c; kc175c.ResetSafe();
+            kc175c.symbol = "EURUSD"; kc175c.magic_base = 900000; kc175c.persist_state = false;
+            Kernel_Init(kc175c);
+            MockPos mp175d{}; mp175d.ticket = 8101; mp175d.position_id = 8202; mp175d.symbol = "EURUSD";
+            mp175d.type = POSITION_TYPE_BUY; mp175d.volume = 0.1; mp175d.open_price = 1.10000; mp175d.magic = 900001;
+            g_env().positions.push_back(mp175d);
+            ReconcileReport rep175;
+            Exec_Reconcile(rep175);
+            Exec_MarkBracketDeferred(0, "EURUSD", 1.09500, 1.11000, 0.0, 0.0, 8202);
+            MqlArray<PositionInfo> cached175;
+            const int nc175 = Exec_GetCachedPositions("EURUSD", cached175);
+            const bool posid_defer_marked = (nc175 == 1 && cached175[0].bracket_deferred);
+            Kernel_Deinit(0);
+
+            // (5) AMP async_rearm_count persistence, A| created_time persistence across restart, & short day-rollover is_long=false
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25; g_env().tick_value = 1.25;
+            g_env().bid = 5000.00; g_env().ask = 5000.25; g_env().server_time = 1735826400;
+            CMemStateStore amp_st175;
+            StateStore_Set(GetPointer(amp_st175));
+            AMPFuturesConfig ac175; ac175.Reset(); ac175.enabled = true; ac175.use_resting_limit_tp = true;
+            ac175.symbol = "MES"; ac175.magic_base = 900000; ac175.persist_state = true; ac175.instance_id = "amp175";
+            struct CAsyncTPInner175 : public CPlatformAdapterMT5 {
+                virtual RetInfo SendOrder(const SendRequest &req, SendResult &out) override {
+                    if(req.kind != OK_Market) {
+                        out.Reset(); out.order_ticket = 9601;
+                        return RetMakeReason(RC_OK, 10008, RR_AcceptedAsync, "ASYNC_TP");
+                    }
+                    return CPlatformAdapterMT5::SendOrder(req, out);
+                }
+            };
+            CAsyncTPInner175 ati175;
+            CPlatformAdapterAMP amp175; amp175.SetInner(GetPointer(ati175)); amp175.SetConfig(ac175);
+            MockPos sp175{}; sp175.ticket = 9600; sp175.position_id = 9600; sp175.symbol = "MES";
+            sp175.type = POSITION_TYPE_SELL; sp175.volume = 1.0; sp175.open_price = 5000.00; sp175.sl = 5015.00; sp175.magic = 900001;
+            g_env().positions.push_back(sp175);
+            amp175.ModifyPosition(9600, 5015.00, 4980.00); // records async_unconfirmed A| with created_time=1735826400
+            // Simulate restart 1 second later (within 3s grace): A| created_time must survive restart and hold grace!
+            g_env().server_time = 1735826401;
+            CPlatformAdapterAMP amp175_r1; amp175_r1.SetInner(GetPointer(ati175)); amp175_r1.SetConfig(ac175);
+            amp175_r1.MaintainBroker("MES", 900000, false, false);
+            const string tp_key175 = "AMP_TP_" + StateStore_MakeKey("MES", 900000, g_mt5_adapter.GetAccountIdentity(), "amp175");
+            const bool grace_held_after_restart = (amp_st175.kv.find(tp_key175) != amp_st175.kv.end() &&
+                                                   StringFind(amp_st175.kv[tp_key175], "A|9600|") >= 0);
+            // Advance past 3s grace with suppress_new_tp_mutations=true so P| with async_rearm_count=1 stays persisted
+            g_env().server_time = 1735826410;
+            amp175_r1.MaintainBroker("MES", 900000, false, true);
+            const bool rearm_count_persisted = (StringFind(amp_st175.kv[tp_key175], "P|9600|MES|") >= 0 &&
+                                                StringFind(amp_st175.kv[tp_key175], "|0|1\n") >= 0);
+            // Day rollover on a confirmed short position must persist P| with pos_is_long=0
+            amp_st175.kv.clear();
+            CPlatformAdapterAMP amp175_d; amp175_d.SetInner(GetPointer(g_mt5_adapter)); amp175_d.SetConfig(ac175);
+            g_env().orders.clear();
+            amp175_d.ModifyPosition(9600, 5015.00, 4980.00); // places real resting buy limit TP
+            g_env().orders.clear(); // simulate ORDER_TIME_DAY overnight expiration
+            g_env().server_time += 86400; // next day
+            amp175_d.MaintainBroker("MES", 900000, false, true);
+            const bool short_rollover_persisted = (StringFind(amp_st175.kv[tp_key175], "P|9600|MES|4980.0000000000|900001|0|") >= 0);
+            StateStore_Clear();
+
+            ECheck(forced_no_starve && legacy_archived && bad_fl_rejected && posid_defer_marked &&
+                   grace_held_after_restart && rearm_count_persisted && short_rollover_persisted,
+                   "E2E-175: Stage 5 R2 forced-exit non-starvation, legacy quarantine archive, FLATTEN_LATCH enum, pos_id defer & AMP persistence");
+        }
+
+        // E2E-176: Stage 5 Round 3 cold-start audit fixes:
+        // (1) Signals_AdviseExit stamps owning strategy canonical name ("EMA_CROSS") rather than "EMA_CROSS_EXIT" so reversals keep owning magic;
+        // (2) PM_ExecuteForcedExit async-cancel deferral is isolated per symbol;
+        // (3) PM_ClearState() resets TTL cancel backoff table;
+        // (4) Disabled-mode orphan sweep reverse-fill suspicion raises AMP_ConsumeDisabledReverseSuspect() and persists Kernel_TriggerKill via OnInit;
+        // (5) AMP LoadTPState rejects non-binary boolean values (async_unconfirmed=2, pos_is_long=5).
+        {
+            // (1) Owned exit block strategy_tag -> owning strategy name ("EMA_CROSS")
+            ResetEnv();
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            Signals_ClearAll();
+            CEMACrossStrategy strat176;
+            EMACrossConfig ecfg176; ecfg176.Reset();
+            ecfg176.fast_ema = 3; ecfg176.slow_ema = 6; ecfg176.atr_period = 5;
+            ecfg176.enable_entry = true; ecfg176.enable_exit = true; ecfg176.allow_reverse = true;
+            ecfg176.once_per_bar = false;
+            strat176.Configure(ecfg176);
+            Signals_RegisterStrategy(GetPointer(strat176), 900000);
+            MqlArray<Bar> bars176;
+            bars176.resize(30);
+            for(int i = 0; i < 30; ++i) {
+                bars176[i].time = 1735826400 - i * 3600;
+                double p = (i <= 1 ? 1.0500 : (1.1000 + (30 - i) * 0.0010));
+                bars176[i].open = p; bars176[i].high = p + 0.0010; bars176[i].low = p - 0.0010; bars176[i].close = p;
+                bars176[i].volume = 100;
+            }
+            MarketSnapshot mkt176; mkt176.Reset();
+            mkt176.symbol = "EURUSD"; mkt176.bid = 1.0500; mkt176.ask = 1.0501; mkt176.data_valid = true;
+            PositionInfo lpos176; lpos176.Reset();
+            lpos176.ticket = 5100; lpos176.position_id = 5100; lpos176.symbol = "EURUSD";
+            lpos176.is_long = true; lpos176.volume = 0.1; lpos176.open_price = 1.1100;
+            lpos176.magic = TSB::MagicFor("EMA_CROSS", 900000);
+            ExitAdvice adv176; adv176.Reset();
+            const bool rev_advised = Signals_AdviseExit(lpos176, TF_H1, mkt176, bars176, true, adv176);
+            const bool rev_tag_ok = (rev_advised && adv176.reason == XR_Reverse && adv176.strategy_tag == "EMA_CROSS");
+
+            // (2) Per-symbol async-cancel deferral isolation in PM_ExecuteForcedExit
+            ResetEnv();
+            g_env().server_time = 1735826400;
+            struct CAsyncCancelMulti176 : public CPlatformAdapterMT5 {
+                int close_eur = 0;
+                int close_gbp = 0;
+                virtual RetInfo CancelOrder(const ulong ticket) override {
+                    (void)ticket;
+                    return RetMakeReason(RC_OK, 10008, RR_AcceptedAsync, "ASYNC_CANCEL");
+                }
+                virtual RetInfo ClosePosition(const ulong ticket, const int dev) override {
+                    for(const auto& p : g_env().positions) {
+                        if(p.ticket == ticket) {
+                            if(p.symbol == "EURUSD") close_eur++;
+                            if(p.symbol == "GBPUSD") close_gbp++;
+                        }
+                    }
+                    return CPlatformAdapterMT5::ClosePosition(ticket, dev);
+                }
+            };
+            CAsyncCancelMulti176 acm176;
+            Platform_SetAdapter(GetPointer(acm176));
+            KernelConfig kc176; kc176.ResetSafe();
+            kc176.symbol = "EURUSD"; kc176.magic_base = 900000; kc176.persist_state = false;
+            Kernel_Init(kc176);
+            Exec_SetScope("", 900000, true);
+            MockOrd oe{}; oe.ticket = 7101; oe.symbol = "EURUSD"; oe.type = ORDER_TYPE_BUY_LIMIT; oe.volume = 0.1; oe.price_open = 1.09; oe.magic = 900001;
+            MockOrd og{}; og.ticket = 7102; og.symbol = "GBPUSD"; og.type = ORDER_TYPE_BUY_LIMIT; og.volume = 0.1; og.price_open = 1.25; og.magic = 900001;
+            MockPos pe{}; pe.ticket = 7201; pe.position_id = 7201; pe.symbol = "EURUSD"; pe.type = POSITION_TYPE_BUY; pe.volume = 0.1; pe.open_price = 1.10; pe.magic = 900001;
+            MockPos pg{}; pg.ticket = 7202; pg.position_id = 7202; pg.symbol = "GBPUSD"; pg.type = POSITION_TYPE_BUY; pg.volume = 0.1; pg.open_price = 1.26; pg.magic = 900001;
+            g_env().orders.push_back(oe); g_env().orders.push_back(og);
+            g_env().positions.push_back(pe); g_env().positions.push_back(pg);
+            PM_ExecuteForcedExit("EURUSD", XR_Kill, "K1");
+            PM_ExecuteForcedExit("GBPUSD", XR_Kill, "K1");
+            const bool per_sym_defer_isolated = (acm176.close_eur == 0 && acm176.close_gbp == 0);
+            PM_ExecuteForcedExit("GBPUSD", XR_Kill, "K2");
+            const bool per_sym_second_closes = (per_sym_defer_isolated && acm176.close_gbp == 1 && acm176.close_eur == 0);
+
+            // (3) PM_ClearState() resets TTL cancel backoff table
+            PM_RecordTTLCancelBackoff(99881, g_env().server_time, 60);
+            const bool ttl_was_backed_off = PM_IsTTLCancelBackedOff(99881, g_env().server_time + 10);
+            PM_ClearState();
+            const bool ttl_cleared_by_pm = (ttl_was_backed_off && !PM_IsTTLCancelBackedOff(99881, g_env().server_time + 10));
+            Kernel_Deinit(0);
+
+            // (4) Disabled-mode orphan sweep reverse-fill suspicion -> AMP_ConsumeDisabledReverseSuspect + OnInit Kernel_TriggerKill
+            ResetEnv();
+            g_env().server_time = 1735826400;
+            g_env().connected = true;
+            g_env().trade_allowed = true;
+            INP_AMPEnable = false;
+            INP_AMPUseRestingLimitTP = false;
+            INP_KernelSymbol = "EURUSD";
+            INP_KernelMagicBase = 900000;
+            INP_KernelPersistState = true;
+            INP_InstanceId = "v466_dis_rev";
+            MockOrd dis_ord{}; dis_ord.ticket = 8801; dis_ord.symbol = "EURUSD"; dis_ord.type = ORDER_TYPE_SELL_LIMIT;
+            dis_ord.volume = 0.1; dis_ord.price_open = 1.1200; dis_ord.magic = 900001; dis_ord.comment = "AMP_TP|8800";
+            MockPos rev_pos{}; rev_pos.ticket = 8802; rev_pos.position_id = 8802; rev_pos.symbol = "EURUSD";
+            rev_pos.type = POSITION_TYPE_SELL; rev_pos.volume = 0.1; rev_pos.open_price = 1.1200; rev_pos.magic = 900001;
+            g_env().orders.push_back(dis_ord);
+            g_env().positions.push_back(rev_pos);
+            struct CSkipCancelDis176 : public CPlatformAdapterMT5 {
+                virtual RetInfo CancelOrder(const ulong ticket) override {
+                    (void)ticket;
+                    return RetMakeReason(RC_SKIPPED, 10013, RR_OrderNotFound, "ALREADY_FILLED");
+                }
+            };
+            CSkipCancelDis176 scd176;
+            Platform_SetAdapter(GetPointer(scd176));
+            AMP_ResetDisabledSweepState();
+            AMP_SweepOrphanRestingTPsIfDisabled(900000, "EURUSD", "v466_dis_rev");
+            const bool dis_rev_flagged = AMP_ConsumeDisabledReverseSuspect();
+            // Re-trigger via the real sweep API (no direct global write) before OnInit()
+            AMP_ResetDisabledSweepState();
+            AMP_SweepOrphanRestingTPsIfDisabled(900000, "EURUSD", "v466_dis_rev");
+            g_env().orders.clear();
+            g_env().positions.clear();
+            const int init_r176 = OnInit();
+            const bool dis_rev_killed = (init_r176 == INIT_SUCCEEDED && State_IsKillActive() && !AMP_ConsumeDisabledReverseSuspect());
+            OnDeinit(REASON_REMOVE);
+
+            // (5) AMP LoadTPState with valid V=1/CRC/END=1 framing: positive control passes, non-binary booleans (2, 5) halt + quarantine
+            ResetEnv();
+            g_env().server_time = 1735826400;
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            CMemStateStore st176_amp;
+            StateStore_Set(GetPointer(st176_amp));
+            const string bad_amp_key = "AMP_TP_" + StateStore_MakeKey("MES", 900000, g_mt5_adapter.GetAccountIdentity(), "amp176");
+            auto make_amp_payload176 = [&](const string &row) -> string {
+                const string body = "V=1\n" + row + "\n";
+                return body + "CRC=" + IntegerToString((long)TSB_FNV1a(body)) + "\nEND=1\n";
+            };
+            AMPFuturesConfig ac176; ac176.Reset(); ac176.enabled = true; ac176.use_resting_limit_tp = true;
+            ac176.symbol = "MES"; ac176.magic_base = 900000; ac176.persist_state = true; ac176.instance_id = "amp176";
+            // Positive control: valid binary booleans (0/1) with valid CRC/END=1
+            st176_amp.kv[bad_amp_key] = make_amp_payload176("A|9700|9701|MES|5020.0000000000|900001|20090|1|0|1735826400");
+            CPlatformAdapterAMP amp176_ok; amp176_ok.SetInner(GetPointer(g_mt5_adapter)); amp176_ok.SetConfig(ac176);
+            amp176_ok.MaintainBroker("MES", 900000, true, false);
+            const bool valid_bool_ok = !amp176_ok.HasReverseSuspectHalt();
+            // Negative 1: async_unconfirmed=2 (with valid CRC/END=1) -> halt + _quarantine archived
+            st176_amp.kv.erase(bad_amp_key + "_quarantine");
+            st176_amp.kv[bad_amp_key] = make_amp_payload176("A|9700|9701|MES|5020.0000000000|900001|20090|2|0|1735826400");
+            CPlatformAdapterAMP amp176a; amp176a.SetInner(GetPointer(g_mt5_adapter)); amp176a.SetConfig(ac176);
+            amp176a.MaintainBroker("MES", 900000, true, false);
+            const bool bad_async_bool_halted = (amp176a.HasReverseSuspectHalt() && st176_amp.kv.count(bad_amp_key + "_quarantine") == 1);
+            // Negative 2: pos_is_long=5 (with valid CRC/END=1) -> halt + _quarantine archived
+            st176_amp.kv.erase(bad_amp_key + "_quarantine");
+            st176_amp.kv[bad_amp_key] = make_amp_payload176("P|9700|MES|5020.0000000000|900001|5|0|0|1735826400|0|0");
+            CPlatformAdapterAMP amp176b; amp176b.SetInner(GetPointer(g_mt5_adapter)); amp176b.SetConfig(ac176);
+            amp176b.MaintainBroker("MES", 900000, true, false);
+            const bool bad_islong_bool_halted = (amp176b.HasReverseSuspectHalt() && st176_amp.kv.count(bad_amp_key + "_quarantine") == 1);
+            StateStore_Clear();
+
+            ECheck(rev_tag_ok && per_sym_second_closes && ttl_cleared_by_pm &&
+                   dis_rev_flagged && dis_rev_killed && valid_bool_ok && bad_async_bool_halted && bad_islong_bool_halted,
+                   "E2E-176: Stage 5 R3 owned exit strategy_tag, per-symbol async-cancel defer, TTL clear, disabled reverse kill & binary bool check");
+        }
+
+        // E2E-177: Stage 5 R4 fixes (strict binary stateio, PM_EmitReverseSignal validation, Portfolio iep<=0, AMP extra-col quarantine & 15s late disabled reverse watch)
+        {
+            // (1) Kernel.stateio rejects KILL_ACTIVE=2 as SLS_CORRUPT (positive control KILL_ACTIVE=0 -> SLS_OK)
+            ResetEnv();
+            g_env().server_time = 1735826400;
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            CMemStateStore st177;
+            StateStore_Set(GetPointer(st177));
+            const string sk177 = StateStore_MakeKey("EURUSD", 900000, g_mt5_adapter.GetAccountIdentity(), "r4_177");
+            auto make_state_payload177 = [&](const string &kill_val) -> string {
+                const string body =
+                    "VER=1\n"
+                    "DAY_KEY=20090\n"
+                    "DAY_START_EQ=10000.00\n"
+                    "PEAK_EQ=10000.00\n"
+                    "KILL_ACTIVE=" + kill_val + "\n"
+                    "PAUSED=0\n"
+                    "DAILY_DD_LATCH=0\n"
+                    "TOTAL_DD_LATCH=0\n"
+                    "ERROR_STORM_LATCH=0\n";
+                return body + "CRC=" + IntegerToString((long)Kernel_StateFNV1a(body)) + "\nEND=1\n";
+            };
+            datetime leb177 = 0, nrb177 = 0;
+            st177.kv[sk177] = make_state_payload177("0");
+            const StateLoadStatus st_ok177 = Kernel_LoadStateImpl(true, "EURUSD", 900000, false, false, 1735826400, leb177, nrb177, true, "r4_177");
+            st177.kv[sk177] = make_state_payload177("2");
+            const StateLoadStatus st_bad177 = Kernel_LoadStateImpl(true, "EURUSD", 900000, false, false, 1735826400, leb177, nrb177, true, "r4_177");
+            const bool stateio_strict_bool_ok = (st_ok177 == SLS_LOADED && st_bad177 == SLS_CORRUPT);
+
+            // (2) PM_EmitReverseSignal rejects Inf SL dist and invalid quote
+            ResetEnv();
+            State_SetKill(false, "");
+            g_env().server_time = 1735826400;
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            PM_ClearState();
+            ExitAdvice adv177; adv177.Reset();
+            adv177.reason = XR_Reverse; adv177.reverse_side = ES_Short; adv177.strategy_tag = "REV177";
+            adv177.magic = 900001; adv177.reverse_sl_dist = std::numeric_limits<double>::infinity(); adv177.reverse_tp_dist = 0.0020;
+            MarketSnapshot snap177; snap177.Reset();
+            snap177.symbol = "EURUSD"; snap177.bid = 1.1000; snap177.ask = 1.1002; snap177.data_valid = true;
+            PMStepResult pmr177; pmr177.Reset();
+            const bool rev_inf_rejected = (!PM_EmitReverseSignal("EURUSD", adv177, snap177, false, pmr177) && pmr177.reverse_count == 0);
+            adv177.reverse_sl_dist = 0.0010;
+            snap177.data_valid = false;
+            g_env().bid = 0.0; g_env().ask = 0.0;
+            const bool rev_bad_quote_rejected = (!PM_EmitReverseSignal("EURUSD", adv177, snap177, false, pmr177) && pmr177.reverse_count == 0);
+            g_env().bid = 1.1000; g_env().ask = 1.1002;
+            snap177.data_valid = true;
+            const bool rev_valid_emitted = (PM_EmitReverseSignal("EURUSD", adv177, snap177, false, pmr177) && pmr177.reverse_count == 1 && pmr177.reverse_signals[0].side == ES_Short);
+            const bool pm_rev_validation_ok = (rev_inf_rejected && rev_bad_quote_rejected && rev_valid_emitted);
+
+            // (3) Portfolio_SelectIntents rejects OK_Limit with entry_price <= 0 (and negative market entry_price) under risk_cap_on
+            PortfolioState ps177; ps177.Reset();
+            ps177.max_total_open_risk_pct = 5.0;
+            ps177.max_concurrent = 5;
+            ps177.max_per_symbol = 5;
+            ps177.account_equity = 10000.0;
+            MqlArray<PositionInfo> no_pos177;
+            MqlArray<OrderInfo> no_ord177;
+            MqlArray<OrderIntent> int177; int177.resize(1); int177[0].Reset();
+            int177[0].sig.symbol = "EURUSD"; int177[0].sig.strategy_tag = "S177"; int177[0].magic = 900001;
+            int177[0].sig.side = ES_Long; int177[0].sig.order_kind = OK_Limit; int177[0].sig.entry_price = 0.0; int177[0].sig.strength_0_100 = 80;
+            int177[0].sizing.ret = RetOk("OK"); int177[0].sizing.lots = 0.1; int177[0].sizing.sl_price = 1.0950; int177[0].sizing.risk_amount = 100.0;
+            MqlArray<OrderIntent> app177;
+            const int n_lim0 = Portfolio_SelectIntents(int177, ps177, no_pos177, no_ord177, app177);
+            int177[0].sig.order_kind = OK_Market; int177[0].sig.entry_price = -1.0;
+            const int n_neg = Portfolio_SelectIntents(int177, ps177, no_pos177, no_ord177, app177);
+            int177[0].sig.order_kind = OK_Limit; int177[0].sig.entry_price = 1.1000;
+            const int n_ok = Portfolio_SelectIntents(int177, ps177, no_pos177, no_ord177, app177);
+            const bool port_zero_iep_rejected = (n_lim0 == 0 && n_neg == 0 && n_ok == 1);
+
+            // (4) AMP LoadTPState rejects extra trailing columns (A| with 11 cols) and archives _quarantine
+            ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().server_time = 1735826400;
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            CMemStateStore st177_amp;
+            StateStore_Set(GetPointer(st177_amp));
+            const string ak177 = "AMP_TP_" + StateStore_MakeKey("MES", 900000, g_mt5_adapter.GetAccountIdentity(), "amp177");
+            AMPFuturesConfig ac177; ac177.Reset(); ac177.enabled = true; ac177.use_resting_limit_tp = true;
+            ac177.symbol = "MES"; ac177.magic_base = 900000; ac177.persist_state = true; ac177.instance_id = "amp177";
+            const string bad_extra_body = "V=1\nA|9700|9701|MES|5020.0000000000|900001|20090|0|0|1735826400|EXTRA\n";
+            st177_amp.kv[ak177] = bad_extra_body + "CRC=" + IntegerToString((long)TSB_FNV1a(bad_extra_body)) + "\nEND=1\n";
+            CPlatformAdapterAMP amp177_ex; amp177_ex.SetInner(GetPointer(g_mt5_adapter)); amp177_ex.SetConfig(ac177);
+            amp177_ex.MaintainBroker("MES", 900000, true, false);
+            const bool amp_extra_col_quarantined = (amp177_ex.HasReverseSuspectHalt() && st177_amp.kv.count(ak177 + "_quarantine") == 1);
+            StateStore_Clear();
+
+            // (5) Disabled-mode 15s late-reverse watch triggers in both unbound and bound-disabled modes
+            ResetEnv();
+            g_env().server_time = 1735826400;
+            struct CSkipCancelLate177 : public CPlatformAdapterMT5 {
+                virtual RetInfo CancelOrder(const ulong ticket) override {
+                    (void)ticket;
+                    return RetMakeReason(RC_SKIPPED, 10013, RR_OrderNotFound, "ALREADY_FILLED");
+                }
+            };
+            CSkipCancelLate177 scl177;
+            Platform_SetAdapter(GetPointer(scl177));
+            AMP_ResetDisabledSweepState();
+            MockOrd lo177{}; lo177.ticket = 8901; lo177.symbol = "EURUSD"; lo177.type = ORDER_TYPE_SELL_LIMIT;
+            lo177.volume = 0.1; lo177.price_open = 1.1200; lo177.magic = 900001; lo177.comment = "AMP_TP|8900";
+            g_env().orders.push_back(lo177);
+            // Sweep sees RC_SKIPPED with no immediate reverse position -> registers 15s watch
+            AMP_SweepOrphanRestingTPsIfDisabled(900000, "EURUSD", "late177");
+            const bool not_yet_flagged = !AMP_ConsumeDisabledReverseSuspect();
+            // 5s later, reverse SHORT position materializes asynchronously
+            g_env().server_time = 1735826405;
+            MockPos lp177{}; lp177.ticket = 8902; lp177.position_id = 8902; lp177.symbol = "EURUSD";
+            lp177.type = POSITION_TYPE_SELL; lp177.volume = 0.1; lp177.open_price = 1.1200; lp177.magic = 900001;
+            g_env().positions.push_back(lp177);
+            AMP_RetryDisabledOrphanSweepIfPending();
+            const bool unbound_late_rev_flagged = (not_yet_flagged && AMP_ConsumeDisabledReverseSuspect());
+            // Bound mode (enabled=true, use_resting_limit_tp=false): MaintainBroker still polls reverse watch
+            g_env().orders.clear();
+            g_env().positions.clear();
+            g_env().server_time = 1735826410;
+            AMPFuturesConfig ac177_b; ac177_b.Reset(); ac177_b.enabled = true; ac177_b.use_resting_limit_tp = false;
+            ac177_b.symbol = "EURUSD"; ac177_b.magic_base = 900000; ac177_b.persist_state = false;
+            CPlatformAdapterAMP amp177_b; amp177_b.SetInner(GetPointer(scl177)); amp177_b.SetConfig(ac177_b);
+            const bool imm_b = amp177_b.HandleSkippedCancel("EURUSD", 8900, true, 900001, 8901, "BOUND_DIS");
+            g_env().server_time = 1735826415;
+            g_env().positions.push_back(lp177);
+            amp177_b.MaintainBroker("EURUSD", 900000, true, false);
+            const bool bound_late_rev_flagged = (!imm_b && amp177_b.HasReverseSuspectHalt() && amp177_b.ConsumeLateDisabledReverseSuspect());
+            AMP_ResetDisabledSweepState();
+
+            ECheck(stateio_strict_bool_ok && pm_rev_validation_ok && port_zero_iep_rejected &&
+                   amp_extra_col_quarantined && unbound_late_rev_flagged && bound_late_rev_flagged,
+                   "E2E-177: Stage 5 R4 strict stateio bools, reverse validation, Portfolio iep<=0, AMP extra-col quarantine & 15s late disabled reverse watch");
+        }
+
+        // E2E-178: Stage 5 R5 fixes (entry/exit reverse tag+magic symmetry, CalcEMA/CalcATR IsFinite, Exec_RestoreAsyncOrders validation, telemetry backward clock, tagged cached pos lookup)
+        {
+            // (1) Signals_AdviseExit uses EntryBlock().Name() when strategy.Name() != entry_block.Name()
+            ResetEnv();
+            Signals_ClearAll();
+            Signals_BindMagicBaseAll(900000);
+            struct CEnt178 : public IEntrySignalBlock {
+                virtual string Name() override { return "ENT_BLK_178"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, EntrySignal &o) override {
+                    (void)s; (void)tf; (void)m; (void)b; (void)o; return false;
+                }
+            };
+            struct CExt178 : public IExitSignalBlock {
+                virtual string Name() override { return "EXT_BLK_178"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const PositionInfo &p, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, ExitAdvice &a) override {
+                    (void)p; (void)tf; (void)m; (void)b;
+                    a.Reset(); a.exit_now = true; a.reason = XR_Reverse; a.reverse_side = ES_Short;
+                    a.reverse_sl_dist = 0.0010; return true;
+                }
+            };
+            struct CStrat178 : public IStrategy {
+                CEnt178 ent; CExt178 ext;
+                virtual string Name() override { return "STRAT_WRAPPER_178"; }
+                virtual void BindMagicBase(const ulong mb) override { (void)mb; }
+                virtual void Reset() override {}
+                virtual IEntrySignalBlock* EntryBlock() override { return GetPointer(ent); }
+                virtual IExitSignalBlock*  ExitBlock()  override { return GetPointer(ext); }
+            };
+            CStrat178 st178;
+            Signals_RegisterStrategy(GetPointer(st178), 900000);
+            PositionInfo pos178; pos178.Reset(); pos178.symbol = "EURUSD"; pos178.ticket = 5501; pos178.is_long = true; pos178.magic = TSB::MagicFor("ENT_BLK_178", 900000);
+            MarketSnapshot mkt178; mkt178.Reset(); mkt178.symbol = "EURUSD"; mkt178.bid = 1.10; mkt178.ask = 1.1002; mkt178.data_valid = true;
+            MqlArray<Bar> eb178;
+            ExitAdvice adv178; adv178.Reset();
+            const bool adv_ok178 = Signals_AdviseExit(pos178, TF_H1, mkt178, eb178, false, adv178);
+            const bool rev_sym_ok = (adv_ok178 && adv178.strategy_tag == "ENT_BLK_178" && adv178.magic == TSB::MagicFor("ENT_BLK_178", 900000));
+            Signals_ClearAll();
+
+            // (2) CalcEMA and CalcATR reject +Inf / NaN bars (positive control passes)
+            MqlArray<Bar> b178; b178.resize(20);
+            for(int i = 0; i < 20; ++i) {
+                b178[i].time = 1700000000 - i * 3600;
+                b178[i].open = 1.10; b178[i].high = 1.11; b178[i].low = 1.09; b178[i].close = 1.10;
+            }
+            const double ema_good = TSB::CalcEMA(b178, 5, 1);
+            const double atr_good = TSB::CalcATR(b178, 5, 1);
+            b178[2].close = std::numeric_limits<double>::infinity();
+            const double ema_inf = TSB::CalcEMA(b178, 5, 1);
+            b178[2].close = 1.10;
+            b178[2].high = std::numeric_limits<double>::infinity();
+            const double atr_inf = TSB::CalcATR(b178, 5, 1);
+            const bool math_finite_ok = (ema_good > 0.0 && atr_good > 0.0 && ema_inf == 0.0 && atr_inf == 0.0);
+
+            // (3) Exec_RestoreAsyncOrders filters malformed/non-finite rows
+            MqlArray<PendingAsyncOrder> ain178; ain178.resize(3);
+            ain178[0].Reset(); ain178[0].symbol = ""; ain178[0].residual_vol = 0.1; // empty symbol -> rejected
+            ain178[1].Reset(); ain178[1].symbol = "EURUSD"; ain178[1].residual_vol = std::numeric_limits<double>::infinity(); // non-finite -> rejected
+            ain178[2].Reset(); ain178[2].symbol = "EURUSD"; ain178[2].residual_vol = 0.1; ain178[2].target_pos_vol = 0.1; ain178[2].reconcile_ticks = 0; // valid -> kept
+            Exec_RestoreAsyncOrders(ain178);
+            MqlArray<PendingAsyncOrder> aout178;
+            const int kept178 = Exec_GetAsyncOrders(aout178);
+            const bool async_restore_valid_ok = (kept178 == 1 && aout178[0].symbol == "EURUSD");
+            MqlArray<PendingAsyncOrder> aempty178;
+            Exec_RestoreAsyncOrders(aempty178);
+
+            // (4) State_MaybeLogTelemetry does not stay suppressed after backward clock jump
+            StateConfig sc178; sc178.Reset(); sc178.log_telemetry = true; sc178.telemetry_interval_sec = 60;
+            State_Init(sc178, 10000.0, 1735826400);
+            State_MaybeLogTelemetry(1735826500);
+            const datetime t1_178 = g_state_telemetry.last_telemetry_log_time;
+            State_MaybeLogTelemetry(1735826420); // backward jump by 80s -> must emit and update last_telemetry_log_time
+            const bool telemetry_backjump_ok = (t1_178 == 1735826500 && g_state_telemetry.last_telemetry_log_time == 1735826420);
+
+            // (5) Exec_FindCachedPosIndexTagged avoids cross-field position_id == ticket collision
+            MqlArray<PositionInfo> c178; c178.resize(2);
+            c178[0].Reset(); c178[0].ticket = 100; c178[0].position_id = 200; c178[0].symbol = "EURUSD";
+            c178[1].Reset(); c178[1].ticket = 200; c178[1].position_id = 300; c178[1].symbol = "EURUSD";
+            const int idx_t200 = Exec_FindCachedPosIndex(c178, 200, "EURUSD"); // must match c178[1] (ticket=200), NOT c178[0] (position_id=200)
+            const int idx_p200 = Exec_FindCachedPosIndexTagged(c178, 0, 200, "EURUSD"); // must match c178[0] (position_id=200)
+            const bool tagged_lookup_ok = (idx_t200 == 1 && idx_p200 == 0);
+
+            ECheck(rev_sym_ok && math_finite_ok && async_restore_valid_ok && telemetry_backjump_ok && tagged_lookup_ok,
+                   "E2E-178: Stage 5 R5 reverse entry-name symmetry, EMA/ATR finiteness, async restore filter, telemetry back-jump & tagged pos lookup");
+        }
+
+        // E2E-179: Stage 5 R6 fixes (Exec_MarkBracketDeferred TSB_DEFERRED_CAP=64 bound, default magic_base=0 reversal guard)
+        {
+            // (1) Exec_MarkBracketDeferred enforces TSB_DEFERRED_CAP (64)
+            ResetEnv();
+            Exec_ClearCache();
+            for(int i = 0; i < 70; ++i)
+                Exec_MarkBracketDeferred((ulong)(10000 + i), "EURUSD", 1.0900, 1.1200, 0.0, 0.0, (ulong)(20000 + i));
+            MqlArray<DeferredBracket> def179;
+            const int def_cnt179 = Exec_GetDeferredBrackets(def179);
+            const bool defer_cap_ok = (def_cnt179 == TSB_DEFERRED_CAP);
+            Exec_ClearCache();
+
+            // (2) KernelConfig magic_base=0 resolves to TSB_MAGIC_BASE: drops foreign reversal magic AND allows owned magic (positive control)
+            auto run_rev179 = [&](const ulong adv_magic) -> int {
+                ResetEnv();
+                SetCrossBars(1735826400, false);
+                g_env().connected = true;
+                g_env().trade_allowed = true;
+                Platform_SetAdapter(GetPointer(g_mt5_adapter));
+                Signals_ClearAll();
+                struct CForRev179 : public IExitSignalBlock {
+                    ulong m_magic;
+                    CForRev179(ulong mm) : m_magic(mm) {}
+                    virtual string Name() override { return "FOR_REV_179"; }
+                    virtual int RequiredBars() override { return 0; }
+                    virtual void Reset() override {}
+                    virtual bool Evaluate(const PositionInfo &p, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, ExitAdvice &a) override {
+                        (void)p; (void)tf; (void)m; (void)b;
+                        a.Reset(); a.exit_now = true; a.reason = XR_Reverse; a.reverse_side = ES_Short;
+                        a.reverse_sl_dist = 0.0010; a.reverse_tp_dist = 0.0020; a.magic = m_magic;
+                        return true;
+                    }
+                };
+                CForRev179 fr179(adv_magic);
+                Signals_RegisterExit(GetPointer(fr179));
+                KernelConfig kc179; kc179.ResetSafe();
+                kc179.symbol = "EURUSD"; kc179.magic_base = 0; kc179.persist_state = false;
+                kc179.start_paused = false; kc179.start_kill = false; kc179.entry_on_new_bar_only = false;
+                Kernel_Init(kc179);
+                MockPos mp179{}; mp179.ticket = 9101; mp179.position_id = 9101; mp179.symbol = "EURUSD";
+                mp179.type = POSITION_TYPE_BUY; mp179.volume = 0.1; mp179.open_price = 1.1000; mp179.sl = 1.0900; mp179.tp = 1.1200; mp179.time = 1735826400 - 3600; mp179.magic = TSB_MAGIC_BASE;
+                g_env().positions.push_back(mp179);
+                Kernel_Tick();
+                const int n_pos = (int)g_env().positions.size();
+                const bool is_sell_owned = (n_pos == 1 && g_env().positions[0].type == POSITION_TYPE_SELL && TSB::IsOwnedMagic(g_env().positions[0].magic, TSB_MAGIC_BASE));
+                Kernel_Deinit(0);
+                Signals_ClearAll();
+                return (n_pos == 0 ? 0 : (is_sell_owned ? 1 : -1));
+            };
+            const bool foreign_rev_dropped = (run_rev179(12345) == 0);
+            const bool owned_rev_opened    = (run_rev179(TSB_MAGIC_BASE) == 1);
+
+            ECheck(defer_cap_ok && foreign_rev_dropped && owned_rev_opened,
+                   "E2E-179: Stage 5 R6 deferred bracket cap (64) & default magic_base=0 foreign reversal magic rejection (+ positive control)");
+        }
+
+        // E2E-180: Stage 5 R7 fixes (tagged Exec_UpdateBracketRearmState, Exec_HasCachedPositionId, Signals_AdviseExit per-strategy magic isolation, AMP_PersistDisabledReverseHalt)
+        {
+            // (1) Exec_UpdateBracketRearmState & Exec_HasCachedPositionId avoid ticket==position_id collision
+            ResetEnv();
+            Exec_ClearCache();
+            g_env().connected = true; g_env().trade_allowed = true;
+            Platform_SetAdapter(GetPointer(g_mt5_adapter));
+            MockPos pa180{}; pa180.ticket = 100; pa180.position_id = 200; pa180.symbol = "EURUSD"; pa180.type = POSITION_TYPE_BUY; pa180.volume = 0.1; pa180.open_price = 1.1000; pa180.sl = 1.0900; pa180.tp = 1.1100; pa180.magic = 900000;
+            MockPos pb180{}; pb180.ticket = 200; pb180.position_id = 300; pb180.symbol = "EURUSD"; pb180.type = POSITION_TYPE_BUY; pb180.volume = 0.1; pb180.open_price = 1.1000; pb180.sl = 1.0900; pb180.tp = 1.1100; pb180.magic = 900000;
+            g_env().positions.push_back(pa180);
+            g_env().positions.push_back(pb180);
+            ReconcileReport rr180; Exec_Reconcile(rr180, "EURUSD", 900000, false);
+            Exec_MarkBracketDeferred(100, "EURUSD", 1.0900, 1.1100, 0.0, 0.0, 200);
+            Exec_MarkBracketDeferred(200, "EURUSD", 1.0900, 1.1100, 0.0, 0.0, 300);
+            Exec_UpdateBracketRearmState(100, "EURUSD", 1.0950, 1.1150, 200);
+            MqlArray<PositionInfo> cp180;
+            Exec_GetCachedPositions("EURUSD", cp180);
+            const bool rearm_tagged_ok = (cp180.size() == 2 &&
+                                          std::fabs(cp180[0].sl - 1.0950) < 1e-6 && std::fabs(cp180[0].tp - 1.1150) < 1e-6 &&
+                                          std::fabs(cp180[1].sl - 1.0900) < 1e-6 && std::fabs(cp180[1].tp - 1.1100) < 1e-6);
+            const bool has_pid_ok = (Exec_HasCachedPositionId(200) && Exec_HasCachedPositionId(300) && !Exec_HasCachedPositionId(100) && !Exec_HasCachedPositionId(999));
+            Exec_ClearCache();
+
+            // (2) Signals_AdviseExit enforces per-strategy magic isolation
+            Signals_ClearAll();
+            struct CEntA180 : public IEntrySignalBlock {
+                virtual string Name() override { return "ENT_A_180"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, EntrySignal &o) override { (void)s;(void)tf;(void)m;(void)b;(void)o; return false; }
+            };
+            struct CExtA180 : public IExitSignalBlock {
+                virtual string Name() override { return "EXT_A_180"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const PositionInfo &p, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, ExitAdvice &a) override {
+                    (void)p;(void)tf;(void)m;(void)b; a.Reset(); a.exit_now = true; a.reason = XR_Signal; return true;
+                }
+            };
+            struct CStratA180 : public IStrategy {
+                CEntA180 ent; CExtA180 ext;
+                virtual string Name() override { return "STRAT_A_180"; }
+                virtual void BindMagicBase(const ulong mb) override { (void)mb; }
+                virtual void Reset() override {}
+                virtual IEntrySignalBlock* EntryBlock() override { return GetPointer(ent); }
+                virtual IExitSignalBlock*  ExitBlock()  override { return GetPointer(ext); }
+            };
+            struct CEntB180 : public IEntrySignalBlock {
+                virtual string Name() override { return "ENT_B_180"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, EntrySignal &o) override { (void)s;(void)tf;(void)m;(void)b;(void)o; return false; }
+            };
+            struct CExtB180 : public IExitSignalBlock {
+                virtual string Name() override { return "EXT_B_180"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const PositionInfo &p, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, ExitAdvice &a) override {
+                    (void)p;(void)tf;(void)m;(void)b; a.Reset(); a.exit_now = true; a.reason = XR_Signal; return true;
+                }
+            };
+            struct CStratB180 : public IStrategy {
+                CEntB180 ent; CExtB180 ext;
+                virtual string Name() override { return "STRAT_B_180"; }
+                virtual void BindMagicBase(const ulong mb) override { (void)mb; }
+                virtual void Reset() override {}
+                virtual IEntrySignalBlock* EntryBlock() override { return GetPointer(ent); }
+                virtual IExitSignalBlock*  ExitBlock()  override { return GetPointer(ext); }
+            };
+            CStratA180 sa180; CStratB180 sb180;
+            Signals_RegisterStrategy(GetPointer(sa180), 900000);
+            Signals_RegisterStrategy(GetPointer(sb180), 900000);
+            PositionInfo posB180; posB180.Reset(); posB180.symbol = "EURUSD"; posB180.ticket = 7001; posB180.is_long = true; posB180.magic = TSB::MagicFor("ENT_B_180", 900000);
+            PositionInfo posF180; posF180.Reset(); posF180.symbol = "EURUSD"; posF180.ticket = 7002; posF180.is_long = true; posF180.magic = 12345;
+            MarketSnapshot mkt180; mkt180.Reset(); mkt180.symbol = "EURUSD"; mkt180.bid = 1.10; mkt180.ask = 1.1002; mkt180.data_valid = true;
+            MqlArray<Bar> eb180; ExitAdvice advB180, advF180;
+            const bool hit_b = Signals_AdviseExit(posB180, TF_H1, mkt180, eb180, false, advB180);
+            const bool hit_f = Signals_AdviseExit(posF180, TF_H1, mkt180, eb180, false, advF180);
+            const bool exit_iso_ok = (hit_b && advB180.strategy_tag == "ENT_B_180" && !hit_f);
+            Signals_ClearAll();
+
+            // (3) AMP_PersistDisabledReverseHalt persists HALT=1 readable by CPlatformAdapterAMP on next startup
+            ResetEnv();
+            g_env().connected = true; g_env().trade_allowed = true;
+            PlatformMT5_Bind();
+            AMP_PersistDisabledReverseHalt(777000, "MESU26", "INST180");
+            AMPFuturesConfig amp180; amp180.Reset();
+            amp180.enabled = true; amp180.use_resting_limit_tp = true;
+            amp180.magic_base = 777000; amp180.symbol = "MESU26"; amp180.instance_id = "INST180"; amp180.persist_state = true;
+            AMP_Bind(amp180);
+            const bool halt_persisted_ok = g_amp_adapter.HasReverseSuspectHalt();
+            AMP_Unbind(777000, false, false);
+            PlatformMT5_Unbind();
+
+            ECheck(rearm_tagged_ok && has_pid_ok && exit_iso_ok && halt_persisted_ok,
+                   "E2E-180: Stage 5 R7 tagged rearm update, Exec_HasCachedPositionId, exit-block magic isolation & AMP disabled halt persistence");
+        }
+
+        // E2E-181: Stage 5 R8 fixes (deferred bracket backward clock jump fallback, AMP_PersistDisabledReverseHalt strict CRC parse)
+        {
+            // (1) Unresolved deferred bracket under backward clock jump falls back to prune_ticks (60) instead of pinning indefinitely
+            ResetEnv();
+            Exec_ClearCache();
+            g_env().connected = true; g_env().trade_allowed = true;
+            g_env().server_time = 1735826400;
+            PlatformMT5_Bind();
+            MqlArray<DeferredBracket> din181; din181.resize(1);
+            din181[0].Reset(); din181[0].ticket = 0; din181[0].position_id = 0; din181[0].symbol = "EURUSD";
+            din181[0].desired_sl = 1.0900; din181[0].desired_tp = 1.1200; din181[0].magic = 900000;
+            din181[0].is_long = true; din181[0].created_time = 1735826400;
+            Exec_RestoreDeferredBrackets(din181);
+            // Positive control: forward clock within 30s keeps the unresolved entry
+            g_env().server_time = 1735826410;
+            ReconcileReport rr181_fwd;
+            Exec_Reconcile(rr181_fwd, "EURUSD", 900000, false);
+            MqlArray<DeferredBracket> def181_fwd;
+            const bool kept_within_30s = (Exec_GetDeferredBrackets(def181_fwd) == 1);
+            // Negative control: backward clock jump (now_t < created_time) must still expire via prune_ticks >= 60
+            g_env().server_time = 1735826000;
+            for(int t = 0; t < 60; ++t) {
+                ReconcileReport rr181;
+                Exec_Reconcile(rr181, "EURUSD", 900000, false);
+            }
+            MqlArray<DeferredBracket> def181_back;
+            const bool expired_on_backjump = (Exec_GetDeferredBrackets(def181_back) == 0);
+            Exec_ClearCache();
+
+            // (2) AMP_PersistDisabledReverseHalt quarantines & drops corrupt non-numeric CRC=abc records while preserving valid CRC records without quarantining
+            const string key181 = "AMP_TP_" + StateStore_MakeKey("MESU26", 778000, Platform_GetAccountIdentity(), "INST181");
+            const string corrupt_payload181 = "V=1\nA|999|888|MESU26|5000.0|778000|1|0|0|100\nCRC=abc\nEND=1\n";
+            StateStore_Save(key181, corrupt_payload181);
+            AMP_PersistDisabledReverseHalt(778000, "MESU26", "INST181");
+            string out_bad = "";
+            const bool bad_loaded = StateStore_Load(key181, out_bad);
+            string out_quar = "";
+            const bool quar_saved = (StateStore_Load(key181 + "_quarantine", out_quar) && StringFind(out_quar, "A|999|888|MESU26|5000.0|778000|1|0|0|100") >= 0 && StringFind(out_quar, "CRC=abc") >= 0);
+            const bool bad_crc_dropped_record = (bad_loaded && StringFind(out_bad, "HALT=1") >= 0 && StringFind(out_bad, "A|999|") < 0 && quar_saved);
+
+            const string key181_ok = "AMP_TP_" + StateStore_MakeKey("MESU26", 778000, Platform_GetAccountIdentity(), "INST181OK");
+            const string valid_body = "V=1\nA|777|666|MESU26|5100.0|778000|1|0|0|100\n";
+            const string valid_payload = valid_body + StringFormat("CRC=%u\nEND=1\n", TSB_FNV1a(valid_body));
+            StateStore_Save(key181_ok, valid_payload);
+            AMP_PersistDisabledReverseHalt(778000, "MESU26", "INST181OK");
+            string out_good = "";
+            const bool good_loaded = StateStore_Load(key181_ok, out_good);
+            const bool good_no_quar = !StateStore_Exists(key181_ok + "_quarantine");
+            const bool good_crc_kept_record = (good_loaded && StringFind(out_good, "HALT=1") >= 0 && StringFind(out_good, "A|777|666|") >= 0 && good_no_quar);
+            PlatformMT5_Unbind();
+
+            ECheck(kept_within_30s && expired_on_backjump && bad_crc_dropped_record && good_crc_kept_record,
+                   "E2E-181: Stage 5 R8/R11 deferred bracket back-jump prune fallback & AMP disabled halt strict CRC parse + quarantine");
+        }
+
+        // E2E-182: Stage 5 R9 fixes (Signals_RegisterStrategy/BindMagicBaseAll normalize magic_base=0, owned-exit magic overwrite)
+        {
+            Signals_ClearAll();
+            struct CEnt182 : public IEntrySignalBlock {
+                virtual string Name() override { return "ENT_182"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, EntrySignal &o) override {
+                    (void)s; (void)tf; (void)m; (void)b; (void)o; return false;
+                }
+            };
+            struct CExt182 : public IExitSignalBlock {
+                virtual string Name() override { return "EXT_182"; }
+                virtual int RequiredBars() override { return 0; }
+                virtual void Reset() override {}
+                virtual bool Evaluate(const PositionInfo &p, const Timeframe tf, const MarketSnapshot &m, const MqlArray<Bar> &b, ExitAdvice &a) override {
+                    (void)p; (void)tf; (void)m; (void)b;
+                    a.Reset(); a.exit_now = true; a.reason = XR_Reverse; a.reverse_side = ES_Short;
+                    a.reverse_sl_dist = 0.0010; a.magic = TSB_MAGIC_BASE + 77; // spoofed sibling slot
+                    return true;
+                }
+            };
+            struct CStrat182 : public IStrategy {
+                CEnt182 ent; CExt182 ext; ulong bound_mb = 0;
+                virtual string Name() override { return "STRAT_182"; }
+                virtual void BindMagicBase(const ulong mb) override { bound_mb = mb; }
+                virtual void Reset() override {}
+                virtual IEntrySignalBlock* EntryBlock() override { return GetPointer(ent); }
+                virtual IExitSignalBlock*  ExitBlock()  override { return GetPointer(ext); }
+            };
+            CStrat182 st182;
+            const bool reg_ok182 = Signals_RegisterStrategy(GetPointer(st182), 0); // 0 -> TSB_MAGIC_BASE
+            const bool norm_reg_ok = (reg_ok182 && st182.bound_mb == TSB_MAGIC_BASE && g_signals_magic_base == TSB_MAGIC_BASE);
+            Signals_BindMagicBaseAll(0); // 0 -> TSB_MAGIC_BASE
+            const bool norm_bind_ok = (st182.bound_mb == TSB_MAGIC_BASE && g_signals_magic_base == TSB_MAGIC_BASE);
+            PositionInfo pos182; pos182.Reset(); pos182.symbol = "EURUSD"; pos182.ticket = 8101;
+            pos182.is_long = true; pos182.magic = TSB::MagicFor("ENT_182", TSB_MAGIC_BASE);
+            MarketSnapshot mkt182; mkt182.Reset(); mkt182.symbol = "EURUSD"; mkt182.bid = 1.10; mkt182.ask = 1.1002; mkt182.data_valid = true;
+            MqlArray<Bar> eb182; ExitAdvice adv182;
+            const bool adv_hit182 = Signals_AdviseExit(pos182, TF_H1, mkt182, eb182, false, adv182);
+            const bool magic_overwrite_ok = (adv_hit182 && adv182.magic == TSB::MagicFor("ENT_182", TSB_MAGIC_BASE));
+            Signals_ClearAll();
+
+            ECheck(norm_reg_ok && norm_bind_ok && magic_overwrite_ok,
+                   "E2E-182: Stage 5 R9 SignalRegistry magic_base=0 normalization & authoritative owned-exit magic stamp");
+        }
+
+        // E2E-183: Stage 5 R10 fixes (PM_IsTTLCancelBackedOff backward clock rollback guard & BRK_CHK_DEFER clockless fuse)
+        {
+            // (1) PM_IsTTLCancelBackedOff positive control (within 5s) & negative control (>60s backward clock jump clears slot)
+            PM_ResetTTLCancelBackoff();
+            PM_RecordTTLCancelBackoff(99001, 1735826400, 5);
+            const bool backed_within_5s   = PM_IsTTLCancelBackedOff(99001, 1735826402);
+            const bool cleared_on_backjmp = !PM_IsTTLCancelBackedOff(99001, 1735826200);
+            const bool cleared_persists   = !PM_IsTTLCancelBackedOff(99001, 1735826403);
+            PM_ResetTTLCancelBackoff();
+
+            // (2) BRK_CHK_DEFER under frozen/backward clock advances failure counter and triggers emergency close at limit*3
+            ResetEnv();
+            Exec_ClearCache();
+            g_env().connected = true; g_env().trade_allowed = true;
+            g_env().server_time = 1735826400;
+            g_env().bid = 1.1000; g_env().ask = 1.1002;
+            g_env().stop_level_pts = 500; // 0.00500 > 0.00100 SL dist -> forces BRK_CHK_DEFER
+            PlatformMT5_Bind();
+            MockPos mp183{}; mp183.ticket = 8801; mp183.position_id = 8801; mp183.symbol = "EURUSD";
+            mp183.type = POSITION_TYPE_BUY; mp183.volume = 0.10; mp183.open_price = 1.1000; mp183.sl = 0.0; mp183.tp = 0.0; mp183.magic = 900000;
+            g_env().positions.push_back(mp183);
+            ReconcileReport rr183;
+            Exec_Reconcile(rr183, "EURUSD", 900000, false);
+            Exec_MarkBracketDeferred(8801, "EURUSD", 1.0990, 1.1020, 0.0, 0.0, 8801);
+            MarketSnapshot mkt183; Market_Snapshot("EURUSD", mkt183, 1735826400);
+            bool closed183 = false;
+            for(int attempt = 0; attempt < 8 && !closed183; ++attempt) {
+                MqlArray<PositionInfo> cp183;
+                Exec_GetCachedPositions("EURUSD", cp183);
+                if(cp183.size() == 0) { closed183 = true; break; }
+                bool em_c = false;
+                PM_RearmBrackets(cp183[0], mkt183, 1735826300, 2, 0, em_c); // backward clock jump (now < defer_created_time)
+                if(em_c) closed183 = true;
+            }
+            const bool defer_fuse_closed = (closed183 && g_env().positions.empty());
+
+            // (3) Positive control: when SL-only attach succeeds under BRK_CHK_DEFER + backward clock, failures stay 0
+            Exec_ClearCache();
+            g_env().positions.clear();
+            g_env().stop_level_pts = 150; // 0.00150: SL=1.0980 (0.00200) legal, TP=1.1005 (0.00050) deferred
+            MockPos mp183b{}; mp183b.ticket = 8802; mp183b.position_id = 8802; mp183b.symbol = "EURUSD";
+            mp183b.type = POSITION_TYPE_BUY; mp183b.volume = 0.10; mp183b.open_price = 1.1000; mp183b.sl = 0.0; mp183b.tp = 0.0; mp183b.magic = 900000;
+            g_env().positions.push_back(mp183b);
+            ReconcileReport rr183b;
+            Exec_Reconcile(rr183b, "EURUSD", 900000, false);
+            Exec_MarkBracketDeferred(8802, "EURUSD", 1.0980, 1.1005, 0.0, 0.0, 8802);
+            MqlArray<PositionInfo> cp183b;
+            Exec_GetCachedPositions("EURUSD", cp183b);
+            MarketSnapshot mkt183b; Market_Snapshot("EURUSD", mkt183b, 1735826400);
+            bool em_cb = false;
+            PM_RearmBrackets(cp183b[0], mkt183b, 1735826300, 2, 0, em_cb);
+            MqlArray<PositionInfo> cp183b_after;
+            Exec_GetCachedPositions("EURUSD", cp183b_after);
+            const bool sl_only_no_fail_bump = (!em_cb && cp183b_after.size() == 1 &&
+                                               cp183b_after[0].sl > 1.0970 && cp183b_after[0].bracket_rearm_failures == 0);
+
+            // (4) Exec_SetScope normalizes magic_base=0 -> TSB_MAGIC_BASE
+            Exec_SetScope("EURUSD", 0, true);
+            const bool scope_norm_ok = (g_exec_magic_base == TSB_MAGIC_BASE);
+
+            // (5) GetDealInfo order_ticket fallback (order_ticket != deal_ticket) + negative controls
+            MockDeal md183{}; md183.ticket = 77701; md183.order = 55501; md183.position_id = 66601;
+            md183.symbol = "EURUSD"; md183.type = DEAL_TYPE_BUY; md183.entry = DEAL_ENTRY_IN;
+            md183.volume = 0.10; md183.price = 1.1000; md183.magic = 900000; md183.time = 1735826400;
+            g_env().deals[77701] = md183;
+            MockDeal md183_bal{}; md183_bal.ticket = 77702; md183_bal.order = 55502; md183_bal.position_id = 0;
+            md183_bal.symbol = ""; md183_bal.type = 2; md183_bal.entry = DEAL_ENTRY_IN; md183_bal.time = 1735826400;
+            g_env().deals[77702] = md183_bal;
+            DealInfo di183_ok, di183_miss, di183_bal;
+            const bool deal_ord_fallback_ok = (Platform_GetDealInfo(55501, di183_ok) &&
+                                               di183_ok.deal_ticket == 77701 && di183_ok.order_ticket == 55501 &&
+                                               !Platform_GetDealInfo(55599, di183_miss) &&
+                                               !Platform_GetDealInfo(55502, di183_bal));
+
+            Exec_ClearCache();
+            PlatformMT5_Unbind();
+
+            ECheck(backed_within_5s && cleared_on_backjmp && cleared_persists && defer_fuse_closed && sl_only_no_fail_bump && scope_norm_ok && deal_ord_fallback_ok,
+                   "E2E-183: Stage 5 R10/R12/R13 TTL-cancel backoff, BRK_CHK_DEFER fuse, Exec_SetScope(0) & GetDealInfo order_ticket fallback");
         }
 
 
@@ -8124,7 +9657,7 @@ int main() {
     std::printf("[BACKTEST]   TOTALS: %d bars processed, %d trades executed, %d trail/SL modifications, %d resting Limit TP fills\n",
                 total_bars, total_trades, total_trails, total_limtp);
     ECheck(total_bars >= 55000 && total_trades >= 1000 && total_trails >= 1200 && total_errors == 0,
-           "E2E-156: v4.6.5 aggregate multi-asset backtest totals meet minimum coverage floor");
+           "E2E-156: v4.6.6 aggregate multi-asset backtest totals meet minimum coverage floor");
 
     std::printf("E2E_AND_BACKTEST SUMMARY: passed=%d failed=%d -> %s\n",
                 g_e2e_pass, g_e2e_fail, (g_e2e_fail == 0 ? "PASS" : "FAIL"));
@@ -8162,7 +9695,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 382
+    MIN_EXPECTED_CHECKS = 401
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

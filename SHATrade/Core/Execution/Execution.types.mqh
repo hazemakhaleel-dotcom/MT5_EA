@@ -197,7 +197,7 @@ struct ReconcileReport
       sltp_synced        = 0;
       mismatches         = 0;
       error_count        = 0;
-      healed             = true;
+      healed             = false;
       clean_sync         = false;
       unresolved_expired = false;
       notes              = "";

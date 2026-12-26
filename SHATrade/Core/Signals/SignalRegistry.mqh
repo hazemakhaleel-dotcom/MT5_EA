@@ -16,6 +16,7 @@
 static IEntrySignalBlock *g_entry_blocks[];
 static IExitSignalBlock  *g_exit_blocks[];
 static IStrategy         *g_strategies[];
+static ulong              g_signals_magic_base = 0;
 
 inline bool Signals_RegisterEntry(IEntrySignalBlock *block)
   {
@@ -93,16 +94,28 @@ inline bool Signals_IsOwnedEntryBlock(IEntrySignalBlock *blk)
    return(false);
   }
 
-inline bool Signals_IsOwnedExitBlock(IExitSignalBlock *blk)
+inline string Signals_OwnerStrategyName(IExitSignalBlock *blk)
   {
+   if(blk == NULL)
+      return("");
    const int ns = ArraySize(g_strategies);
    for(int i = 0; i < ns; ++i)
      {
       if(g_strategies[i] != NULL && CheckPointer(g_strategies[i]) != POINTER_INVALID &&
          g_strategies[i].ExitBlock() == blk)
-         return(true);
+        {
+         IEntrySignalBlock *entry_blk = g_strategies[i].EntryBlock();
+         if(entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID && entry_blk.Name() != "")
+            return(entry_blk.Name());
+         return(g_strategies[i].Name());
+        }
      }
-   return(false);
+   return("");
+  }
+
+inline bool Signals_IsOwnedExitBlock(IExitSignalBlock *blk)
+  {
+   return(Signals_OwnerStrategyName(blk) != "");
   }
 
 inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base = TSB_MAGIC_BASE)
@@ -111,9 +124,30 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
       return(false);
 
    const string sname     = strategy.Name();
-   const ulong  new_magic = TSB::MagicFor(sname, magic_base);
-   const int    ns        = ArraySize(g_strategies);
-   bool         exists    = false;
+   if(sname == "")
+     {
+      Kernel_Log("KERNEL_ERROR", "msg=STRATEGY_EMPTY_NAME_REJECT");
+      return(false);
+     }
+   IEntrySignalBlock *entry_blk = strategy.EntryBlock();
+   IExitSignalBlock  *exit_blk  = strategy.ExitBlock();
+   const bool has_entry = (entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID);
+   const bool has_exit  = (exit_blk  != NULL && CheckPointer(exit_blk)  != POINTER_INVALID);
+   if(!has_entry && !has_exit)
+      return(false);
+
+   const string ename = (has_entry ? entry_blk.Name() : "");
+   if(has_entry && ename == "")
+     {
+      Kernel_Log("KERNEL_ERROR", StringFormat("msg=ENTRY_EMPTY_NAME_REJECT strat=%s", sname));
+      return(false);
+     }
+
+   const ulong  eff_base    = TSB::MagicBase(magic_base);
+   const ulong  new_magic   = TSB::MagicFor(sname, eff_base);
+   const ulong  entry_magic = (has_entry ? TSB::MagicFor(ename, eff_base) : new_magic);
+   const int    ns          = ArraySize(g_strategies);
+   bool         exists      = false;
 
    for(int i = 0; i < ns; ++i)
      {
@@ -125,7 +159,12 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
          continue;
         }
       const string other_name = g_strategies[i].Name();
-      if(TSB::MagicFor(other_name, magic_base) == new_magic)
+      const ulong other_magic = TSB::MagicFor(other_name, eff_base);
+      IEntrySignalBlock *block = g_strategies[i].EntryBlock();
+      const ulong other_emagic = (block != NULL && CheckPointer(block) != POINTER_INVALID && block.Name() != ""
+                                  ? TSB::MagicFor(block.Name(), eff_base) : other_magic);
+      if(other_magic == new_magic || other_magic == entry_magic ||
+         other_emagic == new_magic || other_emagic == entry_magic)
         {
          Kernel_Log("KERNEL_ERROR", StringFormat("msg=MAGIC_COLLISION_REJECT strat=%s other=%s magic=%llu",
                     sname, other_name, new_magic));
@@ -133,23 +172,15 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
         }
      }
 
-   strategy.BindMagicBase(magic_base);
-
    const int prev_ne = ArraySize(g_entry_blocks);
-   bool has_any = false;
-
-   IEntrySignalBlock *entry_blk = strategy.EntryBlock();
-   if(entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID)
+   if(has_entry)
      {
-      has_any = true;
       if(!Signals_RegisterEntry(entry_blk))
          return(false);
      }
 
-   IExitSignalBlock *exit_blk = strategy.ExitBlock();
-   if(exit_blk != NULL && CheckPointer(exit_blk) != POINTER_INVALID)
+   if(has_exit)
      {
-      has_any = true;
       if(!Signals_RegisterExit(exit_blk))
         {
          ArrayResize(g_entry_blocks, prev_ne);
@@ -157,8 +188,8 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
         }
      }
 
-   if(!has_any)
-      return(false);
+   g_signals_magic_base = eff_base;
+   strategy.BindMagicBase(eff_base);
 
    if(!exists)
      {
@@ -171,11 +202,13 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
 
 inline void Signals_BindMagicBaseAll(const ulong magic_base)
   {
+   const ulong eff_base = TSB::MagicBase(magic_base);
+   g_signals_magic_base = eff_base;
    const int ns = ArraySize(g_strategies);
    for(int i = 0; i < ns; ++i)
      {
       if(g_strategies[i] != NULL && CheckPointer(g_strategies[i]) != POINTER_INVALID)
-         g_strategies[i].BindMagicBase(magic_base);
+         g_strategies[i].BindMagicBase(eff_base);
      }
   }
 
@@ -207,6 +240,7 @@ inline void Signals_ResetAll()
 
 inline void Signals_ClearAll()
   {
+   g_signals_magic_base = 0;
    ArrayResize(g_strategies, 0);
    Signals_ClearEntries();
    Signals_ClearExits();
@@ -271,9 +305,15 @@ inline int Signals_FindEntries(const string symbol,
          continue;
         }
       sig.symbol = symbol;
+      // V466-08: Always enforce canonical non-empty strategy_tag, clamped strength [0..100], and authoritative slot magic.
       const string blk_name = g_entry_blocks[i].Name();
-      if(blk_name != "")
-         sig.strategy_tag = blk_name;
+      sig.strategy_tag = (blk_name != "" ? blk_name : ("STRAT_" + IntegerToString(i)));
+      if(sig.strength_0_100 < 0)
+         sig.strength_0_100 = 0;
+      else if(sig.strength_0_100 > 100)
+         sig.strength_0_100 = 100;
+      if(g_signals_magic_base > 0)
+         sig.magic = TSB::MagicFor(sig.strategy_tag, g_signals_magic_base);
 
       out_signals[out_count] = sig;
       out_count++;
@@ -316,6 +356,11 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
       if(g_exit_blocks[i] == NULL || CheckPointer(g_exit_blocks[i]) == POINTER_INVALID)
          continue;
 
+      const string owner_name = Signals_OwnerStrategyName(g_exit_blocks[i]);
+      if(owner_name != "" && g_signals_magic_base > 0 && pos.magic > 0 &&
+         pos.magic != TSB::MagicFor(owner_name, g_signals_magic_base))
+         continue;
+
       const int raw_req = g_exit_blocks[i].RequiredBars();
       const int req     = (raw_req > TSB_MAX_REQUIRED_BARS ? TSB_MAX_REQUIRED_BARS : (raw_req < 0 ? 0 : raw_req));
       ExitAdvice adv;
@@ -334,8 +379,19 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
 
       if(advised && adv.exit_now)
         {
-         if(adv.strategy_tag == "")
-            adv.strategy_tag = g_exit_blocks[i].Name();
+         const string eblk_name  = g_exit_blocks[i].Name();
+         adv.strategy_tag = (owner_name != "" ? owner_name
+                             : (eblk_name != "" ? eblk_name : ("EXIT_" + IntegerToString(i))));
+         if(!TSB::IsFinite(adv.reverse_sl_dist) || adv.reverse_sl_dist < 0.0)
+            adv.reverse_sl_dist = 0.0;
+         if(!TSB::IsFinite(adv.reverse_tp_dist) || adv.reverse_tp_dist < 0.0)
+            adv.reverse_tp_dist = 0.0;
+         if(g_signals_magic_base > 0 && (owner_name != "" || adv.magic == 0))
+            adv.magic = TSB::MagicFor(adv.strategy_tag, g_signals_magic_base);
+         if(adv.reverse_strength < 0)
+            adv.reverse_strength = 0;
+         else if(adv.reverse_strength > 100)
+            adv.reverse_strength = 100;
          out = adv;
          return(true);
         }

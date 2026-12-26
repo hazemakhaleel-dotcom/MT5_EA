@@ -268,10 +268,12 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
         {
          const double isl = intents[idx].sizing.sl_price;
          const double iep = intents[idx].sig.entry_price;
+         const bool bad_ep = (!TSB::IsFinite(iep) || iep < 0.0 ||
+                              (intents[idx].sig.order_kind != OK_Market && iep <= 0.0));
          const bool wrong_side_sl = (TSB::IsFinite(iep) && iep > 0.0 &&
                                      ((intents[idx].sig.side == ES_Long && isl >= iep) ||
                                       (intents[idx].sig.side == ES_Short && isl <= iep)));
-         if(!TSB::IsFinite(isl) || isl <= 0.0 || !TSB::IsFinite(iep) || wrong_side_sl ||
+         if(!TSB::IsFinite(isl) || isl <= 0.0 || bad_ep || wrong_side_sl ||
             !TSB::IsFinite(intents[idx].sizing.risk_amount) || intents[idx].sizing.risk_amount <= 0.0)
            {
             Kernel_Log("PORTFOLIO_SKIP", StringFormat("sym=%s reason=UNPROTECTED_INTENT_SL", intents[idx].sig.symbol));

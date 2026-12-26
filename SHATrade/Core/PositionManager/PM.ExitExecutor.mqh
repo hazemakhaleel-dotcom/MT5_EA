@@ -158,7 +158,11 @@ inline bool PM_EmitReverseSignal(const string sym,
 
    const bool can_hedge = (rev_mkt.account_mode == AM_Hedging && allow_hedging);
    const bool flat_ok   = (can_hedge || !Exec_HasOpenPosition(sym));
-   if(flat_ok && adv.reverse_sl_dist > 0.0)
+   const bool quote_ok  = (rev_mkt.data_valid && TSB::IsFinite(rev_mkt.bid) && TSB::IsFinite(rev_mkt.ask) &&
+                           rev_mkt.bid > 0.0 && rev_mkt.ask > 0.0 && rev_mkt.ask >= rev_mkt.bid);
+   const bool dist_ok   = (TSB::IsFinite(adv.reverse_sl_dist) && adv.reverse_sl_dist > 0.0 &&
+                           TSB::IsFinite(adv.reverse_tp_dist) && adv.reverse_tp_dist >= 0.0);
+   if(flat_ok && quote_ok && dist_ok)
      {
       const bool   rev_long = (adv.reverse_side == ES_Long);
       const double entry_px = TSB::NormalizePrice(
@@ -240,6 +244,41 @@ inline void PM_FlushPendingReverse(const string symbol,
      }
   }
 
+static string g_pm_ac_syms[];
+static int    g_pm_ac_cnt[];
+
+inline int PM_FindAsyncCancelDeferIndex(const string symbol)
+  {
+   const int n = ArraySize(g_pm_ac_syms);
+   for(int i = 0; i < n; ++i)
+     {
+      if(g_pm_ac_syms[i] == symbol)
+         return(i);
+     }
+   return(-1);
+  }
+
+inline void PM_ResetAsyncCancelDefer(const string symbol = "")
+  {
+   if(symbol == "")
+     {
+      ArrayResize(g_pm_ac_syms, 0);
+      ArrayResize(g_pm_ac_cnt, 0);
+      return;
+     }
+   const int idx = PM_FindAsyncCancelDeferIndex(symbol);
+   if(idx < 0)
+      return;
+   const int last = ArraySize(g_pm_ac_syms) - 1;
+   if(idx != last)
+     {
+      g_pm_ac_syms[idx] = g_pm_ac_syms[last];
+      g_pm_ac_cnt[idx]  = g_pm_ac_cnt[last];
+     }
+   ArrayResize(g_pm_ac_syms, last);
+   ArrayResize(g_pm_ac_cnt, last);
+  }
+
 inline RetInfo PM_ExecuteForcedExit(const string symbol,
                                     const ExitReason reason,
                                     const string note)
@@ -262,7 +301,8 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
    bool any_action   = false;
    bool any_settling = false;
 
-   // Cancel pending orders first so nothing fills during flatten.
+   // Cancel pending orders first so nothing fills during flatten; defer position close at most 1 cycle on async cancel
+   // (V463-14) so stuck async pending cancels can never starve closing live risk-bearing positions.
    OrderInfo orders[];
    const int no = Exec_GetCachedOrders(symbol, orders);
    bool pending_cancel_async = false;
@@ -284,11 +324,29 @@ inline RetInfo PM_ExecuteForcedExit(const string symbol,
             first_err = cr;
         }
      }
+   const string ac_key = (symbol == "" ? "__ALL__" : symbol);
    if(pending_cancel_async)
      {
-      ReconcileReport rep_c;
-      Exec_Reconcile(rep_c);
-      return(RetMakeReason(RC_RETRYABLE, 0, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC"));
+      int ac_idx = PM_FindAsyncCancelDeferIndex(ac_key);
+      if(ac_idx < 0)
+        {
+         ac_idx = ArraySize(g_pm_ac_syms);
+         ArrayResize(g_pm_ac_syms, ac_idx + 1);
+         ArrayResize(g_pm_ac_cnt, ac_idx + 1);
+         g_pm_ac_syms[ac_idx] = ac_key;
+         g_pm_ac_cnt[ac_idx]  = 0;
+        }
+      g_pm_ac_cnt[ac_idx]++;
+      if(g_pm_ac_cnt[ac_idx] == 1)
+        {
+         ReconcileReport rep_c;
+         Exec_Reconcile(rep_c);
+         return(RetMakeReason(RC_RETRYABLE, 0, RR_AcceptedAsync, "CLOSE_SETTLING_ASYNC"));
+        }
+     }
+   else
+     {
+      PM_ResetAsyncCancelDefer(ac_key);
      }
 
    PositionInfo positions[];

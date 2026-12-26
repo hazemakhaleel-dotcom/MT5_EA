@@ -71,13 +71,8 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
 
    if(now > 0 && track.last_modify_time > 0)
      {
-      if(cfg.modify_throttle_sec > 0 && now >= track.last_modify_time &&
-         ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec)
-        {
-         dec.skip_reason = PM_SKIP_THROTTLE;
-         return(dec);
-        }
-      if(cfg.modify_throttle_sec <= 0 && (long)now < (long)track.last_modify_time)
+      if((long)now < (long)track.last_modify_time ||
+         (cfg.modify_throttle_sec > 0 && ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec))
         {
          dec.skip_reason = PM_SKIP_THROTTLE;
          return(dec);
@@ -243,10 +238,13 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
                                           double &applied_sl,
                                           RetInfo &out_ret)
   {
-   const int didx_before = (sl_only_mode ? Exec_FindDeferredIndex(pkey, ticket, sym) : -1);
+   const int didx_before = (sl_only_mode ? Exec_FindDeferredIndex(ticket, pkey, sym) : -1);
    const bool had_desired_tp_before = (didx_before >= 0 && g_oms_deferred[didx_before].desired_tp > 0.0);
+   // V466-09: Only fail confirmation when broker read itself failed (rep.error_count > 0),
+   // never due to an unrelated unhealed row on another position/order.
    ReconcileReport rep;
-   if(!Exec_Reconcile(rep))
+   Exec_Reconcile(rep);
+   if(rep.error_count > 0)
       return(false);
    PositionInfo live[];
    const int nl = Exec_GetCachedPositions(sym, live);
@@ -283,7 +281,7 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       bool keep_tp_deferred = false;
       if(still_open && sl_only_mode)
         {
-         const int didx_sl = Exec_FindDeferredIndex(pkey, ticket, sym);
+         const int didx_sl = Exec_FindDeferredIndex(ticket, pkey, sym);
          if((didx_sl >= 0 && g_oms_deferred[didx_sl].desired_tp > 0.0) || had_desired_tp_before)
            {
             bool has_live_tp = false;
@@ -302,7 +300,7 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
       if(keep_tp_deferred)
         {
          Exec_SyncCachedSL(pkey, (applied_sl > 0.0 ? applied_sl : sl));
-         const int didx_u = Exec_FindDeferredIndex(pkey, ticket, sym);
+         const int didx_u = Exec_FindDeferredIndex(ticket, pkey, sym);
          if(didx_u >= 0)
            {
             g_oms_deferred[didx_u].sl_at_defer = (applied_sl > 0.0 ? applied_sl : sl);
@@ -310,7 +308,7 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
            }
         }
       else
-         Exec_UpdateBracketRearmState(pkey, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now);
+         Exec_UpdateBracketRearmState(ticket, true, (sl_only_mode ? applied_sl : 0.0), 0.0, now, true, pkey);
       out_ret = RetOk(still_open ? "BRACKET_ALREADY_SET" : "POSITION_ALREADY_CLOSED");
       return(true);
      }
@@ -349,7 +347,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
       const bool count_clockless = (pos.defer_created_time <= 0 || now <= pos.defer_created_time);
-      Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, count_clockless);
+      Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, pos.tp, now, count_clockless, pos.position_id);
       if(naked_wait_expired)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_BAD_QUOTE_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_BAD_QUOTE"));
@@ -379,7 +377,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
       else if(sl <= 0.0 && tp > 0.0 && pos.sl > 0.0)
         {
-         Exec_UpdateBracketRearmState(pkey, true, pos.sl, 0.0, now);
+         Exec_UpdateBracketRearmState(pos.ticket, true, pos.sl, 0.0, now, true, pos.position_id);
          return(RetOk("BRACKET_TP_SURPASSED"));
         }
       else if(sl <= 0.0 && tp > 0.0 && pos.sl <= 0.0)
@@ -392,13 +390,13 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
      {
       if(tp_dropped_in_profit && sl > 0.0 && MathAbs(pos.sl - sl) <= 1e-8 && pos.tp <= 0.0)
         {
-         Exec_UpdateBracketRearmState(pkey, true, sl, 0.0, now);
+         Exec_UpdateBracketRearmState(pos.ticket, true, sl, 0.0, now, true, pos.position_id);
          return(RetOk("BRACKET_SL_ALREADY_SET"));
         }
 
       if(!Exec_ValidateModifyFreeze(pos.is_long, pos.sl, pos.tp, mkt))
         {
-         Exec_UpdateBracketRearmState(pkey, false, 0.0, pos.tp, now, false);
+         Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, pos.tp, now, false, pos.position_id);
          if(naked_wait_expired)
             return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_FROZEN_TIMEOUT"));
          return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_FROZEN"));
@@ -416,7 +414,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                                                        : (mkt.ask > 0.0 && pos.sl > mkt.ask));
             if(quote_protective)
               {
-               const int didx_sl = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
+               const int didx_sl = Exec_FindDeferredIndex(ticket, pkey, pos.symbol);
                if(didx_sl >= 0 && MathAbs(g_oms_deferred[didx_sl].desired_sl - pos.sl) > 1e-8)
                  {
                   g_oms_deferred[didx_sl].desired_sl = pos.sl;
@@ -442,7 +440,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                        sym, ticket, eff_sl, call_tp));
             return(mod);
            }
-         Exec_UpdateBracketRearmState(pkey, false, eff_sl, call_tp, now);
+         Exec_UpdateBracketRearmState(pos.ticket, false, eff_sl, call_tp, now, true, pos.position_id);
          Kernel_Log("PM_REARM_UNCONFIRMED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f fails=%d",
                     sym, ticket, eff_sl, call_tp, next_failures));
          if(next_failures >= limit)
@@ -459,7 +457,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
       if(mod.code == RC_KILL_ACTIVE)
          return(mod);
 
-      Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
+      Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, 0.0, now, true, pos.position_id);
       if(next_failures >= limit)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
       return(mod);
@@ -475,7 +473,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
          RetInfo sl_mod = Exec_AttachOrModify(ticket, sym, sl, pos.tp, true);
          if(sl_mod.code == RC_OK)
            {
-            const int didx_pre = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
+            const int didx_pre = Exec_FindDeferredIndex(ticket, pkey, pos.symbol);
             const double prev_sl_at_defer = (didx_pre >= 0 ? g_oms_deferred[didx_pre].sl_at_defer : 0.0);
             if(didx_pre >= 0 && g_oms_deferred[didx_pre].desired_tp > 0.0)
               {
@@ -490,10 +488,10 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
               }
             else
               {
-               const int didx_post = Exec_FindDeferredIndex(pkey, ticket, pos.symbol);
+               const int didx_post = Exec_FindDeferredIndex(ticket, pkey, pos.symbol);
                if(didx_post >= 0)
                   g_oms_deferred[didx_post].sl_at_defer = prev_sl_at_defer;
-               Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
+               Exec_UpdateBracketRearmState(pos.ticket, false, applied_sl, pos.tp, now, true, pos.position_id);
                if(next_failures >= limit)
                   return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_SL_ONLY_UNCONFIRMED"));
                return(RetMake(RC_RETRYABLE, 0, "BRACKET_SL_ONLY_UNCONFIRMED"));
@@ -514,7 +512,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
            {
             Kernel_Log("PM_REARM_SL_ONLY_FAIL", StringFormat("sym=%s ticket=%llu rc=%s msg=%s",
                        sym, ticket, TSB::RCToString(sl_mod.code), sl_mod.msg));
-            Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, true);
+            Exec_UpdateBracketRearmState(pos.ticket, false, applied_sl, pos.tp, now, true, pos.position_id);
             if(next_failures >= limit)
                return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
             return(sl_mod);
@@ -522,16 +520,18 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         }
      }
 
-   // P1-1: Legal StopLevel waits (BRK_CHK_DEFER) are NOT broker failures and must not trip emergency market flatten.
+   // P1-1: Legal StopLevel waits (BRK_CHK_DEFER) are NOT broker failures and must not trip emergency market flatten,
+   // except advancing failure counter when server clock is missing/frozen/rolled back so naked_wait_expired still bounds exposure.
    if(bchk == BRK_CHK_DEFER)
      {
-      Exec_UpdateBracketRearmState(pkey, false, applied_sl, pos.tp, now, false);
+      const bool count_clockless = (applied_sl <= 0.0 && (pos.defer_created_time <= 0 || now <= 0 || now < pos.defer_created_time));
+      Exec_UpdateBracketRearmState(pos.ticket, false, applied_sl, pos.tp, now, count_clockless, pos.position_id);
       if(naked_wait_expired && applied_sl <= 0.0)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_DEFER_TIMEOUT"));
       return(RetMake(RC_SKIPPED, 0, "BRACKET_REARM_PENDING"));
      }
 
-   Exec_UpdateBracketRearmState(pkey, false, 0.0, 0.0, now);
+   Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, 0.0, now, true, pos.position_id);
    if(next_failures >= limit)
       return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed));
 
@@ -541,6 +541,15 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
 static ulong    g_pm_ttl_fail_ord[16];
 static datetime g_pm_ttl_fail_until[16];
 
+inline void PM_ResetTTLCancelBackoff()
+  {
+   for(int i = 0; i < 16; ++i)
+     {
+      g_pm_ttl_fail_ord[i]   = 0;
+      g_pm_ttl_fail_until[i] = 0;
+     }
+  }
+
 inline bool PM_IsTTLCancelBackedOff(const ulong ticket, const datetime now)
   {
    if(ticket == 0 || now <= 0)
@@ -549,7 +558,7 @@ inline bool PM_IsTTLCancelBackedOff(const ulong ticket, const datetime now)
      {
       if(g_pm_ttl_fail_ord[i] == ticket)
         {
-         if(now < g_pm_ttl_fail_until[i])
+         if(now < g_pm_ttl_fail_until[i] && ((long)g_pm_ttl_fail_until[i] - (long)now) <= 60)
             return(true);
          g_pm_ttl_fail_ord[i]   = 0;
          g_pm_ttl_fail_until[i] = 0;

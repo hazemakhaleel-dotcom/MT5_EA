@@ -1,6 +1,6 @@
 # SHATrade — Block Interfaces (Single Source of Truth)
 
-**Version:** v4.6.5 • **Updated:** December 25, 2026
+**Version:** v4.6.6 • **Updated:** December 25, 2026
 
 ## Conventions
 
@@ -44,7 +44,7 @@ classDiagram
         +bool GetDealInfo(deal_ticket, out)
         +bool LastReadOk()
         +string GetAccountIdentity()
-        +void MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_mutations)
+        +void MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_new_tp_mutations)
         +void ClearBrokerHalt()
         +int GetLastErrorCode()
     }
@@ -168,7 +168,7 @@ enum ExitReason {
 **Helpers:**
 - `RetInfo` (`code, last_error, reason, msg`) builders: `RetOk(msg="OK")`, `RetMake(code, err, msg)`, `RetMakeReason(code, err, reason, msg)`
 - `TSB` math: `RoundToStep`, `FloorToStep`, `StepDigits`, `NormalizePrice`, `PointsToOffset`, `PriceToPoints`, `Clamp`, `DistanceUnit(meta, mode)`, `CalcEMA(Bar[], period, shift)`, `CalcEMAPair(Bar[], period, &ema1, &ema2)`, `CalcATR(Bar[], period, shift)`
-- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`, `STATE_SAVE_FAIL`)
+- `TSB` util: `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey(pos)`, `TimeframeSeconds(tf)`, `TimeISO(value)` (pure UTC), `DayKey`, `DayOfWeek(ts)` (pure UTC `0=Sun..6=Sat`), `SanitizeKey(raw)`, `ParseUlong`, `ParseLong`, `ParseDouble`, `RCToString`, `HealthMaskToString` (includes `TOTAL_DD`, `EXPIRING`, `STATE_SAVE_FAIL`)
 - Logger (`TSB.logger.mqh`): `ILogSink`, `Logger_SetSink`, `Logger_ClearSink`, `Logger_SetTime`, `Logger_Init`, `Logger_Deinit`, `Kernel_Log`
 - Persistence (`TSB.persistence.mqh`): `IStateStore` (`Save`, `Load`, `Remove`, `Exists`), `StateStore_Set`, `StateStore_Clear`, `StateStore_HasStore`, `StateStore_Save`, `StateStore_Load`, `StateStore_Remove`, `StateStore_Exists`, `StateStore_MakeKey(symbol, magic_base)`, `StateStore_MakeKey(symbol, magic_base, account_id)`, `StateStore_MakeKey(symbol, magic_base, account_id, instance_id)`, `TSB_FNV1a(text)`
 
@@ -197,8 +197,8 @@ enum ExitReason {
   - Functions: `Risk_Bootstrap` (with optional `equity_override`/`margin_free_override`), `Risk_ResolveLotConstraints`, `Risk_CalcStopRiskAmount`, `Risk_CheckMarginVerified`, `Risk_BuildOrderWithMeta`, `Risk_BuildOrder` (uses `Market_GetCachedMeta`), `Risk_BuildIntents` (base & `retry_signals[]` overload; dead `bool &any_retryable` overload removed), `Risk_CalcPositionRiskAmount`, `Risk_CalcOrderRiskAmount`
 - **Execution / OMS** (`Execution.types.mqh`, `Execution.brackets.mqh`, `Execution.reconcile.mqh`, `Execution.modify.mqh`, `Execution.recovery.mqh`, `ExecutionOMS.mqh`):
   - `ExecPolicy`: adds `distance_unit, allow_deferred_sl` (default `false`), `allow_naked_entry` (default `false`), `non_blocking_poll` (`Reset()` default `false`; live MT5 `INP_ExecNonBlockingPoll = true`)
-  - `ExecReport`: adds `expected_price, slippage_price, slippage_units`
-  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollAmbiguousRecovery`, `Exec_PollPostFillAndBracket`, `Exec_ResolveDeferredLegs`, `Exec_IsStrictlyRiskReducingSL`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder`, `Exec_Reconcile` (flat fast-path)
+  - `ExecReport`: adds `expected_price, slippage_price, slippage_units, recovery_ambiguous`
+  - Key helpers: `Exec_DeferredRev`, `Exec_RetryDelay`, `Exec_DeviationToBrokerPoints`, `Exec_GetDeferredBrackets`, `Exec_RestoreDeferredBrackets`, `Exec_FindDeferredIndex`, `Exec_IsBracketSatisfied`, `Exec_RecordAsyncOrder`, `Exec_ReconcileAsyncOrders`, `Exec_RecordEntrySlippage`, `Exec_TryRecoverAfterRetry`, `Exec_PollAmbiguousRecovery`, `Exec_PollPostFillAndBracket`, `Exec_ResolveDeferredLegs`, `Exec_IsStrictlyRiskReducingSL`, `Exec_PlaceEntry`, `Exec_AttachOrModify`, `Exec_ClosePosition` (NETTING `PositionKey`-safe), `Exec_CancelOrder`, `Exec_Reconcile` (flat fast-path)
 
 ### Layer 4 — `Core/Portfolio/` & `Core/PositionManager/`
 - **Portfolio** (`Portfolio.mqh`, inlines `PortfolioState`):
@@ -211,8 +211,8 @@ enum ExitReason {
 ### Layer 5 — `Core/Kernel/`
 - **Kernel** (`Kernel.types.mqh`, `Kernel.stateio.mqh`, `RuntimeKernel.mqh`):
   - `KernelConfig`: `asset_class, distance_unit, persist_state, max_volume_cap, require_integer_volume, round_turn_cost_per_lot, portfolio_max_open_risk_pct, enforce_single_strategy_netting` (plus core sub-configs); `Kernel_ApplyAssetClassProfile` lives in `Kernel.types.mqh`
-  - `Kernel.stateio.mqh`: `Kernel_ResetStateSaveCache`, `Kernel_StateSerializeCount`, `Kernel_SafePersistText`, `Kernel_BuildStateCorePayload`, `Kernel_CommitSavedRevs`, `Kernel_SaveStateImpl` (revision-gated + `State_PeakEquity()` throttle), `Kernel_LoadStateImpl`
-  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState` (thin wrappers), `Kernel_ResetTotalDD`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (zero-copy `State_*` getters), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (256-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
+  - `Kernel.stateio.mqh`: `Kernel_ResetStateSaveCache`, `Kernel_StateSerializeCount`, `Kernel_SafePersistText`, `Kernel_BuildStateCorePayload`, `Kernel_CommitSavedRevs`, `Kernel_ArchiveCorruptState`, `Kernel_HasRecoveryNonce`, `Kernel_SaveStateImpl` (revision-gated + `State_PeakEquity()` throttle), `Kernel_LoadStateImpl`
+  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState` (thin wrappers), `Kernel_ResetTotalDD`, `Kernel_CommitRecoveryNonce`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (zero-copy `State_*` getters), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (256-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
 
 ---
 
@@ -235,4 +235,4 @@ enum ExitReason {
   - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (10 overrides; extracted `FindPositionByKey` & `MakeTPDeferred`, lazy `CanMutateSymbol` in `MaintainBroker`, duplicate-TP dedup, flipped-side cancel-only, Kill/session guards, `OK_AMP_TP_DEFERRED`, `AMP_TP_UPDATED`, scoped orphan pruning), `AMP_Bind(amp)`, `AMP_Unbind(magic_base = 0, cancel_resting_tps = false, only_orphans = false)`
 - **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`98` non-group inputs, down from `105`: `6` `"HH:MM"` Market strings + `8` AMP inputs + 4 nonce-gated recovery inputs; all comments `<= 63` chars), incl. `Broker: AMP Futures (Optional)`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
-- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.65`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; validates general & AMP cutoffs; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind` + `AMP_SweepOrphanRestingTPsIfDisabled`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)
+- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.66`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; validates general & AMP cutoffs; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind` + `AMP_SweepOrphanRestingTPsIfDisabled`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` on `OnDeinit`)

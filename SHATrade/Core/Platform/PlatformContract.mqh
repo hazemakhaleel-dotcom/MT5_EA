@@ -155,9 +155,12 @@ interface IPlatformAdapter
    int               GetOpenPositions(const string symbol_filter, const ulong magic_base, const bool filter_magic, PositionInfo &out[]);
    int               GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[]);
    bool              GetPositionOpenMagic(const ulong position_id, ulong &magic_out);
+   // Looks up deal metadata by deal_ticket; Exec_ReconcileAsyncOrders may also pass an order_ticket
+   // for terminal deal-history fallback (matching out.order_ticket == ticket || out.deal_ticket == ticket).
    bool              GetDealInfo(const ulong deal_ticket, DealInfo &out);
    string            GetAccountIdentity();
-   void              MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations);
+   // V466-20: suppress_new_tp_mutations=true blocks new/replacement TP orders while allowing risk-reducing orphan/deinit cancels.
+   void              MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_new_tp_mutations);
    int               GetLastErrorCode();
    bool              LastReadOk();
    void              ClearBrokerHalt();
@@ -351,10 +354,10 @@ public:
       return(HasInner() ? m_inner.GetAccountIdentity() : "");
      }
 
-   void MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations)
+   void MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_new_tp_mutations)
      {
       if(HasInner())
-         m_inner.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_mutations);
+         m_inner.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_new_tp_mutations);
      }
 
    int GetLastErrorCode()
@@ -579,7 +582,7 @@ inline bool Platform_GetOpenPositionsChecked(const string symbol_filter, const u
    if(!Platform_HasAdapter())
       return(false);
    const int n = g_platform_adapter.GetOpenPositions(symbol_filter, magic_base, filter_magic, out);
-   if(n < 0 || !g_platform_adapter.LastReadOk())
+   if(n < 0 || n > ArraySize(out) || !g_platform_adapter.LastReadOk())
      {
       ArrayResize(out, 0);
       return(false);
@@ -603,7 +606,7 @@ inline bool Platform_GetOpenOrdersChecked(const string symbol_filter, const ulon
    if(!Platform_HasAdapter())
       return(false);
    const int n = g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out);
-   if(n < 0 || !g_platform_adapter.LastReadOk())
+   if(n < 0 || n > ArraySize(out) || !g_platform_adapter.LastReadOk())
      {
       ArrayResize(out, 0);
       return(false);
@@ -642,11 +645,11 @@ inline string Platform_GetAccountIdentity()
    return(g_platform_adapter.GetAccountIdentity());
   }
 
-inline void Platform_MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_mutations)
+inline void Platform_MaintainBroker(const string symbol_filter, const ulong magic_base, const bool filter_magic, const bool suppress_new_tp_mutations)
   {
    if(!Platform_HasAdapter())
       return;
-   g_platform_adapter.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_mutations);
+   g_platform_adapter.MaintainBroker(symbol_filter, magic_base, filter_magic, suppress_new_tp_mutations);
   }
 
 inline bool Platform_LastReadOk()

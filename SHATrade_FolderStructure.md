@@ -1,4 +1,4 @@
-# SHATrade — Folder Structure (v4.6.5 — Two-Bucket Platform-Isolated Multi-Asset Layout)
+# SHATrade — Folder Structure (v4.6.6 — Two-Bucket Platform-Isolated Multi-Asset Layout)
 
 ```text
 SHATrade/
@@ -65,7 +65,7 @@ SHATrade/
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, CLogSink, CStateStore
 │     ├─ Inputs.mqh                    # 98 MT5 inputs (6 "HH:MM" Market strings + 8 AMP + 4 nonce-gated recovery inputs)
 │     ├─ Main.mqh                      # MT5 composition root
-│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.65, parses HH:MM strings, ChartID INP_InstanceId, OnDeinit/OnInit TP sweep)
+│     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.66, parses HH:MM strings, ChartID INP_InstanceId, OnDeinit/OnInit TP sweep)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy swap
 │
 ├─ Files/                              # Optional runtime folders (created when used)
@@ -84,7 +84,7 @@ SHATrade/
    └─ Test_v42_Safety_MultiAsset_AMP.mq5
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 98/98 ResetEnv parity + 6 scripts + 164 E2E + 11 BTs (382 checks)
+├─ run_e2e_backtest.py                 # Static gate (43 total; 31 Bucket 1) + DAG + 98/98 ResetEnv parity + 6 scripts + 183 E2E + 11 BTs (401 checks)
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/Limit-TP/disk simulator
 └─ data/                               # Committed offline FX bar snapshots (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1; MES M15 AMP BTs use deterministic GenerateCMEGlobexMESBars in run_e2e_backtest.py)
    └─ *.csv

@@ -135,11 +135,11 @@ void OnStart()
          "Exec_CancelOrder allowed during Kill and skips missing order locally");
 
    // 7b. Exact 1e-8 tolerance and manual partial SL edit clearing deferred bracket.
-   Check(Exec_IsBracketSatisfied(1.09499, 1.11500, 1.09500, 1.11500, 0.0, 0.0),
+   Check(Exec_IsBracketSatisfied(1.09550, 1.11500, 1.09500, 1.11500, 0.0, 0.0),
          "Exec_IsBracketSatisfied handles manual override");
    Check(!Exec_IsBracketSatisfied(1.09499, 1.11000, 1.09500, 1.11500, 1.09499, 1.11000),
          "Exec_IsBracketSatisfied 1e-8 tol distinguishes 1-point delta");
-   Check(Exec_IsBracketSatisfied(1.09400, 0.0, 1.09500, 1.11500, 0.0, 0.0),
+   Check(Exec_IsBracketSatisfied(1.09600, 0.0, 1.09500, 1.11500, 0.0, 0.0),
          "partial manual SL edit clears deferred bracket");
 
    // 8. Daily DD latches until next day rollover & kill_on_daily_dd triggers Kill.

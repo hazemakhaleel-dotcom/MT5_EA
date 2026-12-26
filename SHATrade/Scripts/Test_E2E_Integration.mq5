@@ -181,7 +181,7 @@ void OnStart()
          "S4: wrong-sided SL rejected INVALID");
    Check(Exec_CheckBracketGeometry(true, mkt.bid - 0.00010, mkt.bid + 0.00100, mkt) == BRK_CHK_DEFER,
          "S4: inside-StopLevel SL defers");
-   Check(Exec_IsBracketSatisfied(1.09400, 0.0, 1.09500, 1.11500, 0.0, 0.0),
+   Check(Exec_IsBracketSatisfied(1.09600, 0.0, 1.09500, 1.11500, 0.0, 0.0),
          "S4b: manual partial SL edit clears deferred bracket");
    Check(!Exec_IsBracketSatisfied(1.09499, 1.11000, 1.09500, 1.11500, 1.09499, 1.11000),
          "S4c: 1e-8 tol rejects unedited 1-pt drift");

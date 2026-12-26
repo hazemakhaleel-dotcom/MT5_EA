@@ -1,4 +1,4 @@
-# MT5_EA — SHATrade v4.6.5 (Two-Bucket Platform-Isolated, Pre-Live Hardened, Multi-Asset & AMP-Optional)
+# MT5_EA — SHATrade v4.6.6 (Two-Bucket Platform-Isolated, Pre-Live Hardened, Multi-Asset & AMP-Optional)
 
 A modular, plug-and-play trading framework organized into **two strictly separated buckets** (currently implemented in MQL5 so it runs natively inside MT5 Strategy Tester & VPS), with configurable multi-asset support (Futures / Forex / Stocks) and an optional standalone broker block for **AMP Futures**:
 
@@ -63,7 +63,7 @@ Built-in strategies (Bucket 1):
 ## Building in MetaEditor 5
 
 1. Copy or symlink `SHATrade/` into `<MT5 Data Folder>/MQL5/Experts/SHATrade/` (all includes are relative).
-2. Open `SHATrade/Platform/MT5/Main.mq5` in MetaEditor 5 (last locally verified on build 6416 at v3.2 across all 7 `.mq5` targets: `0 errors, 0 warnings`; v4.6.5 requires native MetaEditor64 verification before live deployment; CI runs C++ harness + awaits GitHub Actions `mql5-compile`) and press **F7** (Compile).
+2. Open `SHATrade/Platform/MT5/Main.mq5` in MetaEditor 5 (last locally verified on build 6416 at v3.2 across all 7 `.mq5` targets: `0 errors, 0 warnings`; v4.6.6 requires native MetaEditor64 verification before live deployment; CI runs C++ harness + awaits GitHub Actions `mql5-compile`) and press **F7** (Compile).
 3. Attach `Main.ex5` to a chart or run it in the **Strategy Tester** (disk persistence is auto-disabled under `MQL_TESTER`).
 4. Input parameters live in `SHATrade/Platform/MT5/Inputs.mqh` (`98` non-group inputs, including `"HH:MM"` schedule strings, one-shot operator recovery inputs, and the optional `Broker: AMP Futures (Optional)` group).
 
@@ -86,7 +86,7 @@ python3 tests/run_e2e_backtest.py
 Runs:
 1. Strict DAG + **Hardened Bucket 1 Portability Static Gate** across all **43 MQL5 files** (blocks MT5 broker, series, indicator, symbol/history/book, UI, network, object, timer, enum, all `File*`/`Folder*` I/O, `input`, and `AMP_*` leaks inside `Core/` or `Strategies/`).
 2. All **6 `.mq5` validation scripts** against `tests/mql5_shim.hpp` (`150/150` assertions passing).
-3. **164 E2E Kernel stress, regression, persistence, optimization, futures, AMP & platform-isolation scenarios** (E2E-1..164; `382` total assertions across all 7 binaries with exact zero-slack minimum check-count gate, 98/98 `ResetEnv()` name+value parity gate, and Net/PF-floored golden regression bands across all 11 backtests — note: FX fixtures are unoptimized strategy stress tests validating OMS/trail/DD resilience rather than alpha; live presets in `presets/`, security policy in `SECURITY.md`, release notes in `CHANGELOG.md`, MIT `LICENSE`):
+3. **183 E2E Kernel stress, regression, persistence, optimization, futures, AMP & platform-isolation scenarios** (E2E-1..183; `401` total assertions across all 7 binaries with exact zero-slack minimum check-count gate, 98/98 `ResetEnv()` name+value parity gate, and Net/PF-floored golden regression bands across all 11 backtests — note: FX fixtures are unoptimized strategy stress tests validating OMS/trail/DD resilience rather than alpha; live presets in `presets/`, security policy in `SECURITY.md`, release notes in `CHANGELOG.md`, MIT `LICENSE`):
    - **E2E-23..25:** Non-MT5 mock adapter swap, custom `IStrategy` hot-swap, and multi-strategy coexistence.
    - **E2E-26..33:** Offline PM short-circuit, `pos.tp` StopLevel, `BRK_FAILED` binding, fixed batch margin budget, `equity <= 0` DD/Kill, `INVALID_FILL` fallback, same-bar retry queue, and `TIMEOUT` dedup.
    - **E2E-34..36:** Crash/restart persistence (`CMockStateStore` + atomic `CStateStoreMT5`), peak-equity Total DD + open-risk % cap (`BE = 0`), and realized entry slippage telemetry.
