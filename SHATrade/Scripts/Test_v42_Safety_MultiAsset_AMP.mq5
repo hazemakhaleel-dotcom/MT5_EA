@@ -1,7 +1,7 @@
 //+------------------------------------------------------------------+
 //| Test_v42_Safety_MultiAsset_AMP.mq5                               |
 //| Validates persistence, Total DD, risk caps, schedules & AMP block|
-//| (100% live-chart safe: zero live orders sent)                    |
+//| (demo/tester only: zero live orders sent)                        |
 //+------------------------------------------------------------------+
 #include "../Platform/MT5/AdapterMT5.mqh"
 #include "../Platform/MT5/Brokers/AMPFuturesBlock.mqh"
@@ -141,7 +141,7 @@ void OnStart()
    Check(sz.ret.code == RC_OK && MathAbs(sz.lots - 2.0) < 1e-9 && MathAbs(sz.rr - (48.0 / 27.0)) < 1e-6,
          "Futures sizing enforces integer cap and net round-turn cost R:R");
 
-   // 6. AMPFuturesBlock preset, sync-correction filter, TP comment parser & margin floor/mult.
+   // 6. AMPFuturesBlock preset, sync-correction filter & margin floor/mult.
    KernelConfig kcfg;
    AMPFuturesConfig amp;
    amp.enabled = true; amp.apply_margin_cutoff = true; amp.margin_safety_mult = 2.0; amp.min_margin_per_contract = 1000.0;

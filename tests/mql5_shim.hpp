@@ -430,7 +430,6 @@ struct MockEnv {
     bool is_stopped = false;
     bool snapshot_fail = false;
     bool calc_pnl = false;
-    bool quiet_logs = false;
     bool reject_pending_return = false;
     bool reject_market_fok = false;
     bool reject_close_ioc = false;
@@ -473,7 +472,6 @@ struct MockEnv {
     std::map<string, MockSymbolSpec> symbol_specs;
     int sel_pos_idx = -1;
     int sel_ord_idx = -1;
-    ulong sel_deal_ticket = 0;
     int send_calls = 0, modify_calls = 0, close_calls = 0, cancel_calls = 0;
     int copy_rates_calls = 0, copy_rates_bars_total = 0;
     int session_trade_calls = 0, symbol_select_calls = 0;
@@ -485,7 +483,7 @@ struct MockEnv {
     std::map<string, string> files;
     std::map<int, MockFileHandle> open_files;
     int next_file_handle = 1;
-    long chart_id = 1001;
+    long chart_id = 133800000000000005LL;
     std::map<long, ENUM_TIMEFRAMES> alive_charts;
     std::map<string, double> global_vars;
 };
@@ -585,6 +583,19 @@ inline datetime GlobalVariableSet(const string& name, double value) {
 }
 inline bool GlobalVariableDel(const string& name) {
     return g_env().global_vars.erase(name) > 0;
+}
+inline bool GlobalVariableTemp(const string& name) {
+    g_env().global_vars[name] = 0.0;
+    return true;
+}
+inline int GlobalVariablesTotal() {
+    return static_cast<int>(g_env().global_vars.size());
+}
+inline string GlobalVariableName(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_env().global_vars.size())) return "";
+    auto it = g_env().global_vars.begin();
+    std::advance(it, idx);
+    return it->first;
 }
 inline void ResetLastError() { g_env().last_error = 0; }
 inline int GetLastError() { return g_env().last_error; }
@@ -812,14 +823,14 @@ inline bool SymbolInfoTick(const string& sym, MqlTick& t) {
         t.time_msc = static_cast<ulong>(t.time) * 1000ULL;
         t.bid = s->bid;
         t.ask = s->ask;
-        t.last = (s->last > 0.0 ? s->last : s->bid);
+        t.last = s->last;
         return true;
     }
     t.time = (g_env().tick_time > 0 ? g_env().tick_time : g_env().server_time);
     t.time_msc = static_cast<ulong>(t.time) * 1000ULL;
     t.bid = g_env().bid;
     t.ask = g_env().ask;
-    t.last = (g_env().last > 0.0 ? g_env().last : g_env().bid);
+    t.last = g_env().last;
     return true;
 }
 inline bool SymbolInfoSessionTrade(const string&, ENUM_DAY_OF_WEEK dow, uint idx, datetime& f, datetime& t) {
@@ -945,10 +956,17 @@ inline bool OrderCalcMargin(ENUM_ORDER_TYPE t, const string& sym, double vol, do
     return true;
 }
 
+inline ulong sim_apply_fill(const string& sym, bool is_long, double fill_vol, double fill_px,
+                            double sl, double tp, ulong magic, const string& comment,
+                            ulong order_t, ulong deal_t, bool stage_async);
+
 inline void sim_release_async_fills() {
     if (!g_env().pending_async_fills.empty()) {
-        for (const auto& p : g_env().pending_async_fills) g_env().positions.push_back(p);
+        auto staged = std::move(g_env().pending_async_fills);
         g_env().pending_async_fills.clear();
+        for (const auto& p : staged)
+            sim_apply_fill(p.symbol, p.type == POSITION_TYPE_BUY, p.volume, p.open_price,
+                           p.sl, p.tp, p.magic, p.comment, p.ticket, p.ticket + 10000, false);
     }
 }
 
@@ -1038,9 +1056,7 @@ inline string OrderGetString(ENUM_ORDER_PROPERTY_STRING p) {
 inline bool HistoryDealSelect(ulong ticket) {
     if (g_env().deal_info_fail) return false;
     auto it = g_env().deals.find(ticket);
-    if (it == g_env().deals.end()) return false;
-    g_env().sel_deal_ticket = ticket;
-    return true;
+    return it != g_env().deals.end();
 }
 inline bool HistorySelectByPosition(long position_id) {
     g_env().sel_history_deals.clear();
@@ -1315,7 +1331,6 @@ public:
     void SetExpertMagicNumber(ulong m) { m_magic = m; }
     void SetDeviationInPoints(ulong d) { m_dev = d; }
     void SetTypeFilling(ENUM_ORDER_TYPE_FILLING f) { m_filling = f; g_env().last_filling = f; }
-    bool SetTypeFillingBySymbol(const string&) { return true; }
     uint ResultRetcode() const { return m_ret; }
     string ResultRetcodeDescription() const {
         if (m_ret == TRADE_RETCODE_DONE) return "done";
@@ -1442,13 +1457,17 @@ public:
                 for (auto& p : g_env().positions) {
                     if (p.ticket == ticket) { p.sl = sl; p.tp = tp; found = true; break; }
                 }
-                if (!found) { m_ret = TRADE_RETCODE_NO_CHANGES; return false; }
+                if (!found) { m_ret = TRADE_RETCODE_POSITION_CLOSED; return false; }
                 return true;
             }
             return false;
         }
         for (auto& p : g_env().positions) {
             if (p.ticket == ticket) {
+                if (std::fabs(p.sl - sl) <= 1e-9 && std::fabs(p.tp - tp) <= 1e-9) {
+                    m_ret = TRADE_RETCODE_NO_CHANGES;
+                    return false;
+                }
                 if (g_env().enforce_stop_level_on_modify) {
                     double pt = sim_sym_point(p.symbol);
                     double min_d = static_cast<double>(std::max(0L, SymbolInfoInteger(p.symbol, SYMBOL_TRADE_STOPS_LEVEL))) * pt;
@@ -1478,7 +1497,7 @@ public:
                 p.sl = sl; p.tp = tp; m_ret = TRADE_RETCODE_DONE; return true;
             }
         }
-        m_ret = TRADE_RETCODE_NO_CHANGES;
+        m_ret = TRADE_RETCODE_POSITION_CLOSED;
         return false;
     }
     bool PositionClose(ulong ticket, ulong /*dev*/) {
@@ -1527,7 +1546,7 @@ public:
                 return true;
             }
         }
-        m_ret = TRADE_RETCODE_NO_CHANGES;
+        m_ret = TRADE_RETCODE_POSITION_CLOSED;
         return false;
     }
     bool OrderDelete(ulong ticket) {

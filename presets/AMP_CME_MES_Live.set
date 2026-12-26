@@ -25,6 +25,7 @@ INP_PortfolioMaxOpenRiskPct=2.0
 INP_PortfolioSingleStratNet=true
 INP_ExecMaxSpreadPts=4
 INP_ExecMaxDeviationPts=4
+INP_ExecPreferredFilling=1
 INP_ExecAllowDeferredSL=false
 INP_PMBEBufferPts=1
 ; Active trailing mode: 3 = PM_TRAIL_ATR (INP_PMTrailFixedPts=20 is standby if switching to PM_TRAIL_FIXED)
@@ -41,4 +42,4 @@ INP_AMPServerToCTOffsetMin=-480
 INP_AMPMarginSafetyMult=2.0
 INP_AMPMinMarginPerCtr=50.0
 ; 2026 CME Equity Index early closes (12:00 CT halt -> 11:45 CT flatten, 11:30 CT entry cutoff)
-INP_MarketEarlyCloseDates=2026-07-03=11:45,2026-11-27=11:45,2026-12-24=11:45
+INP_MarketEarlyCloseDates=2026-01-19=11:45,2026-02-16=11:45,2026-05-25=11:45,2026-06-19=11:45,2026-07-03=11:45,2026-09-07=11:45,2026-11-26=11:45,2026-11-27=11:45,2026-12-24=11:45

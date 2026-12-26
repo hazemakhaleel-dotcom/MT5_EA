@@ -160,7 +160,18 @@ bool ValidateInputs()
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
+      INP_MarketTzOffsetMin < -840 || INP_MarketTzOffsetMin > 840 ||
       INP_MarketExpiryBlockDays < -1 || INP_MarketExpiryFlattenHrs < -1 || INP_MarketMaxStaleSec < 0)
+      return(false);
+   if(INP_MarketUseSessionFilter &&
+      (Market_ParseHHMM(INP_MarketSessionStart, -1) < 0 || Market_ParseHHMM(INP_MarketSessionEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketUseEntryCutoff && Market_ParseHHMM(INP_MarketEntryCutoff, -1) < 0)
+      return(false);
+   if(INP_MarketUseDailyBreak &&
+      (Market_ParseHHMM(INP_MarketBreakStart, -1) < 0 || Market_ParseHHMM(INP_MarketBreakEnd, -1, true) < 0))
+      return(false);
+   if(INP_MarketFriFlatten != "" && Market_ParseHHMM(INP_MarketFriFlatten, -1) < 0)
       return(false);
    if(!Market_AreEarlyCloseDatesValid(INP_MarketEarlyCloseDates))
       return(false);
@@ -194,12 +205,18 @@ bool ValidateInputs()
      {
       const int amp_cut = Market_ParseHHMM(INP_AMPEntryCutoff, -1);
       const int amp_flt = Market_ParseHHMM(INP_AMPFlatten, -1);
-      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt)
+      if(amp_cut < 0 || amp_flt < 0 || amp_cut >= amp_flt || amp_flt > 960)
          return(false);
      }
    KernelConfig vcfg;
    BuildKernelConfig(vcfg);
-   if(!INP_AMPEnable && !Market_IsCutoffConfigValid(vcfg.market_cfg))
+   if(INP_AMPEnable)
+     {
+      AMPFuturesConfig vamp;
+      BuildAMPConfig(vamp);
+      AMP_ApplyConfig(vcfg, vamp);
+     }
+   if(!Market_IsCutoffConfigValid(vcfg.market_cfg))
       return(false);
    return(true);
   }
@@ -210,9 +227,7 @@ void ReleaseInstanceLock()
   {
    if(g_main_lock_var == "")
       return;
-   if(GlobalVariableCheck(g_main_lock_var) &&
-      (long)GlobalVariableGet(g_main_lock_var) == ChartID())
-      GlobalVariableDel(g_main_lock_var);
+   GlobalVariableDel(g_main_lock_var);
    g_main_lock_var = "";
   }
 
@@ -220,20 +235,28 @@ bool AcquireInstanceLock(const string sym, const ulong magic_base)
   {
    if(MQLInfoInteger(MQL_TESTER))
       return(true);
-   const string lock_var = StringSubstr("SHAT_" + Kernel_StateKey(sym, magic_base), 0, 63);
+   const string pfx      = "SHAT_" + StringFormat("%08X", Kernel_StateFNV1a(Kernel_StateKey(sym, magic_base))) + "_";
    const long   my_chart = ChartID();
-   if(GlobalVariableCheck(lock_var))
+   const string my_var   = pfx + IntegerToString(my_chart);
+   for(int i = GlobalVariablesTotal() - 1; i >= 0; --i)
      {
-      const long owner = (long)GlobalVariableGet(lock_var);
-      if(owner > 0 && owner != my_chart && ChartPeriod(owner) > 0)
+      const string nm = GlobalVariableName(i);
+      if(StringFind(nm, pfx) != 0)
+         continue;
+      const long owner = StringToInteger(StringSubstr(nm, StringLen(pfx)));
+      if(owner > 0 && owner != my_chart)
         {
-         PrintFormat("[SHATrade] DUPLICATE_INSTANCE_LOCK lock=%s owner_chart=%lld my_chart=%lld",
-                     lock_var, owner, my_chart);
-         return(false);
+         if(ChartPeriod(owner) > 0)
+           {
+            PrintFormat("[SHATrade] DUPLICATE_INSTANCE_LOCK lock=%s owner_chart=%lld my_chart=%lld",
+                        nm, owner, my_chart);
+            return(false);
+           }
+         GlobalVariableDel(nm);
         }
      }
-   GlobalVariableSet(lock_var, (double)my_chart);
-   g_main_lock_var = lock_var;
+   GlobalVariableTemp(my_var);
+   g_main_lock_var = my_var;
    return(true);
   }
 
@@ -306,6 +329,7 @@ int OnInit()
    if(INP_KernelClearLatches)
      {
       Kernel_ClearKill("OPERATOR_RESET", true);
+      Kernel_ResetDailyDD("OPERATOR_RESET");
       Kernel_ResetTotalDD("OPERATOR_RESET");
       Kernel_ResetErrorStorm("OPERATOR_RESET");
       State_SetPause(true, "OPERATOR_RESET_ACK");

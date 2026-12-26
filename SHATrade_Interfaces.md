@@ -168,7 +168,7 @@ enum ExitReason {
 
 - DTOs: `SendRequest` (`side`, `kind`, `filling`), `SendResult` (`partial_fill`, `bracket_deferred`), `DealInfo` (`direction`)
 - Port & decorator: `IPlatformAdapter` (27 methods incl. `GetAccountIdentity()` and `-1` error sentinels on `CopyBars`/`GetOpenPositions`/`GetOpenOrders`), `CPlatformAdapterDecorator`, `Platform_SetAdapter`, `Platform_ClearAdapter`, `Platform_HasAdapter`
-- Safe `Platform_*` facade: all 27 port methods plus `Platform_GetOpenPositionsChecked`, `Platform_GetOpenOrdersChecked`, `Platform_CopyBarsAtLeast`, and `Platform_GetTimeframeSeconds`
+- Safe `Platform_*` facade: port method wrappers (`Platform_GetOpenOrders` removed; use `Platform_GetOpenOrdersChecked`) plus `Platform_GetOpenPositionsChecked`, `Platform_GetOpenOrdersChecked`, `Platform_CopyBarsAtLeast`, and `Platform_GetTimeframeSeconds`
 
 ### Layer 2 — `Core/State/` & `Core/MarketPlatform/`
 - **State** (`State.types.mqh`, `StateManager.mqh`, L0-only):

@@ -24,6 +24,8 @@ static datetime g_kernel_last_save_time        = 0;
 static datetime g_kernel_last_save_fail_time   = 0;
 static ulong    g_kernel_state_serialize_count = 0;
 static string   g_kernel_legacy_migrate_key    = "";
+static string   g_kernel_loaded_acct_id        = "";
+static bool     g_kernel_loaded_acct_set       = false;
 
 inline void Kernel_ResetStateSaveCache()
   {
@@ -39,6 +41,18 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_last_save_fail_time   = 0;
    g_kernel_state_serialize_count = 0;
    g_kernel_legacy_migrate_key    = "";
+   g_kernel_loaded_acct_id        = "";
+   g_kernel_loaded_acct_set       = false;
+  }
+
+inline bool Kernel_NeedsAccountStateReload()
+  {
+   if(!g_kernel_loaded_acct_set)
+      return(false);
+   if(g_kernel_loaded_acct_id != "" && g_kernel_loaded_acct_id != "DEFAULT")
+      return(false);
+   const string cur = Platform_GetAccountIdentity();
+   return(cur != "" && cur != "DEFAULT" && cur != g_kernel_loaded_acct_id);
   }
 
 inline string Kernel_StateKey(const string symbol, const ulong magic_base)
@@ -160,7 +174,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const datetime last_entry_bar = 0,
                                  const datetime no_reentry_bar = 0)
   {
-   if(!persist_state || !StateStore_HasStore() || symbol == "")
+   if(!persist_state || !StateStore_HasStore() || symbol == "" || Kernel_NeedsAccountStateReload())
       return;
 
    const ulong    cur_state_rev = State_PersistRev();
@@ -244,6 +258,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    out_no_reentry_bar = 0;
    if(!persist_state || !StateStore_HasStore() || symbol == "")
       return(SLS_MISSING);
+   g_kernel_loaded_acct_id  = Platform_GetAccountIdentity();
+   g_kernel_loaded_acct_set = true;
    const string key = Kernel_StateKey(symbol, magic_base);
    string payload = "";
    if(!StateStore_Load(key, payload))
@@ -273,7 +289,6 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    string   pause_reason   = "";
    bool     has_ver        = false;
    bool     has_end        = false;
-   bool     end_is_last    = false;
    bool     has_crc        = false;
    uint     expected_crc   = 0;
    string   crc_body       = "";
@@ -307,7 +322,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
 
       if(k == "VER")                     has_ver        = (v == "1");
       else if(k == "CRC")              { has_crc = true; expected_crc = (uint)StringToInteger(v); }
-      else if(k == "END")              { has_end = (v == "1"); end_is_last = has_end; }
+      else if(k == "END")                has_end        = (v == "1");
       else if(k == "LAST_ENTRY_BAR")     last_entry_bar = (datetime)StringToInteger(v);
       else if(k == "NO_REENTRY_BAR")     no_reentry_bar = (datetime)StringToInteger(v);
       else if(k == "DAY_KEY")            day_key        = StringToInteger(v);
@@ -386,7 +401,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
         }
      }
 
-   if(!has_ver || !has_end || !end_is_last)
+   if(!has_ver || !has_end)
       return(SLS_CORRUPT);
    if(!has_crc || Kernel_StateFNV1a(crc_body) != expected_crc)
       return(SLS_CORRUPT);

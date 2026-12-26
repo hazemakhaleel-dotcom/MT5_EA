@@ -570,14 +570,6 @@ inline bool Platform_GetOpenPositionsChecked(const string symbol_filter,
    return(true);
   }
 
-inline int Platform_GetOpenOrders(const string symbol_filter, const ulong magic_base, const bool filter_magic, OrderInfo &out[])
-  {
-   ArrayResize(out, 0);
-   if(!Platform_HasAdapter())
-      return(-1);
-   return(g_platform_adapter.GetOpenOrders(symbol_filter, magic_base, filter_magic, out));
-  }
-
 inline bool Platform_GetOpenOrdersChecked(const string symbol_filter,
                                           const ulong magic_base,
                                           const bool filter_magic,

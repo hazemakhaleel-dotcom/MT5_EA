@@ -142,7 +142,7 @@ inline void State_RestorePersisted(const long saved_day_key,
    const long cur_day_key = (now > 0 ? State_DayKey(now) : 0);
    if(saved_day_key > 0 && saved_day_start_eq > 0.0)
      {
-      if(cur_day_key <= 0 || cur_day_key == saved_day_key)
+      if(cur_day_key <= 0 || cur_day_key <= saved_day_key)
         {
          g_state_telemetry.current_day_key  = saved_day_key;
          g_state_telemetry.day_start_equity = saved_day_start_eq;
@@ -265,6 +265,15 @@ inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
    g_state_telemetry.peak_equity  = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
    g_state_telemetry.total_dd_pct = 0.0;
    State_ClearHealth(HF_TotalDDReached);
+   g_state_persist_rev++;
+  }
+
+// Explicit manual reset API for latched HF_DailyDDReached and daily equity baseline.
+inline void State_ResetDailyDD(const double new_day_start_eq = 0.0)
+  {
+   g_state_telemetry.day_start_equity = (new_day_start_eq > 0.0 ? new_day_start_eq : g_state_telemetry.current_equity);
+   g_state_telemetry.daily_dd_pct     = 0.0;
+   State_ClearHealth(HF_DailyDDReached);
    g_state_persist_rev++;
   }
 

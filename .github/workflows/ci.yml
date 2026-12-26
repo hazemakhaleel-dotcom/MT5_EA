@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "feat/**"
+      - "fix/**"
   pull_request:
     branches:
       - main
@@ -33,7 +34,7 @@ jobs:
   compile-mql5:
     name: MetaEditor64 MQL5 Compile (Optional Runner)
     if: vars.ENABLE_MQL5_CI == 'true'
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows]
     timeout-minutes: 10
     steps:
       - name: Checkout repository

@@ -176,6 +176,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
    ulong  pos_key       = ticket;
    bool   orig_is_long  = false;
    bool   has_orig_side = false;
+   double prev_vol      = 0.0;
    PositionInfo pre_pos[];
    int npre = 0;
    if(Platform_GetOpenPositionsChecked(symbol, 0, false, pre_pos, npre))
@@ -187,6 +188,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             live_ticket   = pre_pos[k].ticket;
             pos_key       = TSB::PositionKey(pre_pos[k]);
             orig_is_long  = pre_pos[k].is_long;
+            prev_vol      = pre_pos[k].volume;
             has_orig_side = true;
             break;
            }
@@ -200,6 +202,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
          live_ticket   = g_oms_positions[cidx].ticket;
          pos_key       = TSB::PositionKey(g_oms_positions[cidx]);
          orig_is_long  = g_oms_positions[cidx].is_long;
+         prev_vol      = g_oms_positions[cidx].volume;
          has_orig_side = true;
         }
      }
@@ -223,8 +226,9 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
         {
          Exec_MarkDirty();
          // Bounded short poll for synchronous OrderSend settlement visibility before retrying partial remainder.
-         bool still_open     = false;
-         bool settle_disconn = false;
+         bool   still_open     = false;
+         bool   settle_disconn = false;
+         double rem_vol        = 0.0;
          const ulong poll_window_ms = (g_exec_policy.fill_poll_ms > 0
                                        ? MathMin((ulong)2000, (ulong)g_exec_policy.fill_poll_ms)
                                        : 0);
@@ -240,6 +244,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                break;
               }
             still_open = false;
+            rem_vol    = 0.0;
             for(int k = 0; k < nr; ++k)
               {
                if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
@@ -247,6 +252,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
                  {
                   still_open  = true;
                   live_ticket = rem[k].ticket;
+                  rem_vol     = rem[k].volume;
                   break;
                  }
               }
@@ -279,6 +285,12 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             continue;
            }
 
+         // Only re-submit immediately on a confirmed partial volume reduction; never double-close an in-flight fill.
+         const bool partial_decreased = (prev_vol > 0.0 && rem_vol > 0.0 && rem_vol < prev_vol - 1e-9);
+         if(!partial_decreased)
+            return(RetMake(RC_RETRYABLE, 0, "CLOSE_SETTLEMENT_PENDING"));
+         prev_vol = rem_vol;
+
          had_retryable_close = true;
          last = RetMake(RC_RETRYABLE, 0, "PARTIAL_CLOSE_REMAINING");
          if(attempt >= max_attempts)
@@ -294,6 +306,41 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             return(RetOk("CLOSE_RECOVERED"));
            }
          return(last);
+        }
+      if(last.code == RC_RETRYABLE && last.reason == RR_AmbiguousSend)
+        {
+         Exec_MarkDirty();
+         const ulong amb_ms    = (g_exec_policy.fill_poll_ms > 0 ? MathMin((ulong)2000, (ulong)g_exec_policy.fill_poll_ms) : 0);
+         const int   amb_polls = (amb_ms > 0 ? MathMax(2, (int)((amb_ms + 99) / 100) + 1) : 1);
+         const ulong amb_t0    = Platform_GetTickCountMs();
+         for(int ap = 0; ap < amb_polls; ++ap)
+           {
+            int nr = 0;
+            if(Platform_IsConnected() && Platform_GetOpenPositionsChecked(symbol, 0, false, rem, nr))
+              {
+               bool found = false;
+               for(int k = 0; k < nr; ++k)
+                 {
+                  if((rem[k].ticket == live_ticket || TSB::PositionKey(rem[k]) == pos_key) &&
+                     (!has_orig_side || rem[k].is_long == orig_is_long))
+                    {
+                     found = true;
+                     break;
+                    }
+                 }
+               if(!found && Platform_IsConnected())
+                  return(RetOk("CLOSE_RECOVERED"));
+              }
+            if(ap + 1 >= amb_polls || amb_ms == 0)
+               break;
+            const ulong el = Platform_GetTickCountMs() - amb_t0;
+            if(el >= amb_ms)
+               break;
+            const uint st = (uint)MathMin((ulong)(el < 300 ? 50 : 100), amb_ms - el);
+            if(st > 0)
+               Platform_SleepMs(st);
+           }
+         break;
         }
       if(last.code == RC_RETRYABLE)
          had_retryable_close = true;

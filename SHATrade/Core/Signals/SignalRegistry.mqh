@@ -139,15 +139,20 @@ inline bool Signals_RegisterStrategy(IStrategy *strategy, const ulong magic_base
 
    strategy.BindMagicBase(magic_base);
 
-   bool ok = false;
    IEntrySignalBlock *entry_blk = strategy.EntryBlock();
-   if(entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID)
-      ok = (Signals_RegisterEntry(entry_blk) || ok);
+   IExitSignalBlock  *exit_blk  = strategy.ExitBlock();
+   const bool has_entry = (entry_blk != NULL && CheckPointer(entry_blk) != POINTER_INVALID);
+   const bool has_exit  = (exit_blk  != NULL && CheckPointer(exit_blk)  != POINTER_INVALID);
+   if(!has_entry && !has_exit)
+      return(false);
 
-   IExitSignalBlock *exit_blk = strategy.ExitBlock();
-   if(exit_blk != NULL && CheckPointer(exit_blk) != POINTER_INVALID)
-      ok = (Signals_RegisterExit(exit_blk) || ok);
+   const int prev_entries = ArraySize(g_entry_blocks);
+   bool entry_ok = (!has_entry || Signals_RegisterEntry(entry_blk));
+   bool exit_ok  = (entry_ok && (!has_exit || Signals_RegisterExit(exit_blk)));
+   if(entry_ok && !exit_ok && ArraySize(g_entry_blocks) > prev_entries)
+      ArrayResize(g_entry_blocks, prev_entries);
 
+   const bool ok = (entry_ok && exit_ok);
    if(ok && !exists)
      {
       ArrayResize(g_strategies, ns + 1);
@@ -240,7 +245,7 @@ inline int Signals_FindEntries(const string symbol,
         {
          fired = g_entry_blocks[i].Evaluate(symbol, tf, mkt, shared_bars, sig);
         }
-      else
+      else if(req < max_bars)
         {
          Bar local_bars[];
          if(Market_GetBars(symbol, tf, req, local_bars))

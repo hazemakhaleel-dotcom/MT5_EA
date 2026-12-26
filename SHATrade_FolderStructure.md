@@ -87,9 +87,9 @@ presets/                               # Live-safe MT5 .set presets (verified ag
 ├─ FX_Live_Safe.set                    # Paused-start FX live-safe preset
 └─ AMP_CME_MES_Live.set                # Paused-start CME MES + AMP Futures preset (incl. CME holiday early-close dates)
 
-tests/                                 # Headless C++20 portability, E2E & realistic backtest runner (332 checks)
+tests/                                 # Headless C++20 portability, E2E & realistic backtest runner (335 checks)
 ├─ run_e2e_backtest.py                 # Static gate (43 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
-├─ e2e_harness.cpp                     # 113 E2E stress/regression scenarios + 11 realistic backtests
+├─ e2e_harness.cpp                     # 116 E2E stress/regression scenarios + 11 realistic backtests
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/disk simulator (real MT5 PERIOD_* values)
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)
    └─ *.csv

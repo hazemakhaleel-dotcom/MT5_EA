@@ -193,27 +193,36 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
                                         const MarketSnapshot &mkt,
                                         const ulong &pre_tickets[],
                                         const ulong &pre_keys[],
+                                        const double &pre_volumes[],
+                                        const int pre_count,
                                         ExecReport &report,
                                         bool &slip_recorded)
   {
    ulong  pos_ticket   = report.position_ticket;
    ulong  pos_key      = report.position_ticket;
    bool   pos_verified = false;
+   bool   is_net_add   = recovered_net_add;
    double matched_sl   = 0.0;
    double matched_tp   = 0.0;
-   const ulong start_ms = Platform_GetTickCountMs();
-   const ulong poll_ms  = (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0);
+   double defer_sl     = norm_sl;
+   double defer_tp     = norm_tp;
+   const ulong start_ms  = Platform_GetTickCountMs();
+   const ulong poll_ms   = (pol.fill_poll_ms > 0 ? (ulong)pol.fill_poll_ms : 0);
+   const int   max_polls = (poll_ms > 0 ? MathMax(2, (int)((poll_ms + 199) / 200) + 1) : 1);
    bool attached = !has_bracket;
 
-   for(int p = 0; p < 10; ++p)
+   for(int p = 0; p < max_polls; ++p)
      {
       PositionInfo open_pos[];
       int found = 0;
       if(!Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, open_pos, found))
         {
-         if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+         const ulong el = Platform_GetTickCountMs() - start_ms;
+         if(poll_ms == 0 || el >= poll_ms)
             break;
-         Platform_SleepMs(200);
+         const uint step_ms = (uint)MathMin((ulong)200, poll_ms - el);
+         if(step_ms > 0)
+            Platform_SleepMs(step_ms);
          continue;
         }
       int matched_idx = -1;
@@ -263,11 +272,28 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
         }
       if(matched_idx < 0 && mkt.account_mode != AM_Hedging && found == 1 &&
          open_pos[0].magic == req.magic &&
-         open_pos[0].is_long == is_long &&
-         (recovered_net_add ||
-          (!Exec_TicketInList(pre_tickets, open_pos[0].ticket) &&
-           !Exec_TicketInList(pre_keys, TSB::PositionKey(open_pos[0])))))
-         matched_idx = 0;
+         open_pos[0].is_long == is_long)
+        {
+         const ulong pk0 = TSB::PositionKey(open_pos[0]);
+         int pre_idx = -1;
+         for(int pi = 0; pi < pre_count; ++pi)
+           {
+            if(pre_tickets[pi] == open_pos[0].ticket || pre_keys[pi] == pk0)
+              {
+               pre_idx = pi;
+               break;
+              }
+           }
+         if(pre_idx < 0)
+           {
+            matched_idx = 0;
+           }
+         else if(recovered_net_add || open_pos[0].volume > pre_volumes[pre_idx] + 1e-9)
+           {
+            matched_idx = 0;
+            is_net_add  = true;
+           }
+        }
 
       if(matched_idx >= 0)
         {
@@ -276,14 +302,28 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          matched_sl   = open_pos[matched_idx].sl;
          matched_tp   = open_pos[matched_idx].tp;
          pos_verified = true;
-         if(report.price_filled <= 0.0 && open_pos[matched_idx].open_price > 0.0 && !recovered_net_add)
+         if(report.price_filled <= 0.0 && open_pos[matched_idx].open_price > 0.0 && !is_net_add)
            {
             report.price_filled = open_pos[matched_idx].open_price;
             Exec_RecordEntrySlippage(is_long, sent_expected_px, mkt.meta, pol.distance_unit, report, slip_recorded);
            }
-         if(report.volume_filled <= 0.0 && open_pos[matched_idx].volume > 0.0 && !recovered_net_add)
+         if(report.volume_filled <= 0.0 && open_pos[matched_idx].volume > 0.0 && !is_net_add)
             report.volume_filled = open_pos[matched_idx].volume;
          if(!has_bracket)
+           {
+            attached = true;
+            break;
+           }
+         // Never widen an existing netting SL during post-fill bracket attach.
+         double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
+         if(matched_sl > 0.0 && norm_sl > 0.0)
+            eff_sl = (is_long ? MathMax(matched_sl, norm_sl) : MathMin(matched_sl, norm_sl));
+         const double eff_tp = (norm_tp > 0.0 ? norm_tp : matched_tp);
+         defer_sl = eff_sl;
+         defer_tp = eff_tp;
+         const bool sl_already_ok = (eff_sl <= 0.0 || MathAbs(matched_sl - eff_sl) <= 1e-8);
+         const bool tp_already_ok = (eff_tp <= 0.0 || MathAbs(matched_tp - eff_tp) <= 1e-8);
+         if(sl_already_ok && tp_already_ok)
            {
             attached = true;
             break;
@@ -291,16 +331,11 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          MarketSnapshot post_mkt;
          if(Market_Snapshot(req.sig.symbol, post_mkt))
            {
-            // Never widen an existing netting SL during post-fill bracket attach.
-            double eff_sl = (norm_sl > 0.0 ? norm_sl : matched_sl);
-            if(matched_sl > 0.0 && norm_sl > 0.0)
-               eff_sl = (is_long ? MathMax(matched_sl, norm_sl) : MathMin(matched_sl, norm_sl));
-            const double eff_tp = (norm_tp > 0.0 ? norm_tp : matched_tp);
             const BracketCheckResult pchk = Exec_CheckBracketGeometry(is_long, eff_sl, eff_tp, post_mkt);
             if(pchk == BRK_CHK_OK)
               {
                const RetInfo mod = Platform_ModifyPosition(pos_ticket, eff_sl, eff_tp);
-               if(mod.code == RC_OK)
+               if(mod.code == RC_OK || (mod.code == RC_SKIPPED && mod.reason == RR_NoChanges))
                  {
                   attached = true;
                   break;
@@ -332,9 +367,12 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          pos_verified = false;
         }
 
-      if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+      const ulong elapsed = Platform_GetTickCountMs() - start_ms;
+      if(poll_ms == 0 || elapsed >= poll_ms)
          break;
-      Platform_SleepMs(200);
+      const uint step_ms = (uint)MathMin((ulong)200, poll_ms - elapsed);
+      if(step_ms > 0)
+         Platform_SleepMs(step_ms);
      }
 
    report.position_ticket = (pos_verified ? pos_ticket : 0);
@@ -345,9 +383,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
    else if(pos_verified)
      {
       report.bracket_status = BRK_DEFERRED;
-      Exec_MarkBracketDeferred(pos_key, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp);
+      Exec_MarkBracketDeferred(pos_key, req.sig.symbol, defer_sl, defer_tp, matched_sl, matched_tp);
       Kernel_Log("BRACKET_DEFERRED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
-                 req.sig.symbol, pos_key, norm_sl, norm_tp));
+                 req.sig.symbol, pos_key, defer_sl, defer_tp));
      }
    else
      {

@@ -795,7 +795,7 @@ static void RunScenarios() {
         g_env().session_defined = true;
         g_env().session_from_sec = 0;
         g_env().session_to_sec = 86400;
-        g_env().server_time = 1735732800;
+        g_env().server_time = 1735772400; // 23:00 UTC (inside 22->06 overnight window)
         OnInit();
         MockPos mp; mp.ticket = 9201; mp.symbol = "EURUSD"; mp.type = POSITION_TYPE_BUY;
         mp.volume = 0.10; mp.open_price = 1.10000; mp.sl = 1.09500; mp.tp = 1.11000;
@@ -2433,7 +2433,7 @@ static void RunScenarios() {
         Kernel_Init(kcfg);
         Telemetry st_rel; State_Get(st_rel);
         bool disk_ok = (MathAbs(st_rel.peak_equity - 11500.0) < 1e-4);
-        string csv_path = g_env().fs_root + "/logs/SHATrade_" + g_kernel_ctx.run_id + ".csv";
+        string csv_path = g_env().fs_root + "/logs/SHATrade_" + g_kernel_ctx.run_id + "_" + std::to_string(ChartID()) + ".csv";
         bool csv_ok = std::filesystem::exists(csv_path) && std::filesystem::file_size(csv_path) > 40;
         Kernel_Deinit(0);
         if (td) std::filesystem::remove_all(td);
@@ -4972,48 +4972,55 @@ static void RunScenarios() {
                "E2E-111: real max_retries, MaxHoldExit weekend/magic, EMACross tp==0, Risk NaN TP/SL_CROSSED_LIVE/pct_cap");
     }
 
-    // 112. v4.5 Live-Readiness (Fixes #1, #4, #5): Operator latch recovery (INP_KernelClearLatches),
-    //      duplicate-chart GlobalVariable lock & dead-chart takeover, and holiday early-close schedule.
+    // 112. v4.5 Live-Readiness (Fixes #1, #4, #5 + REV-01, REV-05): Operator latch recovery (INP_KernelClearLatches),
+    //      64-bit ChartID duplicate-chart lock & dead-chart takeover, and holiday early-close schedule.
     {
-        // (a) Operator latch recovery via INP_KernelClearLatches=true -> clears Kill/TotalDD/ErrorStorm/Quarantine,
-        //     pauses with OPERATOR_RESET_ACK, then auto-resumes on reload with INP_KernelClearLatches=false.
+        // (a) Operator latch recovery via INP_KernelClearLatches=true -> clears Kill/DailyDD/TotalDD/ErrorStorm/Quarantine,
+        //     re-anchors day_start_equity so Daily DD does NOT re-latch, pauses with OPERATOR_RESET_ACK, then auto-resumes.
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
-        INP_KernelPersistState = true; INP_StateMaxTotalDDPct = 5.0; INP_StateErrorStormCount = 3;
+        INP_KernelPersistState = true; INP_StateMaxDailyDDPct = 3.0; INP_StateKillOnDailyDD = true;
+        INP_StateMaxTotalDDPct = 5.0; INP_StateErrorStormCount = 3;
         g_env().server_time = 1735689600;
         bool init112a = (OnInit() == INIT_SUCCEEDED);
-        State_SetKill(true, "TEST_LATCH");
+        State_UpdateAccount(9600.0, g_env().server_time + 10); // 4% daily DD -> latches HF_DailyDDReached
+        g_env().equity = 9600.0; g_env().balance = 9600.0; g_env().margin_free = 9600.0;
+        State_SetKill(true, "DAILY_DD_REACHED");
         State_AddHealth(HF_TotalDDReached);
         State_AddHealth(HF_ErrorStorm);
         Kernel_SaveState(true);
         OnDeinit(0);
-        // Reload with INP_KernelClearLatches=true -> latches cleared, paused with OPERATOR_RESET_ACK
+        // Reload with INP_KernelClearLatches=true -> latches cleared, day_start_equity re-anchored to 9600
         INP_KernelClearLatches = true;
         bool init112b = (OnInit() == INIT_SUCCEEDED);
         Telemetry st112b; State_Get(st112b);
         bool reset_ack_ok = (init112a && init112b && !st112b.kill_active &&
-                             !State_HasHealth(HF_TotalDDReached) && !State_HasHealth(HF_ErrorStorm) &&
+                             !State_HasHealth(HF_DailyDDReached) && !State_HasHealth(HF_TotalDDReached) &&
+                             !State_HasHealth(HF_ErrorStorm) &&
+                             std::fabs(st112b.day_start_equity - 9600.0) < 1e-4 &&
                              st112b.paused && st112b.pause_reason == "OPERATOR_RESET_ACK");
         OnDeinit(0);
-        // Reload with INP_KernelClearLatches=false -> OPERATOR_RESET_ACK auto-cleared, live trading resumed
+        // Reload with INP_KernelClearLatches=false at 9600 -> Daily DD must NOT re-latch, live trading resumed
         INP_KernelClearLatches = false;
         bool init112c = (OnInit() == INIT_SUCCEEDED);
         Telemetry st112c; State_Get(st112c);
-        bool resume_ok = (init112c && !st112c.kill_active && !st112c.paused);
+        bool resume_ok = (init112c && !st112c.kill_active && !st112c.paused && !State_HasHealth(HF_DailyDDReached));
         OnDeinit(0);
 
-        // (b) Duplicate-chart GlobalVariable lock rejects live second chart, recovers when owner chart dies.
+        // (b) Duplicate-chart GlobalVariableTemp lock rejects live second chart using realistic 64-bit ChartIDs (>2^53).
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
         g_env().is_tester = 0;
         INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
-        g_env().chart_id = 1001;
+        const long cid1 = 133800000000000005LL;
+        const long cid2 = 133800000000000006LL;
+        g_env().chart_id = cid1;
         bool lock_owner_ok = (OnInit() == INIT_SUCCEEDED);
-        g_env().alive_charts[1001] = PERIOD_H1;
-        g_env().chart_id = 2002;
+        g_env().alive_charts[cid1] = PERIOD_H1;
+        g_env().chart_id = cid2;
         bool dup_blocked = (OnInit() == INIT_FAILED);
-        // Owner chart 1001 closes/crashes without OnDeinit -> ChartPeriod(1001)==0 -> chart 2002 takes over cleanly
-        g_env().alive_charts.erase(1001);
-        bool dead_takeover = (OnInit() == INIT_SUCCEEDED);
+        // Owner chart closes/crashes without OnDeinit -> ChartPeriod(cid1)==0 -> cid2 takes over & cleans stale GV
+        g_env().alive_charts.erase(cid1);
+        bool dead_takeover = (OnInit() == INIT_SUCCEEDED && g_env().global_vars.size() == 1);
         OnDeinit(0);
         bool lock_released = g_env().global_vars.empty();
 
@@ -5116,6 +5123,354 @@ static void RunScenarios() {
 
         ECheck(cancel_fail_closed && spread_reason_ok && amp_optout_ok && traded_same_bar && tf_mt5_ok,
                "E2E-113: Exec_CancelOrder fail-closed, RR_SpreadTooWide, AMP -1 opt-out, zero-eq bar guard, MT5 PERIOD_*");
+    }
+
+    // 114. Fresh-Eyes Core (REV-02, REV-06, REV-07, REV-16, REV-18, REV-19):
+    //      DEFAULT->real account reload, tick-fail snapshot schedule/expiry, Globex 17:00 DD rollover,
+    //      Mon-Thu early-close reopen, Logger_Init timestamp preservation, backward cur_day_key fail-closed.
+    {
+        // (a) REV-02: Offline boot ("DEFAULT") then login -> reloads real saved Kill without clobbering it.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().is_tester = 0;
+        g_env().account_server = "AMPGlobalUSA-Live"; g_env().account_login = 123456;
+        CMemStateStore ms114; StateStore_Set(&ms114);
+        KernelConfig kc114; kc114.Reset(); kc114.symbol = "MES"; kc114.timeframe = TF_M15;
+        kc114.persist_state = true; kc114.start_paused = false;
+        Kernel_Init(kc114);
+        State_SetKill(true, "REAL_LATCH");
+        Kernel_SaveState(true);
+        string real_key = Kernel_StateKey("MES", Kernel_MagicBase());
+        Kernel_Deinit(0);
+        // Simulate reboot while broker login incomplete -> returns empty server/login ("DEFAULT")
+        g_env().account_server = ""; g_env().account_login = 0;
+        Kernel_Init(kc114);
+        bool pre_login_clear = !State_IsKillActive();
+        // Login completes -> identity flips to real account -> save blocked until reload, Kernel_Tick reloads Kill!
+        g_env().account_server = "AMPGlobalUSA-Live"; g_env().account_login = 123456;
+        Kernel_SaveState(true); // MUST refuse to overwrite real_key!
+        bool not_clobbered = (ms114.kv[real_key].find("REAL_LATCH") != std::string::npos);
+        Kernel_Tick();
+        bool reloaded_kill = (State_IsKillActive() && State_KillReason() == "REAL_LATCH");
+        Kernel_Deinit(0);
+        StateStore_Clear();
+
+        // (b) REV-06: Market_Snapshot tick failure still computes flatten_window_active, expiry & broker_session_known.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().session_defined = true; g_env().session_from_sec = 0; g_env().session_to_sec = 3600;
+        g_env().expiration_time = 1735689600 + 3600; // 1h left
+        g_env().snapshot_fail = true;
+        MarketConfig mc114b; mc114b.Reset();
+        mc114b.use_daily_break = true; mc114b.daily_break_start_min = 960; mc114b.daily_break_end_min = 1020;
+        mc114b.expiry_flatten_hours = 24;
+        Market_Configure(mc114b);
+        MarketSnapshot m114b;
+        bool snap_ret = Market_Snapshot("MES", m114b, 1735689600 + 16 * 3600 + 60);
+        bool tick_fail_sched_ok = (!snap_ret && !m114b.data_valid && m114b.broker_session_known &&
+                                   m114b.flatten_window_active && m114b.expiry_flatten_active);
+
+        // (c) REV-07: CME Globex overnight (17:00->15:45 CT) rolls Daily DD at 17:00 CT, NOT 00:00 CT.
+        KernelConfig kg114; kg114.Reset();
+        kg114.market_cfg.use_session_filter = true;
+        kg114.market_cfg.session_start_min = 17 * 60; kg114.market_cfg.session_end_min = 15 * 60 + 45;
+        kg114.market_cfg.session_tz_offset_min = 0;
+        Kernel_ApplyAssetClassProfile(kg114);
+        kg114.state_cfg.max_daily_dd_pct = 3.0;
+        const datetime sun_1800 = 1736035200 + 18 * 3600; // Sun 2025-01-05 18:00 UTC/CT
+        State_Init(kg114.state_cfg, 10000.0, sun_1800);
+        State_UpdateAccount(9600.0, sun_1800 + 3600); // Sun 19:00 CT -> 4% DD latched
+        State_UpdateAccount(9900.0, sun_1800 + 7 * 3600); // Mon 01:00 CT -> MUST stay latched!
+        bool stay_latched_mid = State_HasHealth(HF_DailyDDReached);
+        State_UpdateAccount(9900.0, sun_1800 + 23 * 3600); // Mon 17:00 CT -> NEW CME trade date clears latch!
+        bool reset_at_1700 = !State_HasHealth(HF_DailyDDReached);
+
+        // (d) REV-16: Early close on Mon-Thu reopens at 17:00 CT for Globex evening session.
+        MarketConfig mc114d; mc114d.Reset();
+        mc114d.use_session_filter = true; mc114d.session_start_min = 17 * 60; mc114d.session_end_min = 15 * 60 + 45;
+        mc114d.early_close_dates = "2026-11-26=12:00"; // Thu Thanksgiving
+        Market_Configure(mc114d);
+        const datetime thu_00 = 1795651200; // 2026-11-26 00:00 UTC
+        bool es1 = false, ee1 = false, ef1 = false, es2 = false, ee2 = false, ef2 = false;
+        Market_EvalSchedule(thu_00 + 12 * 3600, true, es1, ee1, ef1);
+        Market_EvalSchedule(thu_00 + 17 * 3600, true, es2, ee2, ef2);
+        bool reopen_ok = (!ee1 && ef1 && es2 && ee2 && !ef2);
+
+        // (e) REV-18: Logger_Init preserves g_log_now (no 1970-01-01 boot timestamp).
+        struct CCapSink114 : public ILogSink {
+            string first_ts;
+            bool Open(const string, const bool) override { return true; }
+            void Close() override {}
+            void Write(const string ts, const string, const string, const string) override { if (first_ts == "") first_ts = ts; }
+        };
+        CCapSink114 cap114;
+        Logger_SetSink(&cap114);
+        Logger_SetTime(1735689600);
+        Logger_Init("R114", false);
+        Kernel_Log("BOOT_TEST", "ok");
+        Logger_ClearSink();
+        bool ts_ok = (cap114.first_ts == "2025-01-01 00:00:00");
+
+        // (f) REV-19: Backward cur_day_key < saved_day_key preserves day_start_equity and HF_DailyDDReached.
+        StateConfig sc114f; sc114f.Reset(); sc114f.max_daily_dd_pct = 3.0;
+        State_Init(sc114f, 9600.0, 1735689600); // day_key = 20089
+        State_RestorePersisted(20090, 10000.0, 10000.0, true, false, false, false, "", false, "", 1735689600);
+        Telemetry st114f; State_Get(st114f);
+        bool bwd_ok = (std::fabs(st114f.day_start_equity - 10000.0) < 1e-4 && State_HasHealth(HF_DailyDDReached));
+
+        ECheck(pre_login_clear && not_clobbered && reloaded_kill && tick_fail_sched_ok &&
+               stay_latched_mid && reset_at_1700 && reopen_ok && ts_ok && bwd_ok,
+               "E2E-114: DEFAULT->real reload, tick-fail schedule/expiry, Globex 17:00 DD, early-close reopen, Logger ts, backward day_key");
+    }
+
+    // 115. Fresh-Eyes Execution/PM/Signals (REV-03, REV-04, REV-08, REV-09, REV-10, REV-20, REV-21, REV-22):
+    {
+        // (a) REV-03: Unchanged volume after RC_OK close returns CLOSE_SETTLEMENT_PENDING (1 call, no double-close flip).
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        ExecPolicy ep115; ep115.Reset(); ep115.max_retries = 3; ep115.retry_backoff_ms = 0; ep115.fill_poll_ms = 0;
+        Exec_SetPolicy(ep115);
+        MockPos mp115; mp115.ticket = 11501; mp115.position_id = 11501; mp115.symbol = "MES";
+        mp115.type = POSITION_TYPE_BUY; mp115.volume = 2.0; mp115.open_price = 5000.00; mp115.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp115);
+        struct CUnsettledClose115 : public CPlatformAdapterDecorator {
+            int closes = 0;
+            RetInfo ClosePosition(const ulong, const int) override { closes++; return RetOk("PLACED"); }
+        };
+        CUnsettledClose115 uc115;
+        RetInfo cr115;
+        { CScopedAdapter sc(uc115); cr115 = Exec_ClosePosition(11501, "MES", 4); }
+        bool no_flip_ok = (cr115.code == RC_RETRYABLE && cr115.msg == "CLOSE_SETTLEMENT_PENDING" && uc115.closes == 1);
+        // Ambiguous close polls once and does NOT send a 2nd close order.
+        struct CAmbClose115 : public CPlatformAdapterDecorator {
+            int closes = 0;
+            RetInfo ClosePosition(const ulong, const int) override {
+                closes++; g_env().positions.clear();
+                return RetMakeReason(RC_RETRYABLE, TRADE_RETCODE_TIMEOUT, RR_AmbiguousSend, "TIMEOUT");
+            }
+        };
+        CAmbClose115 ac115;
+        RetInfo cra115;
+        { CScopedAdapter sc(ac115); cra115 = Exec_ClosePosition(11501, "MES", 4); }
+        bool amb_close_ok = (cra115.code == RC_OK && cra115.msg == "CLOSE_RECOVERED" && ac115.closes == 1);
+
+        // (b) REV-04: Exchange PLACED fill with SL/TP already attached skips redundant ModifyPosition -> BRK_OK;
+        //     tighter live SL satisfies Exec_IsBracketSatisfied(..., +1).
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().exec_mode = SYMBOL_TRADE_EXECUTION_EXCHANGE;
+        g_env().sim_async_placed_once = true; g_env().bid = 5000.00; g_env().ask = 5000.25;
+        ExecPolicy ep115b; ep115b.Reset(); ep115b.max_retries = 0; ep115b.max_spread_pts = 10.0; ep115b.fill_poll_ms = 500;
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true); Exec_SetPolicy(ep115b);
+        ExecRequest req115b; req115b.Reset(); req115b.sig.symbol = "MES"; req115b.sig.side = ES_Long;
+        req115b.sig.order_kind = OK_Market; req115b.lots = 1.0; req115b.sl = 4990.00; req115b.tp = 5020.00;
+        req115b.magic = TSB_MAGIC_BASE + 1;
+        // Capture ORDER_SUBMIT log (REV-22)
+        struct CSubSink115 : public ILogSink {
+            string sub;
+            bool Open(const string, const bool) override { return true; }
+            void Close() override {}
+            void Write(const string, const string, const string ev, const string det) override { if (ev == "ORDER_SUBMIT") sub = det; }
+        };
+        CSubSink115 ss115; Logger_SetSink(&ss115);
+        ExecReport r115b = Exec_PlaceEntry(ep115b, req115b);
+        Logger_ClearSink();
+        bool placed_ok = (r115b.ret.code == RC_OK && r115b.bracket_status == BRK_OK && g_env().modify_calls == 0);
+        bool log_after_ok = (ss115.sub.find("price=5000.") != std::string::npos && ss115.sub.find("pos=0") == std::string::npos);
+        bool tighter_ok = Exec_IsBracketSatisfied(5010.0, 5020.0, 5000.0, 5020.0, 5010.0, 5020.0, 1) &&
+                          Exec_IsBracketSatisfied(4990.0, 4980.0, 5000.0, 4980.0, 4990.0, 4980.0, -1);
+
+        // (c) REV-08: RC_FATAL + RR_AmbiguousSend (retcode==0) still runs recovery and sets unknown_outcome=true.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        struct CZeroAmb115 : public CPlatformAdapterDecorator {
+            int sends = 0;
+            RetInfo SendOrder(const SendRequest&, SendResult &out) override {
+                sends++; out.Reset();
+                return RetMakeReason(RC_FATAL, 0, RR_AmbiguousSend, "ZERO_AMB");
+            }
+        };
+        CZeroAmb115 za115;
+        ExecReport r115c;
+        { CScopedAdapter sc(za115); r115c = Exec_PlaceEntry(ep115b, req115b); }
+        bool zero_amb_ok = (za115.sends == 1 && r115c.unknown_outcome);
+
+        // (d) REV-09: Netting scale-in with async PLACED fill verifies cleanly as BRK_OK (no BRK_FAILED).
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().sim_netting = true; g_env().exec_mode = SYMBOL_TRADE_EXECUTION_EXCHANGE;
+        g_env().sim_async_placed_once = true; g_env().bid = 5000.00; g_env().ask = 5000.25;
+        MockPos np115; np115.ticket = 11590; np115.position_id = 11590; np115.symbol = "MES";
+        np115.type = POSITION_TYPE_BUY; np115.volume = 1.0; np115.open_price = 4999.00;
+        np115.sl = 4990.00; np115.tp = 5020.00; np115.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(np115);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true);
+        ExecReport r115d = Exec_PlaceEntry(ep115b, req115b);
+        bool scale_in_ok = (r115d.ret.code == RC_OK && r115d.bracket_status == BRK_OK &&
+                            g_env().positions.size() == 1 && std::fabs(g_env().positions[0].volume - 2.0) < 1e-6);
+
+        // (e) REV-10: PM_RearmBrackets throttles RR_MarketClosed without counting failure; PM_Step skips when broker_closed.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        MockPos np115e; np115e.ticket = 11591; np115e.position_id = 11591; np115e.symbol = "MES";
+        np115e.type = POSITION_TYPE_BUY; np115e.volume = 1.0; np115e.open_price = 5000.00;
+        np115e.sl = 0.0; np115e.tp = 0.0; np115e.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(np115e);
+        Exec_ClearCache(); Exec_SetScope("MES", TSB_MAGIC_BASE, true); PM_ClearState();
+        Exec_MarkBracketDeferred(11591, "MES", 4990.00, 5020.00, 0.0, 0.0);
+        g_env().modify_retcode_queue = { TRADE_RETCODE_MARKET_CLOSED };
+        ReconcileReport rr115e; Exec_Reconcile(rr115e);
+        MarketSnapshot m115e; Market_Snapshot("MES", m115e, 1735689600);
+        MqlArray<PositionInfo> cp115e; Exec_GetCachedPositions("MES", cp115e);
+        bool em_closed115 = false;
+        RetInfo rm115e = PM_RearmBrackets(cp115e[0], m115e, 1735689600, 1, 0, em_closed115);
+        MqlArray<DeferredBracket> db115e; Exec_GetDeferredBrackets(db115e);
+        bool mkt_closed_ok = (rm115e.reason == RR_MarketClosed && !em_closed115 && db115e.size() == 1 && db115e[0].failures == 0);
+        m115e.broker_session_known = true; m115e.broker_session_open = false;
+        int mods_before115 = g_env().modify_calls;
+        PMConfig pmc115; pmc115.Reset(); PMStepResult psr115;
+        PM_Step("MES", TF_M15, m115e, 1735689605, pmc115, psr115);
+        bool pm_closed_skip = (g_env().modify_calls == mods_before115);
+
+        // (f) REV-20: fill_poll_ms=2600 polls past old 10-iteration (~1.8s) cap.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        ExecPolicy ep115f; ep115f.Reset(); ep115f.fill_poll_ms = 2600;
+        struct CSlowPoll115 : public CPlatformAdapterDecorator {
+            int polls = 0; ulong ms = 0;
+            int GetOpenPositions(const string, const ulong, const bool, MqlArray<PositionInfo>& out) override {
+                polls++; ArrayResize(out, 0); return 0;
+            }
+            ulong GetTickCountMs() override { return ms; }
+            void SleepMs(const uint d) override { ms += d; }
+        };
+        CSlowPoll115 sp115;
+        ExecReport r115f; r115f.Reset();
+        MqlArray<ulong> pt115, pk115; MqlArray<double> pv115;
+        bool slp115 = false;
+        MarketSnapshot m115f; Market_Snapshot("MES", m115f, 1735689600);
+        { CScopedAdapter sc(sp115);
+          Exec_PollPostFillAndBracket(ep115f, req115b, true, true, 4990.00, 5020.00, 5000.25, false, m115f, pt115, pk115, pv115, 0, r115f, slp115); }
+        bool poll_ms_ok = (sp115.polls >= 13 && sp115.ms == 2600);
+
+        // (g) REV-21: Signals_RegisterStrategy rolls back entry when exit block cap is full.
+        Signals_ClearAll();
+        CEMACrossStrategy cap_ex[TSB_MAX_SIGNAL_BLOCKS];
+        for (int i = 0; i < TSB_MAX_SIGNAL_BLOCKS; ++i)
+            Signals_RegisterExit(cap_ex[i].ExitBlock());
+        CEMACrossStrategy cand115;
+        int ent_before = Signals_EntryBlockCount();
+        bool atomic_reg_fail = (!Signals_RegisterStrategy(&cand115, TSB_MAGIC_BASE) &&
+                                Signals_EntryBlockCount() == ent_before);
+        Signals_ClearAll();
+
+        ECheck(no_flip_ok && amb_close_ok && placed_ok && log_after_ok && tighter_ok &&
+               zero_amb_ok && scale_in_ok && mkt_closed_ok && pm_closed_skip && poll_ms_ok && atomic_reg_fail,
+               "E2E-115: no double-close, PLACED skip-mod/ORDER_SUBMIT, tighter SL, retcode=0 amb, scale-in, MarketClosed, poll_ms, atomic reg");
+    }
+
+    // 116. Fresh-Eyes Kernel/Inputs/Presets (REV-11, REV-12, REV-13, REV-23, REV-25, REV-27):
+    {
+        // (a) REV-11 + REV-23: 2s retry cooldown suppresses rapid tick; SL-crossed retry dropped instead of rebased.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
+        INP_KernelEntryOnNewBarOnly = true; INP_EntryOncePerBar = true;
+        INP_EntryFastEMA = 5; INP_EntrySlowEMA = 12; INP_EntryATRPeriod = 5;
+        INP_ExecMaxRetries = 0; INP_ExecMaxSpreadPts = 20.0; INP_PMTrailMode = PM_TRAIL_NONE;
+        g_env().server_time = 1735689600; g_env().tick_time = 1735689600;
+        OnInit();
+        SetCrossBars(1735689600, true);
+        g_env().send_retcode_queue = { TRADE_RETCODE_REQUOTE, TRADE_RETCODE_DONE };
+        Kernel_Tick(); // sends=1 -> REQUOTE -> queued with not_before = +2s
+        g_env().server_time += 1; g_env().tick_time = g_env().server_time;
+        Kernel_Tick(); // inside 2s cooldown -> MUST NOT resend yet
+        bool cooldown_ok = (g_env().send_calls == 1);
+        // Move price drastically past SL (down 0.05000) and past cooldown -> MUST drop retry, not chase!
+        g_env().bid -= 0.05000; g_env().ask -= 0.05000;
+        g_env().server_time += 5; g_env().tick_time = g_env().server_time;
+        Kernel_Tick();
+        bool stale_drop_ok = (g_env().send_calls == 1 && g_env().positions.empty());
+        OnDeinit(0);
+
+        // (b) REV-12: Reversal refreshes post-close margin_free before Risk_Bootstrap.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 2; g_env().point = 0.01; g_env().tick_size = 0.25;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25; g_env().tick_value_profit = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 10.0;
+        g_env().bid = 5000.00; g_env().ask = 5000.25;
+        g_env().equity = 2000.0; g_env().balance = 2000.0; g_env().margin_free = 400.0; // too low pre-close
+        g_env().margin_per_lot = 600.0;
+        MockPos mp116; mp116.ticket = 11601; mp116.position_id = 11601; mp116.symbol = "MES";
+        mp116.type = POSITION_TYPE_BUY; mp116.volume = 1.0; mp116.open_price = 5000.00;
+        mp116.sl = 4990.00; mp116.tp = 5020.00; mp116.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(mp116);
+        struct CRevExit116 : public IExitSignalBlock {
+            string Name() override { return "REV_EX"; }
+            int RequiredBars() override { return 0; }
+            void Reset() override {}
+            bool Evaluate(const PositionInfo&, const Timeframe, const MarketSnapshot&, const MqlArray<Bar>&, ExitAdvice &out) override {
+                out.Reset(); out.exit_now = true; out.reason = XR_Reverse;
+                out.reverse_side = ES_Short; out.reverse_sl_dist = 4.0;
+                out.reverse_tp_dist = 8.0; out.reverse_strength = 80;
+                out.strategy_tag = "REV116";
+                return true;
+            }
+        };
+        struct CFreeOnClose116 : public CPlatformAdapterDecorator {
+            RetInfo ClosePosition(const ulong tk, const int dev) override {
+                RetInfo r = CPlatformAdapterDecorator::ClosePosition(tk, dev);
+                if (r.code == RC_OK) g_env().margin_free = 2000.0; // broker frees margin on close
+                return r;
+            }
+        };
+        Signals_ClearAll(); CRevExit116 rx116; Signals_RegisterExit(&rx116);
+        KernelConfig kc116; kc116.Reset(); kc116.symbol = "MES"; kc116.timeframe = TF_M15;
+        kc116.persist_state = false; kc116.start_paused = false; kc116.asset_class = AC_Futures;
+        kc116.risk_per_trade_pct = 2.0; kc116.min_rr = 1.0; kc116.max_margin_pct = 50.0;
+        kc116.exec_pol.max_spread_pts = 10.0;
+        CFreeOnClose116 foc116;
+        bool rev_sized_ok = false;
+        { CScopedAdapter sc(foc116);
+          Kernel_Init(kc116); Kernel_Tick();
+          rev_sized_ok = (g_env().positions.size() == 1 && g_env().positions[0].type == POSITION_TYPE_SELL);
+          Kernel_Deinit(0); }
+        Signals_ClearAll();
+
+        // (c) REV-13: ValidateInputs rejects bad TZ offset, bad FriFlatten typo, AMP flatten > 16:00 CT, and AMP bad cutoff.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        bool v_tz = CheckInvalidInput(INP_MarketTzOffsetMin, -900);
+        INP_MarketFriFlatten = "15.45"; bool v_fri = !ValidateInputs(); INP_MarketFriFlatten = "";
+        INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true; INP_AMPFlatten = "16:30";
+        bool v_amp_flt = !ValidateInputs();
+        INP_AMPFlatten = "15:45"; INP_AMPApplyMarginCutoff = false;
+        INP_MarketUseDailyBreak = true; INP_MarketBreakStart = "16:00"; INP_MarketBreakEnd = "17:00";
+        INP_MarketUseEntryCutoff = true; INP_MarketEntryCutoff = "16:30";
+        bool v_amp_cut = !ValidateInputs();
+        INP_AMPEnable = false; INP_AMPApplyMarginCutoff = true; INP_MarketUseEntryCutoff = false; INP_MarketUseDailyBreak = false;
+        bool val_ok = (v_tz && v_fri && v_amp_flt && v_amp_cut && ValidateInputs());
+
+        // (d) REV-25: Live AMP_CME_MES_Live.set core settings pass ValidateInputs().
+        INP_KernelAssetClass = AC_Futures; INP_KernelDistanceUnit = DU_Ticks;
+        INP_ExecPreferredFilling = ORDER_FILLING_IOC;
+        INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true; INP_AMPEntryCutoff = "15:30"; INP_AMPFlatten = "15:45";
+        INP_AMPServerToCTOffsetMin = -480; INP_AMPMarginSafetyMult = 2.0; INP_AMPMinMarginPerCtr = 50.0;
+        INP_MarketEarlyCloseDates = "2026-01-19=11:45,2026-02-16=11:45,2026-05-25=11:45,2026-06-19=11:45,2026-07-03=11:45,2026-09-07=11:45,2026-11-26=11:45,2026-11-27=11:45,2026-12-24=11:45";
+        bool preset_amp_ok = ValidateInputs();
+
+        // (e) REV-27: Kernel_OnTradeEvent ignores foreign symbol events without calling GetDealInfo or marking dirty.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        KernelConfig kc116e; kc116e.Reset(); kc116e.symbol = "MES"; kc116e.timeframe = TF_M15; kc116e.persist_state = false;
+        Kernel_Init(kc116e);
+        ReconcileReport rr116e; Exec_Reconcile(rr116e); // clears dirty
+        TradeEvent fev; fev.Reset(); fev.type = TE_OrderChanged; fev.symbol = "MNQ";
+        Kernel_OnTradeEvent(fev);
+        bool foreign_ignored = !Exec_IsDirty();
+        Kernel_Deinit(0);
+
+        ECheck(cooldown_ok && stale_drop_ok && rev_sized_ok && val_ok && preset_amp_ok && foreign_ignored,
+               "E2E-116: retry cooldown/SL-cross drop, reversal margin refresh, ValidateInputs/AMP preset, foreign event filter");
     }
 }
 
@@ -5339,7 +5694,7 @@ static BTResult RunRealBacktest(const string& sym,
     return r;
 }
 
-static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
+static BTResult RunCMEFuturesBacktest(bool chaos, ENUM_PM_TrailMode trail_mode, const string& label) {
     BTResult r;
     r.label = label;
     r.tf_name = chaos ? "M15*" : "M15";
@@ -5384,7 +5739,7 @@ static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
     INP_RiskMaxMarginPct = 50.0; INP_RiskRequireIntVol = true; INP_RiskRoundTurnCost = 1.94;
     INP_PortfolioMaxConcurrent = 1; INP_PortfolioMaxPerSymbol = 1;
     INP_ExecMaxSpreadPts = 8.0; INP_ExecMaxRetries = 2; INP_ExecRetryBackoffMs = 0;
-    INP_PMTrailMode = PM_TRAIL_NONE; INP_PMMinMovePoints = 2.0; INP_PMMaxSpreadForTrail = 8.0;
+    INP_PMTrailMode = trail_mode; INP_PMTrailATRPeriod = 14; INP_PMTrailATRMult = 2.0; INP_PMBETriggerR = 1.0; INP_PMBEBufferPts = 2.0; INP_PMModifyThrottleSec = 0; INP_PMMaxModPerMin = 60; INP_PMMinMovePoints = 2.0; INP_PMMaxSpreadForTrail = 8.0;
     INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true;
     INP_AMPEntryCutoff = "15:30";
     INP_AMPFlatten = "15:45";
@@ -5490,8 +5845,8 @@ int main() {
     results.push_back(RunRealBacktest("EURUSD", data_dir + "/EURUSD_D1.csv",  PERIOD_D1,  "D1",  5, 0.00001, 0.00001, 1.0, 15.0, 21, 55, PM_TRAIL_ATR,     false, false, "EURUSD D1  EMA21/55 ATR-Trail"));
     results.push_back(RunRealBacktest("GBPUSD", data_dir + "/GBPUSD_H1.csv",  PERIOD_H1,  "H1",  5, 0.00001, 0.00001, 1.0, 15.0, 21, 55, PM_TRAIL_ATR,     false, false, "GBPUSD H1  EMA21/55 ATR-Trail"));
     results.push_back(RunRealBacktest("USDJPY", data_dir + "/USDJPY_H1.csv",  PERIOD_H1,  "H1",  3, 0.001,   0.001,   0.67,14.0, 21, 55, PM_TRAIL_ATR,     false, false, "USDJPY H1  EMA21/55 ATR-Trail"));
-    results.push_back(RunCMEFuturesBacktest(false, "MES M15 AMP NativeSLTP"));
-    results.push_back(RunCMEFuturesBacktest(true,  "MES M15 AMP CHAOS+RESTART"));
+    results.push_back(RunCMEFuturesBacktest(false, PM_TRAIL_NONE, "MES M15 AMP NativeSLTP"));
+    results.push_back(RunCMEFuturesBacktest(true,  PM_TRAIL_ATR,  "MES M15 AMP CHAOS+RESTART"));
 
     std::fflush(stdout);
     dup2(saved_fd, fileno(stdout));
@@ -5520,7 +5875,7 @@ int main() {
         else if (r.label == "GBPUSD H1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 90  && r.trades <= 110 && r.max_dd_pct < 40.0);
         else if (r.label == "USDJPY H1  EMA21/55 ATR-Trail")   golden_ok = golden_ok && (r.trades >= 100 && r.trades <= 125 && r.max_dd_pct < 40.0);
         else if (r.label == "MES M15 AMP NativeSLTP")          golden_ok = golden_ok && (r.trades >= 10  && r.trades <= 15  && r.net_pnl > 1500.0 && r.max_dd_pct < 2.0);
-        else if (r.label == "MES M15 AMP CHAOS+RESTART")       golden_ok = golden_ok && (r.trades >= 8   && r.trades <= 20  && r.net_pnl > 1500.0 && r.max_dd_pct < 2.0);
+        else if (r.label == "MES M15 AMP CHAOS+RESTART")       golden_ok = golden_ok && (r.trades >= 8   && r.trades <= 20  && r.trails >= 30 && r.net_pnl > 1500.0 && r.max_dd_pct < 2.0);
         else golden_ok = false;
         ECheck(golden_ok, r.label + ": golden regression band");
     }

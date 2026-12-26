@@ -175,14 +175,18 @@ inline bool Exec_IsBracketSatisfied(const double actual_sl,
                                     const double desired_sl,
                                     const double desired_tp,
                                     const double sl_at_defer,
-                                    const double tp_at_defer)
+                                    const double tp_at_defer,
+                                    const int side_dir = 0)
   {
    const double tol = 1e-8;
    bool sl_ok = true;
    bool manual_override = false;
    if(desired_sl > 0.0)
      {
-      const bool matches_desired = (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol);
+      const bool tighter_sl = (actual_sl > 0.0 &&
+                               ((side_dir > 0 && actual_sl >= desired_sl - tol) ||
+                                (side_dir < 0 && actual_sl <= desired_sl + tol)));
+      const bool matches_desired = (tighter_sl || (actual_sl > 0.0 && MathAbs(actual_sl - desired_sl) <= tol));
       const bool externally_set  = (actual_sl > 0.0 && sl_at_defer <= 0.0);
       const bool externally_mod  = (actual_sl > 0.0 && sl_at_defer > 0.0 && MathAbs(actual_sl - sl_at_defer) > tol);
       if(!matches_desired && (externally_set || externally_mod))
@@ -319,7 +323,8 @@ inline void Exec_ReconcileDiff(PositionInfo &cache[],
       if(next[b].bracket_deferred &&
          Exec_IsBracketSatisfied(next[b].sl, next[b].tp,
                                  next[b].desired_sl, next[b].desired_tp,
-                                 sl_at_defer, tp_at_defer))
+                                 sl_at_defer, tp_at_defer,
+                                 (next[b].is_long ? 1 : -1)))
         {
          next[b].bracket_deferred       = false;
          next[b].desired_sl             = 0.0;

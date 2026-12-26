@@ -348,7 +348,7 @@ public:
       if(to_file)
         {
          FolderCreate("logs");
-         const string fname = "logs/SHATrade_" + run_id + ".csv";
+         const string fname = StringFormat("logs/SHATrade_%s_%lld.csv", run_id, ChartID());
          m_handle = FileOpen(fname, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ',');
          if(m_handle != INVALID_HANDLE)
             FileWrite(m_handle, "timestamp", "run_id", "event", "details");
@@ -1203,7 +1203,7 @@ public:
       const string dat_path = "state/" + key + ".dat";
       if(!FileIsExist(dat_path))
          return(false);
-      const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI);
+      const int h = FileOpen(dat_path, FILE_READ | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
       if(h == INVALID_HANDLE)
          return(true);
       string out = "";

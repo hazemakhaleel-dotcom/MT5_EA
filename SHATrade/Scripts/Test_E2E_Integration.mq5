@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //| Test_E2E_Integration.mq5                                         |
-//| Multi-scenario end-to-end integration test (safe on live charts) |
+//| Multi-scenario end-to-end integration test (demo/tester only)    |
 //+------------------------------------------------------------------+
 #include "../Platform/MT5/AdapterMT5.mqh"
 #include "../Core/Kernel/RuntimeKernel.mqh"

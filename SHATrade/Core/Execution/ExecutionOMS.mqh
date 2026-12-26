@@ -236,7 +236,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       report.ret = Platform_SendOrder(send, last_res);
       report.raw_retcode = report.ret.last_error;
 
-      if(report.ret.code == RC_OK || report.ret.code != RC_RETRYABLE)
+      if(report.ret.code == RC_OK)
          break;
 
       // Ambiguous send (TIMEOUT/CONNECTION/0): NEVER re-submit a 2nd risk-adding order.
@@ -253,6 +253,9 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
             had_ambiguous_send = false;
          break;
         }
+
+      if(report.ret.code != RC_RETRYABLE)
+         break;
 
       // Definitive retryable rejection (e.g. REQUOTE/PRICE_CHANGED/BUSY): delay & check defensively before retry.
       Exec_RetryDelay(attempt, pol.retry_backoff_ms);
@@ -331,33 +334,32 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
       Exec_RecordEntrySlippage(is_long, sent_expected_px, mkt.meta, pol.distance_unit, report, slip_recorded);
 
    Exec_MarkDirty();
+   report.partial_fill = last_res.partial_fill;
+
+   if(is_pending || (!has_bracket && !last_res.bracket_deferred))
+     {
+      report.bracket_status = BRK_NONE;
+     }
+   else if(!defer_bracket && !last_res.bracket_deferred)
+     {
+      report.bracket_status = BRK_OK;
+     }
+   else
+     {
+      Exec_PollPostFillAndBracket(pol, req, is_long, has_bracket, norm_sl, norm_tp,
+                                  sent_expected_px, recovered_net_add, mkt,
+                                  pre_tickets, pre_keys, pre_volumes, pre_count, report, slip_recorded);
+     }
+
    const double logged_vol = (report.volume_filled > 0.0 ? report.volume_filled : req.lots);
    Kernel_Log("ORDER_SUBMIT", StringFormat("sym=%s side=%s lots=%.2f exp=%.5f price=%.5f slip=%.2f order=%llu deal=%llu pos=%llu partial=%d",
               req.sig.symbol, (is_long ? "LONG" : "SHORT"), logged_vol,
               report.expected_price, report.price_filled, report.slippage_units,
               report.order_ticket, report.deal_ticket, report.position_ticket,
               (last_res.partial_fill ? 1 : 0)));
-
-   report.partial_fill = last_res.partial_fill;
    if(last_res.partial_fill)
       Kernel_Log("ORDER_PARTIAL_FILL", StringFormat("sym=%s req=%.2f filled=%.2f",
                  req.sig.symbol, req.lots, report.volume_filled));
-
-   if(is_pending || (!has_bracket && !last_res.bracket_deferred))
-     {
-      report.bracket_status = BRK_NONE;
-      return(report);
-     }
-
-   if(!defer_bracket && !last_res.bracket_deferred)
-     {
-      report.bracket_status = BRK_OK;
-      return(report);
-     }
-
-   Exec_PollPostFillAndBracket(pol, req, is_long, has_bracket, norm_sl, norm_tp,
-                               sent_expected_px, recovered_net_add, mkt,
-                               pre_tickets, pre_keys, report, slip_recorded);
    return(report);
   }
 

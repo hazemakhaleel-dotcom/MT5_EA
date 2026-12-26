@@ -31,6 +31,7 @@ static int           g_kernel_seen_deal_head      = 0;
 static EntrySignal   g_kernel_retry_signals[];
 static datetime      g_kernel_retry_bar           = 0;
 static int           g_kernel_retry_count         = 0;
+static datetime      g_kernel_retry_not_before    = 0;
 static bool          g_kernel_state_corrupt       = false;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
@@ -96,20 +97,22 @@ inline void Kernel_MergeSignal(EntrySignal &signals[], int &sig_count, const Ent
    sig_count++;
   }
 
-inline void Kernel_QueueRetrySignal(const EntrySignal &sig, const datetime bar_time)
+inline void Kernel_QueueRetrySignal(const EntrySignal &sig, const datetime bar_time, const datetime now = 0)
   {
    if(bar_time <= 0)
       return;
    if(g_kernel_retry_bar != bar_time)
      {
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar   = bar_time;
-      g_kernel_retry_count = 0;
+      g_kernel_retry_bar        = bar_time;
+      g_kernel_retry_count      = 0;
+      g_kernel_retry_not_before = 0;
      }
    if(g_kernel_retry_count >= 3)
       return;
    int rq = ArraySize(g_kernel_retry_signals);
    Kernel_MergeSignal(g_kernel_retry_signals, rq, sig);
+   g_kernel_retry_not_before = (now > 0 ? now + 2 : 0);
   }
 
 inline void Kernel_TriggerKill(const string reason)
@@ -166,6 +169,14 @@ inline void Kernel_ResetTotalDD(const string reason = "MANUAL")
    Kernel_SaveState(true);
   }
 
+inline void Kernel_ResetDailyDD(const string reason = "MANUAL")
+  {
+   State_ResetDailyDD();
+   Logger_SetTime(Platform_GetServerTime());
+   Kernel_Log("DAILY_DD_RESET", StringFormat("reason=%s", reason));
+   Kernel_SaveState(true);
+  }
+
 inline void Kernel_TogglePause(const bool paused, const string reason = "")
   {
    State_SetPause(paused, reason);
@@ -186,8 +197,8 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    const ulong    seed   = (now > 0 ? (ulong)now : Platform_GetTickCountMs());
    const string   run_id = StringFormat("R%llu", seed);
 
-   Logger_SetTime(now);
    Logger_Init(run_id, g_kernel_cfg.log_to_file);
+   Logger_SetTime(now);
 
    g_kernel_ctx.Reset();
    g_kernel_ctx.symbol    = (g_kernel_cfg.symbol != "" ? g_kernel_cfg.symbol : Platform_GetDefaultSymbol());
@@ -206,6 +217,7 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    ArrayResize(g_kernel_retry_signals, 0);
    g_kernel_retry_bar           = 0;
    g_kernel_retry_count         = 0;
+   g_kernel_retry_not_before    = 0;
    g_kernel_state_corrupt       = false;
 
    Market_Configure(g_kernel_cfg.market_cfg);
@@ -315,6 +327,25 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       Market_ClearCache();
      }
 
+   if(g_kernel_cfg.persist_state && connected && Kernel_NeedsAccountStateReload())
+     {
+      const StateLoadStatus rl_st = Kernel_LoadState(server_now);
+      if(rl_st == SLS_CORRUPT)
+        {
+         g_kernel_state_corrupt = true;
+         State_SetKill(true, "STATE_CORRUPT_QUARANTINED");
+         Kernel_Log("KILL_ON", "reason=STATE_CORRUPT_QUARANTINED");
+        }
+      else
+        {
+         if(g_kernel_cfg.start_paused && !State_IsPaused())
+            State_SetPause(true, "INPUT_START_PAUSED");
+         if(g_kernel_cfg.start_kill && !State_IsKillActive())
+            State_SetKill(true, "INPUT_START_KILL");
+         Exec_MarkDirty();
+        }
+     }
+
    if(!Platform_IsTradeAllowed())
       State_AddHealth(HF_TradeDisabled);
    else
@@ -353,9 +384,9 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    else if(snap_ok)
       State_ClearHealth(HF_SpreadTooWide);
 
-   if(snap_ok && mkt.contract_expiring)
+   if(mkt.meta.point > 0.0 && mkt.contract_expiring)
       State_AddHealth(HF_ContractExpiring);
-   else if(snap_ok)
+   else if(mkt.meta.point > 0.0)
       State_ClearHealth(HF_ContractExpiring);
 
    g_kernel_ctx.now = (mkt.time > 0 ? mkt.time : server_now);
@@ -447,15 +478,18 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    if(cur_bar_time != g_kernel_retry_bar)
      {
       ArrayResize(g_kernel_retry_signals, 0);
-      g_kernel_retry_bar   = 0;
-      g_kernel_retry_count = 0;
+      g_kernel_retry_bar        = 0;
+      g_kernel_retry_count      = 0;
+      g_kernel_retry_not_before = 0;
      }
 
    const bool bar_blocked =
       (cur_bar_time > 0 && cur_bar_time == g_kernel_no_reentry_bar) ||
       (g_kernel_cfg.entry_on_new_bar_only && (cur_bar_time <= 0 || cur_bar_time == g_kernel_last_entry_bar));
 
-   const bool has_retry = (ArraySize(g_kernel_retry_signals) > 0 && cur_bar_time > 0 && cur_bar_time == g_kernel_retry_bar);
+   const bool has_retry = (ArraySize(g_kernel_retry_signals) > 0 && cur_bar_time > 0 &&
+                           cur_bar_time == g_kernel_retry_bar &&
+                           (server_now <= 0 || server_now >= g_kernel_retry_not_before));
    if(bar_blocked && !pm_res.reverse_requested && !has_retry)
       return(true);
 
@@ -480,10 +514,11 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
         }
      }
 
-   // Merge same-bar queued retry signals, refreshing market entry/SL/TP to live quotes.
+   // Merge same-bar queued retry signals, dropping stale or SL-crossed signals before rebasing.
    if(has_retry)
      {
       g_kernel_retry_count++;
+      g_kernel_retry_not_before = 0;
       const int rq = ArraySize(g_kernel_retry_signals);
       for(int qi = 0; qi < rq; ++qi)
         {
@@ -494,6 +529,13 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
             const double sl_dist = (rs.sl_price > 0.0 ? MathAbs(rs.entry_price - rs.sl_price) : 0.0);
             const double tp_dist = (rs.tp_price > 0.0 ? MathAbs(rs.tp_price - rs.entry_price) : 0.0);
             const double live_px = TSB::NormalizePrice(r_long ? mkt.ask : mkt.bid, mkt.meta.tick_size, mkt.meta.digits);
+            const bool crossed_sl = (sl_dist > 0.0 && (r_long ? (rs.sl_price >= live_px) : (rs.sl_price <= live_px)));
+            if(crossed_sl || (sl_dist > 0.0 && MathAbs(live_px - rs.entry_price) > sl_dist))
+              {
+               Kernel_Log("RETRY_DROP_STALE", StringFormat("sym=%s tag=%s orig=%.5f live=%.5f",
+                          rs.symbol, rs.strategy_tag, rs.entry_price, live_px));
+               continue;
+              }
             rs.entry_price = live_px;
             if(sl_dist > 0.0)
                rs.sl_price = TSB::NormalizePrice(r_long ? (live_px - sl_dist) : (live_px + sl_dist), mkt.meta.tick_size, mkt.meta.digits);
@@ -515,6 +557,17 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                  signals[i].strength_0_100, signals[i].strategy_tag));
      }
 
+   // Re-read equity/margin after any close/cancel in this cycle so reversals size accurately and respect DD breaches.
+   if(pm_res.exits_executed > 0 || pm_res.cancels_executed > 0)
+     {
+      const bool acc_ok_post = Platform_GetAccountInfo(equity, balance, margin_free);
+      if(!acc_ok_post || !TSB::IsFinite(equity) || equity <= 0.0)
+         return(true);
+      State_UpdateAccount(equity, server_now);
+      if(State_IsKillActive() || State_HasHealth((uint)HF_DailyDDReached | (uint)HF_TotalDDReached))
+         return(true);
+     }
+
    RiskContext rc;
    Risk_Bootstrap(rc,
                   g_kernel_cfg.risk_per_trade_pct,
@@ -532,7 +585,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    const int intent_cnt = Risk_BuildIntents(rc, signals, magic_base, intents, risk_retry_signals);
    const int rr_cnt     = ArraySize(risk_retry_signals);
    for(int qi = 0; qi < rr_cnt; ++qi)
-      Kernel_QueueRetrySignal(risk_retry_signals[qi], cur_bar_time);
+      Kernel_QueueRetrySignal(risk_retry_signals[qi], cur_bar_time, server_now);
    if(intent_cnt <= 0)
       return(true);
 
@@ -674,7 +727,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       State_RecordExec(report.ret, report.bracket_status != BRK_FAILED);
       if(!report.unknown_outcome &&
          (report.ret.code == RC_RETRYABLE || report.ret.reason == RR_SpreadTooWide))
-         Kernel_QueueRetrySignal(approved[i].sig, cur_bar_time);
+         Kernel_QueueRetrySignal(approved[i].sig, cur_bar_time, server_now);
      }
 
    if(Exec_IsDirty())
@@ -712,6 +765,8 @@ inline bool Kernel_Timer()
 inline void Kernel_OnTradeEvent(const TradeEvent &ev)
   {
    if(!g_kernel_ctx.initialized)
+      return;
+   if(ev.symbol != "" && g_kernel_ctx.symbol != "" && ev.symbol != g_kernel_ctx.symbol)
       return;
 
    Logger_SetTime(Platform_GetServerTime());
