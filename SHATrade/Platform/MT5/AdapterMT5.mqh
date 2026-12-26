@@ -518,7 +518,7 @@ public:
       out.time  = tick.time;
       out.bid   = tick.bid;
       out.ask   = tick.ask;
-      out.last  = tick.last;
+      out.last  = (TSB::IsFinite(tick.last) && tick.last > 0.0 ? tick.last : 0.0);
       out.valid = true;
       return(true);
      }
@@ -938,6 +938,8 @@ public:
      {
       if(ticket == 0)
          return(RetMake(RC_FATAL, 0, "INVALID_TICKET"));
+      if(!TSB::IsFinite(sl) || sl < 0.0 || !TSB::IsFinite(tp) || tp < 0.0)
+         return(RetMake(RC_FATAL, 0, "INVALID_BRACKET_PRICE"));
       if(IsStopped())
          return(RetMake(RC_FATAL, 0, "TERMINAL_STOPPED"));
       if(!IsConnected())

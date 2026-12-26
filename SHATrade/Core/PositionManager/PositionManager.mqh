@@ -423,7 +423,11 @@ inline void PM_ExecuteForcedWithBackoff(const string symbol,
   {
    int idx = PM_FindForceBackoffIndex(symbol);
    if(idx >= 0 && clock_now > 0 && g_pm_fb_next[idx] > 0 && clock_now < g_pm_fb_next[idx])
-      return;
+     {
+      if(((long)g_pm_fb_next[idx] - (long)clock_now) <= 60)
+         return;
+      g_pm_fb_next[idx] = 0;
+     }
    const RetInfo fr = PM_ExecuteForcedExit(symbol, reason, note);
    if(Exec_HasOpenExposure(symbol))
      {

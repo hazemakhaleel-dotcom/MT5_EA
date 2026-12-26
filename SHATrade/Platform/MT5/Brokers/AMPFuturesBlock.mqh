@@ -134,6 +134,7 @@ struct AMPPendingTPRearm
    bool     pos_is_long;
    int      failures;
    datetime created_time;
+   ulong    created_ms;
    datetime not_before_ts;
    datetime last_try_time;
    ulong    last_try_ms;
@@ -141,6 +142,7 @@ struct AMPPendingTPRearm
    long     placed_day;
    bool     async_unconfirmed;
    int      async_rearm_count;
+   int      async_grace_ticks;
 
    void Reset()
      {
@@ -153,6 +155,7 @@ struct AMPPendingTPRearm
       pos_is_long        = true;
       failures           = 0;
       created_time       = 0;
+      created_ms         = 0;
       not_before_ts      = 0;
       last_try_time      = 0;
       last_try_ms        = 0;
@@ -160,6 +163,7 @@ struct AMPPendingTPRearm
       placed_day         = 0;
       async_unconfirmed  = false;
       async_rearm_count  = 0;
+      async_grace_ticks  = 0;
      }
   };
 
@@ -182,6 +186,80 @@ struct AMPReverseWatch
       ticks_seen     = 0;
      }
   };
+
+inline void AMP_ClearPersistedDisabledReverseHalt(const ulong magic_base,
+                                                  const string symbol_hint = "",
+                                                  const string instance_id_hint = "")
+  {
+   if(!StateStore_HasStore() || magic_base == 0)
+      return;
+   const string eff_sym = (symbol_hint != "" ? symbol_hint : "ALL");
+   const string key = ("AMP_TP_" + StateStore_MakeKey(eff_sym, magic_base, Platform_GetAccountIdentity(), instance_id_hint));
+   if(key == "" || !StateStore_Exists(key))
+      return;
+   string existing = "";
+   if(!StateStore_Load(key, existing) || existing == "")
+      return;
+   string lines[];
+   const int nl = StringSplit(existing, '\n', lines);
+   string crc_body = "";
+   string kept_records = "";
+   bool has_ver = false, has_crc = false, has_end = false, end_is_last = true, had_halt = false;
+   uint file_crc = 0;
+   for(int i = 0; i < nl; ++i)
+     {
+      string ln = lines[i];
+      StringReplace(ln, "\r", "");
+      if(ln == "")
+         continue;
+      if(has_end)
+        {
+         end_is_last = false;
+         break;
+        }
+      if(ln == "END=1")
+        {
+         has_end = true;
+         continue;
+        }
+      if(StringSubstr(ln, 0, 4) == "CRC=")
+        {
+         ulong fc_u = 0;
+         if(!TSB::ParseUlong(StringSubstr(ln, 4), fc_u))
+           {
+            has_crc = false;
+            break;
+           }
+         file_crc = (uint)fc_u;
+         has_crc = true;
+         continue;
+        }
+      crc_body += (ln + "\n");
+      if(ln == "V=1")
+        {
+         has_ver = true;
+         continue;
+        }
+      if(ln == "HALT=1")
+        {
+         had_halt = true;
+         continue;
+        }
+      if(StringSubstr(ln, 0, 2) == "A|" || StringSubstr(ln, 0, 2) == "P|")
+         kept_records += (ln + "\n");
+     }
+   if(!had_halt)
+      return;
+   if(!has_ver || !has_crc || !has_end || !end_is_last || TSB_FNV1a(crc_body) != file_crc)
+      return;
+   const string body = "V=1\n" + kept_records;
+   const uint crc = TSB_FNV1a(body);
+   const string payload = body + StringFormat("CRC=%u\nEND=1\n", crc);
+   if(!StateStore_Save(key, payload))
+      Kernel_Log("AMP_TP_STATE_SAVE_FAIL", StringFormat("key=%s op=CLEAR_DISABLED_HALT", key));
+   else
+      Kernel_Log("AMP_TP_DISABLED_HALT_CLEARED", StringFormat("key=%s", key));
+  }
 
 class CPlatformAdapterAMP : public CPlatformAdapterDecorator
   {
@@ -512,8 +590,8 @@ private:
       if(!has_ver || record_bad || !has_crc || !has_end || !end_is_last || TSB_FNV1a(crc_body) != expected_crc)
         {
          m_reverse_suspect_halt = true;
-         if(payload != "")
-            StateStore_Save(key + "_quarantine", payload);
+         if(payload != "" && !StateStore_Save(key + "_quarantine", payload))
+            Kernel_Log("AMP_TP_QUARANTINE_SAVE_FAIL", StringFormat("key=%s op=LOAD", key));
          Kernel_Log("AMP_TP_STATE_CORRUPT", StringFormat("key=%s ver=%d crc=%d end=%d halt=1",
                     key, (has_ver ? 1 : 0), (has_crc ? 1 : 0), (end_is_last ? 1 : 0)));
          return;
@@ -1259,16 +1337,27 @@ public:
       const ulong tp_key      = (found_pos ? TSB::PositionKey(pos) : ticket);
       const ulong live_ticket = (found_pos ? pos.ticket : ticket);
       const ulong owner_magic = (found_pos ? pos.magic : 0);
+      // V467-12: Confirmed absent position must not call inner ModifyPosition; sweep any orphan TP and return RR_PositionClosed.
+      if(!found_pos)
+        {
+         bool dummy = false;
+         const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, dummy, "");
+         if(!AMP_IsCancelConfirmed(cr))
+            return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+         ClearPendingTP(tp_key, live_ticket);
+         ClearActiveTP(tp_key, live_ticket);
+         return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
+        }
       bool sl_modified = false;
       RetInfo r = RetMakeReason(RC_SKIPPED, 0, RR_NoChanges, "NO_CHANGES");
 
-      if(!found_pos || MathAbs(pos.sl - sl) > 1e-9 || MathAbs(pos.tp) > 1e-9)
+      if(MathAbs(pos.sl - sl) > 1e-9 || MathAbs(pos.tp) > 1e-9)
         {
          r = m_inner.ModifyPosition(live_ticket, sl, 0.0);
          if(r.code == RC_SKIPPED && (r.reason == RR_PositionClosed || r.last_error == 10036))
            {
             bool dummy = false;
-            const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, dummy, (found_pos ? pos.symbol : ""));
+            const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, dummy, pos.symbol);
             if(!AMP_IsCancelConfirmed(cr))
                return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
             ClearPendingTP(tp_key, live_ticket);
@@ -1284,18 +1373,22 @@ public:
         {
          // V466-04: Confirm resting TP cancel BEFORE wiping pending/active TP tracking.
          bool canceled = false;
-         const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, canceled, (found_pos ? pos.symbol : ""));
+         const RetInfo cr = CancelTPOrdersForKeys(tp_key, live_ticket, owner_magic, canceled, pos.symbol);
          if(!AMP_IsCancelConfirmed(cr))
-            return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+           {
+            RetInfo cerr = (cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+            if(sl_modified)
+               cerr.msg = "SL_OK_TP_FAIL:" + cerr.msg;
+            return(cerr);
+           }
          ClearPendingTP(tp_key, live_ticket);
          ClearActiveTP(tp_key, live_ticket);
-         if(sl_modified || canceled)
-            return(RetOk(sl_modified ? "OK" : "AMP_TP_UPDATED"));
+         if(sl_modified)
+            return(r.reason == RR_AcceptedAsync ? r : RetOk("OK"));
+         if(canceled)
+            return(RetOk("AMP_TP_UPDATED"));
          return(r);
         }
-
-      if(!found_pos)
-         return(RetMakeReason(RC_SKIPPED, 0, RR_PositionClosed, "POSITION_ALREADY_CLOSED"));
 
       const EntrySide expected_side = (pos.is_long ? ES_Short : ES_Long);
       OrderInfo orders[];
@@ -1336,7 +1429,12 @@ public:
               {
                const RetInfo cr = m_inner.CancelOrder(orders[i].ticket);
                if(!AMP_IsCancelConfirmed(cr))
-                  return(cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+                 {
+                  RetInfo cerr = (cr.reason == RR_AcceptedAsync ? RetMakeReason(RC_RETRYABLE, cr.last_error, RR_AcceptedAsync, "AMP_TP_CANCEL_ASYNC") : cr);
+                  if(sl_modified)
+                     cerr.msg = "SL_OK_TP_FAIL:" + cerr.msg;
+                  return(cerr);
+                 }
                if(cr.code == RC_SKIPPED)
                  {
                   if(CheckReverseAfterSkippedCancel(pos.symbol, tp_key, pos.is_long, pos.magic, orders[i].ticket, "MOD_REPLACE"))
@@ -1358,15 +1456,26 @@ public:
         }
       if(!match_exists)
         {
-         const RetInfo pr = PlaceRestingTP(pos.symbol, tp_key, pos.is_long, pos.volume, tp, pos.magic, FP_RETURN, true);
+         RetInfo pr = PlaceRestingTP(pos.symbol, tp_key, pos.is_long, pos.volume, tp, pos.magic, FP_RETURN, true);
          if(pr.code == RC_OK)
+           {
             ClearPendingTP(tp_key);
-         else if(pr.msg != "AMP_TP_REVERSE_SUSPECT" && pr.reason != RR_PositionClosed && pr.reason != RR_AmbiguousSend)
-            RecordPendingTP(tp_key, pos.symbol, tp, pos.magic, 0, 0, pos.is_long);
+            if(sl_modified && r.reason == RR_AcceptedAsync && pr.reason == RR_None)
+               pr.reason = RR_AcceptedAsync;
+           }
+         else
+           {
+            if(pr.msg != "AMP_TP_REVERSE_SUSPECT" && pr.reason != RR_PositionClosed && pr.reason != RR_AmbiguousSend)
+               RecordPendingTP(tp_key, pos.symbol, tp, pos.magic, 0, 0, pos.is_long);
+            if(sl_modified)
+               pr.msg = "SL_OK_TP_FAIL:" + pr.msg;
+           }
          return(pr);
         }
-      if(sl_modified || canceled_any)
-         return(RetOk(sl_modified ? "OK" : "AMP_TP_UPDATED"));
+      if(sl_modified)
+         return(r.reason == RR_AcceptedAsync ? r : RetOk("OK"));
+      if(canceled_any)
+         return(RetOk("AMP_TP_UPDATED"));
       return(r);
      }
 
@@ -1421,7 +1530,7 @@ public:
             Kernel_Log("AMP_TP_CANCEL_DEFERRED", StringFormat("ticket=%llu reason=POS_READ_FAILED", close_ticket));
            }
         }
-      const RetInfo close_ret = m_inner.ClosePosition(close_ticket, deviation_pts);
+      RetInfo close_ret = m_inner.ClosePosition(close_ticket, deviation_pts);
       if(m_cfg.enabled && m_cfg.use_resting_limit_tp)
         {
          const bool already_gone = (close_ret.reason == RR_PositionClosed);
@@ -1435,6 +1544,10 @@ public:
               {
                ClearPendingTP(pos_key, close_ticket);
                ClearActiveTP(pos_key, close_ticket);
+              }
+            else if(still_live)
+              {
+               Kernel_Log("AMP_CLOSE_STILL_LIVE_CONTRADICTION", StringFormat("sym=%s ticket=%llu key=%llu", pos_sym, close_ticket, pos_key));
               }
            }
          else if(close_ret.code == RC_OK && !async_close)
@@ -1477,8 +1590,12 @@ public:
          bool dummy2 = false;
          const RetInfo cr2 = CancelTPOrdersForKeys(pos_key, close_ticket, owner_magic, dummy2, pos_sym);
          if(!AMP_IsCancelConfirmed(cr2))
+           {
             Kernel_Log("AMP_TP_ORPHAN_ALERT", StringFormat("ticket=%llu rc=%s msg=%s",
                        close_ticket, TSB::RCToString(cr2.code), cr2.msg));
+            if(close_ret.code == RC_OK)
+               close_ret.msg = "CLOSED_TP_ORPHAN_PENDING";
+           }
         }
       return(close_ret);
      }
@@ -1612,8 +1729,31 @@ public:
       if(was_halted)
          Kernel_Log("AMP_TP_REVERSE_HALT_CLEARED", "reason=operator_reset");
       m_reverse_suspect_halt = false;
-      if(was_halted)
-         SaveTPState();
+      // V467-02/03/11: Reset timers/failure counters on retained pending TPs so operator recovery gives a fresh re-arm window.
+      m_late_disabled_reverse_suspect = false;
+      const datetime reset_now = (HasInner() ? m_inner.GetServerTime() : 0);
+      const ulong    reset_ms  = (HasInner() ? m_inner.GetTickCountMs() : 0);
+      bool reset_any = false;
+      for(int i = 0; i < ArraySize(m_pending_tp); ++i)
+        {
+         m_pending_tp[i].failures          = 0;
+         m_pending_tp[i].last_try_time     = 0;
+         m_pending_tp[i].last_try_ms       = 0;
+         m_pending_tp[i].created_time      = reset_now;
+         m_pending_tp[i].created_ms        = reset_ms;
+         m_pending_tp[i].async_rearm_count = 0;
+         m_pending_tp[i].async_grace_ticks = 0;
+         reset_any = true;
+        }
+      if(m_cfg.enabled && m_cfg.use_resting_limit_tp)
+        {
+         if(was_halted || reset_any)
+            SaveTPState();
+        }
+      else if(m_cfg.magic_base > 0)
+        {
+         AMP_ClearPersistedDisabledReverseHalt(m_cfg.magic_base, m_cfg.symbol, m_cfg.instance_id);
+        }
      }
 
    void ClearBrokerHalt()
@@ -1711,19 +1851,22 @@ public:
         {
          bool sweep_due = true;
          const datetime sw_now = m_inner.GetServerTime();
-         if(sw_now > 0)
+         const ulong    sw_ms  = m_inner.GetTickCountMs();
+         const bool     sw_adv = (sw_now > 0 && m_deinit_sweep_last_try > 0 && sw_now > m_deinit_sweep_last_try);
+         if(sw_adv)
            {
-            if(m_deinit_sweep_last_try > 0 && sw_now >= m_deinit_sweep_last_try && (sw_now - m_deinit_sweep_last_try) < 5)
+            if((sw_now - m_deinit_sweep_last_try) < 5)
                sweep_due = false;
-            else
-               m_deinit_sweep_last_try = sw_now;
            }
-         else
+         else if(m_deinit_sweep_last_ms > 0 && sw_ms >= m_deinit_sweep_last_ms && (sw_ms - m_deinit_sweep_last_ms) < 5000)
            {
-            const ulong sw_ms = m_inner.GetTickCountMs();
-            if(m_deinit_sweep_last_ms > 0 && sw_ms >= m_deinit_sweep_last_ms && (sw_ms - m_deinit_sweep_last_ms) < 5000)
-               sweep_due = false;
-            else
+            sweep_due = false;
+           }
+         if(sweep_due)
+           {
+            if(sw_now > 0)
+               m_deinit_sweep_last_try = sw_now;
+            if(sw_ms > 0)
                m_deinit_sweep_last_ms = sw_ms;
            }
          const ulong smag = (m_deinit_sweep_magic > 0 ? m_deinit_sweep_magic : magic_base);
@@ -1808,15 +1951,11 @@ public:
                      break;
                     }
                  }
-               if(m_reverse_watch[wi].expires_at == 0)
-                 {
-                  if(now_w > 0)
-                     m_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
-                  else
-                     m_reverse_watch[wi].ticks_seen++;
-                 }
+               m_reverse_watch[wi].ticks_seen++;
+               if(m_reverse_watch[wi].expires_at == 0 && now_w > 0)
+                  m_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
                const bool expired_w = ((m_reverse_watch[wi].expires_at > 0 && now_w > 0 && now_w >= m_reverse_watch[wi].expires_at) ||
-                                       (m_reverse_watch[wi].expires_at == 0 && m_reverse_watch[wi].ticks_seen >= 30));
+                                       m_reverse_watch[wi].ticks_seen >= 30);
                if(detected || expired_w)
                  {
                   const int wn = ArraySize(m_reverse_watch);
@@ -1861,15 +2000,11 @@ public:
                   break;
                  }
               }
-            if(m_reverse_watch[wi].expires_at == 0)
-              {
-               if(now_w > 0)
-                  m_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
-               else
-                  m_reverse_watch[wi].ticks_seen++;
-              }
+            m_reverse_watch[wi].ticks_seen++;
+            if(m_reverse_watch[wi].expires_at == 0 && now_w > 0)
+               m_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
             const bool expired_w = ((m_reverse_watch[wi].expires_at > 0 && now_w > 0 && now_w >= m_reverse_watch[wi].expires_at) ||
-                                    (m_reverse_watch[wi].expires_at == 0 && m_reverse_watch[wi].ticks_seen >= 30));
+                                    m_reverse_watch[wi].ticks_seen >= 30);
             if(detected || expired_w)
               {
                const int wn = ArraySize(m_reverse_watch);
@@ -1953,7 +2088,7 @@ public:
               }
             else if(owned_ord && CanMutateSymbol(orders[i].symbol))
               {
-               if(side_ok && !suppress_new_tp_mutations)
+               if(side_ok && !suppress_new_tp_mutations && !m_reverse_suspect_halt)
                  {
                   TickInfo tick;
                   const bool tick_ok = m_inner.GetTick(out[match_idx].symbol, tick) && tick.valid;
@@ -2156,32 +2291,50 @@ public:
                   unres_changed = true;
                  }
               }
-            else if(m_pending_tp[j].created_time <= 0 && unres_now > 0)
+            else
               {
-               m_pending_tp[j].created_time = unres_now;
-               unres_changed = true;
-              }
-            else if(m_pending_tp[j].created_time > 0 && unres_now > m_pending_tp[j].created_time &&
-                    ((long)unres_now - (long)m_pending_tp[j].created_time) >= 120)
-              {
-               // V466-14: Fail closed if an owned live position exists on (symbol, magic) when unresolved TP expires.
-               bool has_live_owned = false;
-               for(int p = 0; p < np; ++p)
+               const ulong unres_ms = m_inner.GetTickCountMs();
+               if(m_pending_tp[j].created_time <= 0 && unres_now > 0)
                  {
-                  if(out[p].symbol == m_pending_tp[j].symbol &&
-                     (m_pending_tp[j].magic == 0 || out[p].magic == m_pending_tp[j].magic))
-                    { has_live_owned = true; break; }
+                  m_pending_tp[j].created_time = unres_now;
+                  unres_changed = true;
                  }
-               if(has_live_owned)
-                  SetReverseSuspectHalt();
-               Kernel_Log("AMP_TP_UNRESOLVED_EXPIRED", StringFormat("sym=%s magic=%llu tp=%.5f halt=%d",
-                            m_pending_tp[j].symbol, m_pending_tp[j].magic, m_pending_tp[j].tp_price,
-                            (has_live_owned ? 1 : 0)));
-               const int n_p = ArraySize(m_pending_tp);
-               for(int k = j + 1; k < n_p; ++k)
-                  m_pending_tp[k - 1] = m_pending_tp[k];
-               ArrayResize(m_pending_tp, n_p - 1);
-               unres_changed = true;
+               if(m_pending_tp[j].created_ms == 0 && unres_ms > 0)
+                  m_pending_tp[j].created_ms = unres_ms;
+               const bool unres_clk_adv = (m_pending_tp[j].created_time > 0 && unres_now > m_pending_tp[j].created_time);
+               const bool unres_expired = ((unres_clk_adv && ((long)unres_now - (long)m_pending_tp[j].created_time) >= 120) ||
+                                           (!unres_clk_adv && m_pending_tp[j].created_ms > 0 && unres_ms >= m_pending_tp[j].created_ms &&
+                                            (unres_ms - m_pending_tp[j].created_ms) >= 120000));
+               if(unres_expired)
+                 {
+                  // V466-14: Fail closed if an owned live position exists on (symbol, magic) when unresolved TP expires.
+                  bool has_live_owned = false;
+                  for(int p = 0; p < np; ++p)
+                    {
+                     if(out[p].symbol == m_pending_tp[j].symbol &&
+                        (m_pending_tp[j].magic == 0 || out[p].magic == m_pending_tp[j].magic))
+                       { has_live_owned = true; break; }
+                    }
+                  if(has_live_owned)
+                    {
+                     // V467-02: Halt fail-closed while retaining m_pending_tp[j] so clearing halt preserves TP intent.
+                     const bool was_halted = m_reverse_suspect_halt;
+                     SetReverseSuspectHalt();
+                     if(!was_halted)
+                        Kernel_Log("AMP_TP_UNRESOLVED_EXPIRED", StringFormat("sym=%s magic=%llu tp=%.5f halt=1 retained=1",
+                                     m_pending_tp[j].symbol, m_pending_tp[j].magic, m_pending_tp[j].tp_price));
+                    }
+                  else
+                    {
+                     Kernel_Log("AMP_TP_UNRESOLVED_EXPIRED", StringFormat("sym=%s magic=%llu tp=%.5f halt=0",
+                                  m_pending_tp[j].symbol, m_pending_tp[j].magic, m_pending_tp[j].tp_price));
+                     const int n_p = ArraySize(m_pending_tp);
+                     for(int k = j + 1; k < n_p; ++k)
+                        m_pending_tp[k - 1] = m_pending_tp[k];
+                     ArrayResize(m_pending_tp, n_p - 1);
+                     unres_changed = true;
+                    }
+                 }
               }
            }
          if(unres_changed)
@@ -2248,6 +2401,8 @@ public:
             else if(!tp_matched[open_idx])
               {
                const long cur_day = CurrentServerDay();
+               if(cur_day <= 0)
+                  continue;
                const bool day_rolled = (m_active_tp[j].placed_day > 0 && cur_day > m_active_tp[j].placed_day);
                if(m_active_tp[j].placed_day > 0 && cur_day > 0 && !day_rolled)
                  {
@@ -2255,17 +2410,25 @@ public:
                   // treat its same-day absence as an async broker rejection and re-arm rather than manual cancellation.
                   if(m_active_tp[j].async_unconfirmed)
                     {
-                     // Grace window: allow 3s for broker propagation before treating missing async TP as rejected.
+                     // Grace window: allow 3s (or 3 polls on frozen/backward clock) for broker propagation before treating missing async TP as rejected.
                      const datetime now_u = m_inner.GetServerTime();
-                     if(m_active_tp[j].created_time > 0 && now_u > 0 && now_u >= m_active_tp[j].created_time &&
-                        ((long)now_u - (long)m_active_tp[j].created_time) < 3)
+                     m_active_tp[j].async_grace_ticks++;
+                     const bool clk_adv_u = (m_active_tp[j].created_time > 0 && now_u > m_active_tp[j].created_time);
+                     if((clk_adv_u && ((long)now_u - (long)m_active_tp[j].created_time) < 3) ||
+                        (!clk_adv_u && m_active_tp[j].async_grace_ticks < 3))
                         continue;
                      if(m_active_tp[j].async_rearm_count >= 3)
                        {
+                        // V467-03: Halt fail-closed and preserve TP intent in m_pending_tp before clearing active tracking.
+                        const ulong  ex_k = m_active_tp[j].pos_key;
+                        const string ex_s = m_active_tp[j].symbol;
+                        const double ex_t = m_active_tp[j].tp_price;
+                        const ulong  ex_m = m_active_tp[j].magic;
                         SetReverseSuspectHalt();
-                        Kernel_Log("AMP_TP_ASYNC_REARM_EXHAUSTED", StringFormat("sym=%s key=%llu tp=%.5f halt=1",
-                                     m_active_tp[j].symbol, m_active_tp[j].pos_key, m_active_tp[j].tp_price));
-                        ClearActiveTP(m_active_tp[j].pos_key);
+                        Kernel_Log("AMP_TP_ASYNC_REARM_EXHAUSTED", StringFormat("sym=%s key=%llu tp=%.5f halt=1 retained=1",
+                                     ex_s, ex_k, ex_t));
+                        RecordPendingTP(ex_k, ex_s, ex_t, ex_m, 0, 0, out[open_idx].is_long);
+                        ClearActiveTP(ex_k);
                         continue;
                        }
                      const ulong  ak = m_active_tp[j].pos_key;
@@ -2309,7 +2472,7 @@ public:
            }
         }
 
-      if(!suppress_new_tp_mutations && magic_base > 0 && ArraySize(m_pending_tp) > 0)
+      if(!suppress_new_tp_mutations && !m_reverse_suspect_halt && magic_base > 0 && ArraySize(m_pending_tp) > 0)
         {
          const datetime now_t  = m_inner.GetServerTime();
          const ulong    now_ms = m_inner.GetTickCountMs();
@@ -2337,17 +2500,20 @@ public:
                                       ((long)now_t - (long)m_pending_tp[pidx].created_time) >= 3600);
             if(m_pending_tp[pidx].failures >= 30 || age_expired)
               {
-               Kernel_Log("AMP_TP_REARM_GAVE_UP", StringFormat("sym=%s key=%llu fails=%d age_exp=%d",
-                            out[p].symbol, live_key, m_pending_tp[pidx].failures, (age_expired ? 1 : 0)));
-               ClearPendingTP(live_key);
+               // V467-11: Fail closed into halt while retaining pending TP intent for operator recovery.
+               const bool was_halted = m_reverse_suspect_halt;
+               SetReverseSuspectHalt();
+               if(!was_halted)
+                  Kernel_Log("AMP_TP_REARM_GAVE_UP", StringFormat("sym=%s key=%llu fails=%d age_exp=%d halt=1 retained=1",
+                               out[p].symbol, live_key, m_pending_tp[pidx].failures, (age_expired ? 1 : 0)));
                continue;
               }
             const int  shift_f  = (m_pending_tp[pidx].failures > 5 ? 5 : m_pending_tp[pidx].failures);
             const long backoff_s = (long)MathMin(60.0, (double)(2 << shift_f));
-            const bool cool_sec = (m_pending_tp[pidx].last_try_time > 0 && now_t > 0 &&
-                                   now_t >= m_pending_tp[pidx].last_try_time &&
+            const bool clock_adv = (m_pending_tp[pidx].last_try_time > 0 && now_t > m_pending_tp[pidx].last_try_time);
+            const bool cool_sec = (clock_adv &&
                                    ((long)now_t - (long)m_pending_tp[pidx].last_try_time) < backoff_s);
-            const bool cool_ms  = (now_t <= 0 && m_pending_tp[pidx].last_try_ms > 0 &&
+            const bool cool_ms  = (!clock_adv && m_pending_tp[pidx].last_try_ms > 0 &&
                                    now_ms >= m_pending_tp[pidx].last_try_ms &&
                                    (now_ms - m_pending_tp[pidx].last_try_ms) < (ulong)(backoff_s * 1000));
             if(cool_sec || cool_ms)
@@ -2482,10 +2648,16 @@ public:
             continue;
            }
          string cols[];
-         if(StringSplit(line, '|', cols) >= 7 && cols[0] == "A")
+         const int nc = StringSplit(line, '|', cols);
+         if(nc >= 7 && nc <= 10 && cols[0] == "A")
            {
-            ulong pk = 0, ot = 0;
-            if(TSB::ParseUlong(cols[1], pk) && TSB::ParseUlong(cols[2], ot) && pk > 0 && ot > 0)
+            ulong pk = 0, ot = 0, mg = 0;
+            double tp_px = 0.0;
+            const bool sym_ok = (cols[3] != "" && (eff_sym == "ALL" || cols[3] == eff_sym));
+            if(sym_ok &&
+               TSB::ParseUlong(cols[1], pk) && TSB::ParseUlong(cols[2], ot) && pk > 0 && ot > 0 &&
+               TSB::ParseDouble(cols[4], tp_px) && tp_px > 0.0 &&
+               TSB::ParseUlong(cols[5], mg) && TSB::IsOwnedMagic(mg, magic_base))
               {
                const int sz = ArraySize(tmp_t);
                ArrayResize(tmp_t, sz + 1);
@@ -2593,15 +2765,11 @@ inline void AMP_PollDisabledReverseWatch()
             break;
            }
         }
-      if(g_amp_disabled_reverse_watch[wi].expires_at == 0)
-        {
-         if(now_w > 0)
-            g_amp_disabled_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
-         else
-            g_amp_disabled_reverse_watch[wi].ticks_seen++;
-        }
+      g_amp_disabled_reverse_watch[wi].ticks_seen++;
+      if(g_amp_disabled_reverse_watch[wi].expires_at == 0 && now_w > 0)
+         g_amp_disabled_reverse_watch[wi].expires_at = (datetime)(now_w + 15);
       const bool expired_w = ((g_amp_disabled_reverse_watch[wi].expires_at > 0 && now_w > 0 && now_w >= g_amp_disabled_reverse_watch[wi].expires_at) ||
-                              (g_amp_disabled_reverse_watch[wi].expires_at == 0 && g_amp_disabled_reverse_watch[wi].ticks_seen >= 30));
+                              g_amp_disabled_reverse_watch[wi].ticks_seen >= 30);
       if(detected || expired_w)
         {
          const int wn = ArraySize(g_amp_disabled_reverse_watch);
@@ -2682,10 +2850,15 @@ inline void AMP_PersistDisabledReverseHalt(const ulong magic_base,
             body += kept_records;
          else
            {
-            StateStore_Save(key + "_quarantine", existing);
+            if(!StateStore_Save(key + "_quarantine", existing))
+               Kernel_Log("AMP_TP_QUARANTINE_SAVE_FAIL", StringFormat("key=%s op=DISABLED_HALT", key));
             Kernel_Log("AMP_TP_STATE_CORRUPT", StringFormat("key=%s op=DISABLED_HALT ver=%d crc=%d end=%d",
                        key, (has_ver ? 1 : 0), (has_crc ? 1 : 0), (end_is_last ? 1 : 0)));
            }
+        }
+      else
+        {
+         Kernel_Log("AMP_TP_STATE_CORRUPT", StringFormat("key=%s op=DISABLED_HALT io_fail=1", key));
         }
      }
    const uint crc = TSB_FNV1a(body);
@@ -2854,22 +3027,23 @@ inline void AMP_RetryDisabledOrphanSweepIfPending()
    AMP_PollDisabledReverseWatch();
    if(!g_amp_disabled_sweep_pending || g_amp_disabled_sweep_magic == 0)
       return;
-   const datetime now_t = Platform_GetServerTime();
+   const datetime now_t  = Platform_GetServerTime();
+   const ulong    now_ms = Platform_GetTickCountMs();
+   const bool     t_adv  = (now_t > 0 && g_amp_disabled_sweep_last_try > 0 && now_t > g_amp_disabled_sweep_last_try);
+   if(t_adv)
+     {
+      if((now_t - g_amp_disabled_sweep_last_try) < 5)
+         return;
+     }
+   else if(g_amp_disabled_sweep_last_ms > 0 && now_ms >= g_amp_disabled_sweep_last_ms &&
+           (now_ms - g_amp_disabled_sweep_last_ms) < 5000)
+     {
+      return;
+     }
    if(now_t > 0)
-     {
-      if(g_amp_disabled_sweep_last_try > 0 && now_t >= g_amp_disabled_sweep_last_try &&
-         (now_t - g_amp_disabled_sweep_last_try) < 5)
-         return;
       g_amp_disabled_sweep_last_try = now_t;
-     }
-   else
-     {
-      const ulong now_ms = Platform_GetTickCountMs();
-      if(g_amp_disabled_sweep_last_ms > 0 && now_ms >= g_amp_disabled_sweep_last_ms &&
-         (now_ms - g_amp_disabled_sweep_last_ms) < 5000)
-         return;
+   if(now_ms > 0)
       g_amp_disabled_sweep_last_ms = now_ms;
-     }
    AMP_SweepOrphanRestingTPsIfDisabled(g_amp_disabled_sweep_magic, g_amp_disabled_sweep_sym, g_amp_disabled_sweep_inst);
   }
 

@@ -57,12 +57,12 @@ inline ulong Kernel_MagicBase()
    return(TSB::MagicBase(g_kernel_cfg.magic_base));
   }
 
-inline void Kernel_SaveState(const bool force = false)
+inline bool Kernel_SaveState(const bool force = false)
   {
    if(g_kernel_state_corrupt)
-      return;
-   Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
-                        force, g_kernel_last_entry_bar, g_kernel_no_reentry_bar, g_kernel_cfg.instance_id);
+      return(false);
+   return(Kernel_SaveStateImpl(g_kernel_cfg.persist_state, g_kernel_ctx.symbol, Kernel_MagicBase(),
+                               force, g_kernel_last_entry_bar, g_kernel_no_reentry_bar, g_kernel_cfg.instance_id));
   }
 
 inline StateLoadStatus Kernel_LoadState(const datetime now)
@@ -211,8 +211,10 @@ inline bool Kernel_CommitRecoveryNonce(const string nonce)
    if(nonce == "" || g_kernel_state_corrupt)
       return(false);
    Kernel_SetLastRecoveryNonce(nonce);
-   Kernel_SaveState(true);
-   return(true);
+   const bool saved = Kernel_SaveState(true);
+   if(!saved)
+      Kernel_Log("RECOVERY_NONCE_SAVE_FAIL", StringFormat("nonce=%s", nonce));
+   return(saved);
   }
 
 inline void Kernel_TogglePause(const bool paused, const string reason = "")

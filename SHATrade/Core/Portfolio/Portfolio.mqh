@@ -207,6 +207,11 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
         }
      }
    const double max_risk_usd   = (risk_cap_on ? (ps.account_equity * (ps.max_total_open_risk_pct * 0.01)) : 0.0);
+   if(risk_cap_on && (!TSB::IsFinite(max_risk_usd) || max_risk_usd <= 0.0))
+     {
+      Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=INVALID_RISK_CAP", n, n));
+      return(0);
+     }
    double running_risk         = MathMax(0.0, ps.open_risk_amount);
 
    ArrayResize(approved, n);

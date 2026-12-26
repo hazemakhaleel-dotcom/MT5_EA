@@ -234,7 +234,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
       const bool poll_ok = Platform_GetOpenPositionsChecked(req.sig.symbol, 0, false, open_pos, found);
       if(!poll_ok)
         {
-         if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+         const ulong now_ms = Platform_GetTickCountMs();
+         const ulong elapsed_ms = (now_ms >= start_ms ? (now_ms - start_ms) : 0);
+         if(poll_ms == 0 || elapsed_ms >= poll_ms)
             break;
          Platform_SleepMs(200);
          continue;
@@ -410,7 +412,9 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
          pos_verified = false;
         }
 
-      if(poll_ms == 0 || (Platform_GetTickCountMs() - start_ms) >= poll_ms)
+      const ulong now_ms = Platform_GetTickCountMs();
+      const ulong elapsed_ms = (now_ms >= start_ms ? (now_ms - start_ms) : 0);
+      if(poll_ms == 0 || elapsed_ms >= poll_ms)
          break;
       Platform_SleepMs(200);
      }
@@ -423,7 +427,7 @@ inline void Exec_PollPostFillAndBracket(const ExecPolicy &pol,
    else if(pos_verified)
      {
       report.bracket_status = BRK_DEFERRED;
-      Exec_MarkBracketDeferred(pos_ticket, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp, pos_id);
+      Exec_MarkBracketDeferred(pos_ticket, req.sig.symbol, norm_sl, norm_tp, matched_sl, matched_tp, pos_id, req.magic, is_long);
       Kernel_Log("BRACKET_DEFERRED", StringFormat("sym=%s ticket=%llu sl=%.5f tp=%.5f",
                  req.sig.symbol, pos_key, norm_sl, norm_tp));
      }

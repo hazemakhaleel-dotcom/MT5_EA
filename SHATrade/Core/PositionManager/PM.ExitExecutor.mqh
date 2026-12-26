@@ -20,6 +20,7 @@ static ulong      g_pm_settle_win_ms[16];
 static ulong      g_pm_pending_rev_key[8];
 static string     g_pm_pending_rev_sym[8];
 static datetime   g_pm_pending_rev_time[8];
+static int        g_pm_pending_rev_ticks[8];
 static ExitAdvice g_pm_pending_rev_adv[8];
 
 inline void PM_ClearPendingReverseAt(const int idx)
@@ -28,7 +29,8 @@ inline void PM_ClearPendingReverseAt(const int idx)
       return;
    g_pm_pending_rev_key[idx]  = 0;
    g_pm_pending_rev_sym[idx]  = "";
-   g_pm_pending_rev_time[idx] = 0;
+   g_pm_pending_rev_time[idx]  = 0;
+   g_pm_pending_rev_ticks[idx] = 0;
    g_pm_pending_rev_adv[idx].Reset();
   }
 
@@ -64,8 +66,9 @@ inline void PM_QueuePendingReverse(const ulong pos_key, const string sym, const 
      }
    g_pm_pending_rev_key[slot]  = pos_key;
    g_pm_pending_rev_sym[slot]  = sym;
-   g_pm_pending_rev_time[slot] = t;
-   g_pm_pending_rev_adv[slot]  = adv;
+   g_pm_pending_rev_time[slot]  = t;
+   g_pm_pending_rev_ticks[slot] = 0;
+   g_pm_pending_rev_adv[slot]   = adv;
   }
 
 inline void PM_ClearCloseSettling()
@@ -214,8 +217,10 @@ inline void PM_FlushPendingReverse(const string symbol,
             break;
            }
         }
-      const bool expired = (g_pm_pending_rev_time[s] > 0 && mkt.time > 0 &&
-                            ((long)mkt.time - (long)g_pm_pending_rev_time[s]) > 30);
+      g_pm_pending_rev_ticks[s]++;
+      const bool rev_clk_adv = (g_pm_pending_rev_time[s] > 0 && mkt.time > g_pm_pending_rev_time[s]);
+      const bool expired = ((rev_clk_adv && ((long)mkt.time - (long)g_pm_pending_rev_time[s]) > 30) ||
+                            (!rev_clk_adv && g_pm_pending_rev_ticks[s] >= 30));
       if(still_open)
         {
          if(expired)

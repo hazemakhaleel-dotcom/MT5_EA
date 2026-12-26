@@ -71,8 +71,12 @@ inline PMTrailDecision PM_ComputeNextSL(const PositionInfo &pos,
 
    if(now > 0 && track.last_modify_time > 0)
      {
-      if((long)now < (long)track.last_modify_time ||
-         (cfg.modify_throttle_sec > 0 && ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec))
+      const long max_future_throttle = (long)MathMax(60, cfg.modify_throttle_sec);
+      const bool in_future_window = ((long)now < (long)track.last_modify_time &&
+                                     ((long)track.last_modify_time - (long)now) <= max_future_throttle);
+      if(in_future_window ||
+         (cfg.modify_throttle_sec > 0 && (long)now >= (long)track.last_modify_time &&
+          ((long)now - (long)track.last_modify_time) < (long)cfg.modify_throttle_sec))
         {
          dec.skip_reason = PM_SKIP_THROTTLE;
          return(dec);
@@ -315,6 +319,18 @@ inline bool PM_ConfirmBracketViaReconcile(const ulong ticket,
    return(false);
   }
 
+static ulong    g_pm_rearm_zero_ms_keys[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+static datetime g_pm_rearm_zero_ms_ts[16]   = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+
+inline void PM_ResetRearmZeroMsState()
+  {
+   for(int i = 0; i < 16; ++i)
+     {
+      g_pm_rearm_zero_ms_keys[i] = 0;
+      g_pm_rearm_zero_ms_ts[i]   = 0;
+     }
+  }
+
 inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
                                 const MarketSnapshot &mkt,
                                 const datetime now,
@@ -326,10 +342,46 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    if(!pos.bracket_deferred)
       return(RetOk("NOT_DEFERRED"));
 
-   if(rearm_interval_sec > 0 && pos.last_rearm_time > 0 && now > 0 &&
-      now >= pos.last_rearm_time &&
-      ((long)now - (long)pos.last_rearm_time) < (long)rearm_interval_sec)
-      return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
+   if(rearm_interval_sec > 0 && pos.last_rearm_time > 0 && now > 0)
+     {
+      if(now > pos.last_rearm_time && ((long)now - (long)pos.last_rearm_time) < (long)rearm_interval_sec)
+         return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
+      if(now == pos.last_rearm_time)
+        {
+         const ulong now_ms = Platform_GetTickCountMs();
+         if(pos.last_rearm_ms == 0)
+           {
+            const ulong zkey = TSB::PositionKey(pos);
+            int zidx = -1;
+            int free_slot = -1;
+            int oldest_slot = 0;
+            for(int zi = 0; zi < 16; ++zi)
+              {
+               if(g_pm_rearm_zero_ms_keys[zi] == zkey)
+                 {
+                  zidx = zi;
+                  break;
+                 }
+               if(g_pm_rearm_zero_ms_keys[zi] == 0 && free_slot < 0)
+                  free_slot = zi;
+               if(g_pm_rearm_zero_ms_ts[zi] < g_pm_rearm_zero_ms_ts[oldest_slot])
+                  oldest_slot = zi;
+              }
+            if(zidx < 0 || g_pm_rearm_zero_ms_ts[zidx] != now)
+              {
+               const int slot = (zidx >= 0 ? zidx : (free_slot >= 0 ? free_slot : oldest_slot));
+               g_pm_rearm_zero_ms_keys[slot] = zkey;
+               g_pm_rearm_zero_ms_ts[slot]   = now;
+               return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
+              }
+            // Second consecutive tick at identical server_time with last_rearm_ms==0: allow through to populate last_rearm_ms / advance fuse.
+           }
+         else if(now_ms >= pos.last_rearm_ms && (now_ms - pos.last_rearm_ms) < (ulong)rearm_interval_sec * 1000)
+           {
+            return(RetMake(RC_SKIPPED, 0, "REARM_THROTTLED"));
+           }
+        }
+     }
 
    // Snapshot fields before mutating OMS cache to avoid reference-aliasing double counts.
    const ulong  ticket        = pos.ticket;
@@ -339,14 +391,17 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    const int    limit         = (max_retries > 0 ? max_retries : 3);
 
    const long max_wait_sec = (long)MathMax(300, limit * MathMax(10, rearm_interval_sec) * 10);
+   const bool clock_frozen_or_bad = (pos.defer_created_time <= 0 || now <= 0 ||
+                                     now < pos.defer_created_time ||
+                                     (pos.last_rearm_time > 0 && now <= pos.last_rearm_time));
    const bool naked_wait_expired = (pos.sl <= 0.0 &&
                                     ((pos.defer_created_time > 0 && now > pos.defer_created_time &&
                                       ((long)now - (long)pos.defer_created_time) >= max_wait_sec) ||
-                                     ((pos.defer_created_time <= 0 || now <= pos.defer_created_time) && next_failures >= limit * 3)));
+                                     ((clock_frozen_or_bad || now <= pos.defer_created_time) && next_failures >= limit * 3)));
    if(!mkt.data_valid || !TSB::IsFinite(mkt.bid) || !TSB::IsFinite(mkt.ask) ||
       mkt.bid <= 0.0 || mkt.ask <= 0.0 || !TSB::IsFinite(mkt.meta.point) || mkt.meta.point <= 0.0)
      {
-      const bool count_clockless = (pos.defer_created_time <= 0 || now <= pos.defer_created_time);
+      const bool count_clockless = (clock_frozen_or_bad || now <= pos.defer_created_time);
       Exec_UpdateBracketRearmState(pos.ticket, false, 0.0, pos.tp, now, count_clockless, pos.position_id);
       if(naked_wait_expired)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_BAD_QUOTE_TIMEOUT"));
@@ -451,7 +506,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
         {
          double dummy_sl = 0.0;
          RetInfo confirmed;
-         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, sl, now, false, dummy_sl, confirmed))
+         if(PM_ConfirmBracketViaReconcile(ticket, pkey, sym, tp_dropped_in_profit, eff_sl, now, false, dummy_sl, confirmed))
             return(confirmed);
         }
       if(mod.code == RC_KILL_ACTIVE)
@@ -524,7 +579,7 @@ inline RetInfo PM_RearmBrackets(const PositionInfo &pos,
    // except advancing failure counter when server clock is missing/frozen/rolled back so naked_wait_expired still bounds exposure.
    if(bchk == BRK_CHK_DEFER)
      {
-      const bool count_clockless = (applied_sl <= 0.0 && (pos.defer_created_time <= 0 || now <= 0 || now < pos.defer_created_time));
+      const bool count_clockless = (applied_sl <= 0.0 && clock_frozen_or_bad);
       Exec_UpdateBracketRearmState(pos.ticket, false, applied_sl, pos.tp, now, count_clockless, pos.position_id);
       if(naked_wait_expired && applied_sl <= 0.0)
          return(PM_RearmEmergencyClose(ticket, sym, next_failures, emergency_closed, "BRACKET_REARM_DEFER_TIMEOUT"));

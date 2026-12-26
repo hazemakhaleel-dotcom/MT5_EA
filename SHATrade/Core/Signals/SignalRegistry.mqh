@@ -357,7 +357,7 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
          continue;
 
       const string owner_name = Signals_OwnerStrategyName(g_exit_blocks[i]);
-      if(owner_name != "" && g_signals_magic_base > 0 && pos.magic > 0 &&
+      if(owner_name != "" && g_signals_magic_base > 0 &&
          pos.magic != TSB::MagicFor(owner_name, g_signals_magic_base))
          continue;
 

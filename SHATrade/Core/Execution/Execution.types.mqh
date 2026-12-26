@@ -145,6 +145,7 @@ struct DeferredBracket
    int      prune_ticks;
    datetime created_time;
    datetime last_rearm_time;
+   ulong    last_rearm_ms;
 
    DeferredBracket()
      {
@@ -166,6 +167,7 @@ struct DeferredBracket
       prune_ticks     = 0;
       created_time    = 0;
       last_rearm_time = 0;
+      last_rearm_ms   = 0;
      }
   };
 

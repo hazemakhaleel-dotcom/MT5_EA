@@ -28,6 +28,8 @@ static bool     g_kernel_logged_no_store       = false;
 #define KERNEL_MAX_RECOVERY_NONCES 16
 static string   g_kernel_recovery_nonces[KERNEL_MAX_RECOVERY_NONCES];
 static int      g_kernel_recovery_nonce_count  = 0;
+static ulong    g_kernel_nonce_rev             = 0;
+static ulong    g_kernel_saved_nonce_rev       = 0;
 
 inline void Kernel_ResetStateSaveCache()
   {
@@ -45,6 +47,8 @@ inline void Kernel_ResetStateSaveCache()
    g_kernel_state_serialize_count = 0;
    g_kernel_logged_no_store       = false;
    g_kernel_recovery_nonce_count  = 0;
+   g_kernel_nonce_rev             = 0;
+   g_kernel_saved_nonce_rev       = 0;
    for(int i = 0; i < KERNEL_MAX_RECOVERY_NONCES; ++i)
       g_kernel_recovery_nonces[i] = "";
   }
@@ -111,6 +115,7 @@ inline void Kernel_SetLastRecoveryNonce(const string nonce)
          for(int j = i; j < g_kernel_recovery_nonce_count - 1; ++j)
             g_kernel_recovery_nonces[j] = g_kernel_recovery_nonces[j + 1];
          g_kernel_recovery_nonces[g_kernel_recovery_nonce_count - 1] = clean;
+         g_kernel_nonce_rev++;
          return;
         }
      }
@@ -124,6 +129,7 @@ inline void Kernel_SetLastRecoveryNonce(const string nonce)
      {
       g_kernel_recovery_nonces[g_kernel_recovery_nonce_count++] = clean;
      }
+   g_kernel_nonce_rev++;
   }
 
 // V466-10: Archive raw corrupt state file before operator clears quarantine.
@@ -273,7 +279,7 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
 inline bool Kernel_PeakWriteThrottled(const double peak_diff, const datetime now)
   {
    const double min_delta = MathMax(1.0, g_kernel_last_saved_peak * 0.001);
-   const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || ((long)now - (long)g_kernel_last_save_time) >= 10);
+   const bool   time_due  = (g_kernel_last_save_time <= 0 || now <= 0 || now < g_kernel_last_save_time || ((long)now - (long)g_kernel_last_save_time) >= 10);
    return(peak_diff < min_delta && !time_due);
   }
 
@@ -285,10 +291,11 @@ inline void Kernel_CommitSavedRevs(const ulong s_rev, const ulong p_rev, const u
    g_kernel_saved_def_rev        = d_rev;
    g_kernel_saved_entry_bar      = entry_bar;
    g_kernel_saved_no_reentry_bar = no_reentry_bar;
+   g_kernel_saved_nonce_rev      = g_kernel_nonce_rev;
    g_kernel_saved_revs_valid     = true;
   }
 
-inline void Kernel_SaveStateImpl(const bool persist_state,
+inline bool Kernel_SaveStateImpl(const bool persist_state,
                                  const string symbol,
                                  const ulong magic_base,
                                  const bool force = false,
@@ -296,8 +303,10 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
                                  const datetime no_reentry_bar = 0,
                                  const string instance_id = "")
   {
-   if(!persist_state || symbol == "")
-      return;
+   if(!persist_state)
+      return(true);
+   if(symbol == "")
+      return(false);
    if(!StateStore_HasStore())
      {
       if(!g_kernel_logged_no_store)
@@ -305,7 +314,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
          g_kernel_logged_no_store = true;
          Kernel_Log("STATE_NO_STORE", StringFormat("sym=%s", symbol));
         }
-      return;
+      return(false);
      }
 
    const ulong    cur_state_rev = State_PersistRev();
@@ -321,18 +330,20 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       g_kernel_last_save_fail_ts = 0; // Clock domain switched; never compare epoch seconds against tick ms.
    if(!force && g_kernel_last_save_fail_ts > 0 && fail_now >= g_kernel_last_save_fail_ts &&
       (fail_now - g_kernel_last_save_fail_ts) < fail_window)
-      return;
+      return(false);
 
    if(!force && g_kernel_saved_revs_valid &&
+      !State_HasHealth(HF_StateSaveFailed) &&
       cur_state_rev == g_kernel_saved_state_rev &&
       cur_pm_rev == g_kernel_saved_pm_rev &&
       cur_def_rev == g_kernel_saved_def_rev &&
+      g_kernel_nonce_rev == g_kernel_saved_nonce_rev &&
       last_entry_bar == g_kernel_saved_entry_bar &&
       no_reentry_bar == g_kernel_saved_no_reentry_bar)
      {
       const double peak_diff = MathAbs(cur_peak - g_kernel_last_saved_peak);
       if(peak_diff <= 1e-6 || Kernel_PeakWriteThrottled(peak_diff, now))
-         return;
+         return(true);
      }
 
    Telemetry st;
@@ -342,12 +353,12 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
    const double peak_diff    = MathAbs(st.peak_equity - g_kernel_last_saved_peak);
    const bool   peak_changed = (peak_diff > 1e-6);
 
-   if(!force && !core_changed)
+   if(!force && !core_changed && !State_HasHealth(HF_StateSaveFailed))
      {
       if(!peak_changed || Kernel_PeakWriteThrottled(peak_diff, now))
         {
          Kernel_CommitSavedRevs(cur_state_rev, cur_pm_rev, cur_def_rev, last_entry_bar, no_reentry_bar);
-         return;
+         return(true);
         }
      }
 
@@ -365,6 +376,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       g_kernel_last_save_time       = now;
       g_kernel_last_save_fail_ts    = 0;
       g_kernel_last_save_fail_epoch = false;
+      return(true);
      }
    else
      {
@@ -372,6 +384,7 @@ inline void Kernel_SaveStateImpl(const bool persist_state,
       Kernel_Log("STATE_SAVE_FAIL", StringFormat("key=%s", key));
       g_kernel_last_save_fail_ts    = (fail_now > 0 ? fail_now : 1);
       g_kernel_last_save_fail_epoch = use_epoch;
+      return(false);
      }
   }
 

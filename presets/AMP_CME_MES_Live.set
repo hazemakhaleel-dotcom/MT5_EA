@@ -1,4 +1,4 @@
-; SHATrade v4.6.6 — AMP Futures CME MES Live Profile
+; SHATrade v4.6.7 — AMP Futures CME MES Live Profile
 ; IMPORTANT: Set INP_AMPServerToCTOffsetMin to match your AMP MT5 server offset to Chicago Time
 ; (e.g., -480 during both EET/CST winter and EEST/CDT summer; -420 only during US/EU DST transition weeks).
 ; Broker schedule note: INP_RiskRoundTurnCost=1.24 (typical AMP MES all-in RT USD) and INP_AMPMinMarginPerCtr=50.0

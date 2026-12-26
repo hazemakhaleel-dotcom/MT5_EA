@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.6.7 (2026-12-25)
+
+- **Async & Deferred Ledger Hardening (`V467-01`, `V467-04`–`V467-08`):** Preserve live resting `FP_RETURN` remainders across 60s expiry, block sibling/foreign netting fills while tracked orders remain resting, require `setup_time >= created_time` for `order_ticket == 0`, add `use_explicit_scope` `in_scope` filtering to `Exec_ReconcileAsyncOrders`, populate `magic`/`is_long` in `Exec_MarkBracketDeferred`, unify `Exec_AsyncMagicMatches`, enforce `tighter(sl_at_defer, desired_sl)` + `side_valid` on manual overrides, and align frozen-clock `>` parity in `Exec_PruneDeferred`.
+- **AMP Post-Halt Intent Preservation & Modify Honesty (`V467-02`, `V467-03`, `V467-11`, `V467-12`):** Retain `m_pending_tp` across unresolved 120s expiry, async TP rearm exhaustion (`>= 3`), and 30-failure/3,600s rearm give-up halts; gate volume-mismatch TP replacement on `!m_reverse_suspect_halt`; reset retained pending TP timers/counters on `ClearReverseSuspectHalt()`; fix frozen positive server-clock backoff fallback to `cool_ms`; skip inner `ModifyPosition` on confirmed `!found_pos` and annotate `SL_OK_TP_FAIL:`.
+- **Kernel & PM Clock/Persistence Hardening (`V467-09`, `V467-10`):** Unify `clock_frozen_or_bad` (`last_rearm_time`-aware) across `PM_RearmBrackets`; propagate `bool` from `Kernel_SaveStateImpl`/`Kernel_SaveState`/`Kernel_CommitRecoveryNonce` and trigger fail-closed Kill in `Main.mq5` on nonce save failure; add backward clock-jump guard in `Kernel_PeakWriteThrottled`.
+- **Verification:** `417/417 PASS` (`E2E-1..199` + 11 multi-asset backtests, `0` compiler warnings, `0` stderr).
+
 ## v4.6.6 (2026-12-25)
 
 - **AMP Futures & Deinit Lifecycle (`V466-01..V466-04`, `V466-14..V466-17`, `V466-20`, `V466-22`):**

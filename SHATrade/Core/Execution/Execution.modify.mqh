@@ -349,8 +349,8 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
             last_rem_vol = rem_vol;
             if(sp + 1 >= max_settle_polls || base_window_ms == 0)
                break;
-            const ulong total_elapsed  = now_ms - settle_origin_ms;
-            const ulong stable_elapsed = now_ms - stable_start_ms;
+            const ulong total_elapsed  = (now_ms >= settle_origin_ms ? (now_ms - settle_origin_ms) : 0);
+            const ulong stable_elapsed = (now_ms >= stable_start_ms ? (now_ms - stable_start_ms) : 0);
             if(total_elapsed >= hard_cap_ms || stable_elapsed >= base_window_ms)
                break;
             const ulong rem_total  = hard_cap_ms - total_elapsed;
@@ -523,7 +523,7 @@ inline bool Exec_Reconcile(ReconcileReport &out,
    const bool was_dirty = g_oms_dirty;
    Exec_ReconcileDiff(g_oms_positions, broker_pos, out, symbol_filter, magic_base, filter_magic, true);
    Exec_ReconcileOrdersDiff(g_oms_orders, broker_ord, out);
-   const int async_expired = Exec_ReconcileAsyncOrders(broker_ord, broker_pos);
+   const int async_expired = Exec_ReconcileAsyncOrders(broker_ord, broker_pos, symbol_filter, magic_base, filter_magic, true);
    if(async_expired > 0)
      {
       out.mismatches += async_expired;

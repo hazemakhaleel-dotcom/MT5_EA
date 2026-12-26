@@ -359,10 +359,16 @@ inline void State_MaybeLogTelemetry(const datetime now)
    if(!g_state_cfg.log_telemetry || now <= 0)
       return;
    const int interval = (g_state_cfg.telemetry_interval_sec > 0 ? g_state_cfg.telemetry_interval_sec : 60);
-   if(g_state_telemetry.last_telemetry_log_time > 0 &&
-      now >= g_state_telemetry.last_telemetry_log_time &&
-      ((long)now - (long)g_state_telemetry.last_telemetry_log_time) < (long)interval)
-      return;
+   if(g_state_telemetry.last_telemetry_log_time > 0)
+     {
+      if(now < g_state_telemetry.last_telemetry_log_time)
+        {
+         g_state_telemetry.last_telemetry_log_time = now;
+         return;
+        }
+      if(((long)now - (long)g_state_telemetry.last_telemetry_log_time) < (long)interval)
+         return;
+     }
    g_state_telemetry.last_telemetry_log_time = now;
    const double avg_slip = (g_state_telemetry.slippage_fills > 0
                             ? (g_state_telemetry.cum_slippage_units / (double)g_state_telemetry.slippage_fills)

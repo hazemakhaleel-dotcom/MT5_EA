@@ -341,6 +341,7 @@ struct PositionInfo
    datetime defer_created_time;
    int      bracket_rearm_failures;
    datetime last_rearm_time;
+   ulong    last_rearm_ms;
 
    PositionInfo()
      {
@@ -369,6 +370,7 @@ struct PositionInfo
       defer_created_time     = 0;
       bracket_rearm_failures = 0;
       last_rearm_time        = 0;
+      last_rearm_ms          = 0;
      }
   };
 

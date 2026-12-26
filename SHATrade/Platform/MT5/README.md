@@ -1,6 +1,6 @@
 # SHATrade — MT5 Platform Shell (Bucket 2)
 
-This folder is the **only** MT5-bound (and broker-specific) layer in SHATrade v4.6.6. Everything inside [`../../Core/`](../../Core/) and [`../../Strategies/`](../../Strategies/) is strictly platform-isolated (Bucket 1, 0 MT5/AMP API calls).
+This folder is the **only** MT5-bound (and broker-specific) layer in SHATrade v4.6.7. Everything inside [`../../Core/`](../../Core/) and [`../../Strategies/`](../../Strategies/) is strictly platform-isolated (Bucket 1, 0 MT5/AMP API calls).
 
 ## Files
 
@@ -8,7 +8,7 @@ This folder is the **only** MT5-bound (and broker-specific) layer in SHATrade v4
 - **`Brokers/AMPFuturesBlock.mqh`**: Standalone, optional **AMP Futures** broker block (disabled by default: `INP_AMPEnable = false`). Uses `*_min` config fields, preserves explicit non-zero user expiry overrides, extracts `FindPositionByKey` and `MakeTPDeferred`, and checks `CanMutateSymbol` lazily inside `MaintainBroker` (while keeping `GetOpenPositions` strictly read-only). Extends `CPlatformAdapterDecorator` (overriding 10 methods, zero direct MT5 API calls) plus `AMP_ApplyConfig` (CME Globex `15:30` entry cutoff / `15:45` flatten / `16:00–17:00` break, `AC_Futures`, `DU_Ticks`, `TPM_LastOrBidAsk`, expiry guards), margin safety multiplier & per-contract floor, optional resting opposite Limit TP orders, and `AMP_IsSyncCorrectionDeal`.
 - **`Inputs.mqh`**: Centralized MT5 `input group` UI parameters (`98` non-group inputs, down from `105`: `6` `"HH:MM"` Market schedule strings + `8` AMP inputs + 4 nonce-gated recovery inputs; safe live defaults shipped on; live presets in `presets/`; all comments `<= 63` chars), including multi-asset, schedule, risk, persistence, and `Broker: AMP Futures (Optional)`.
 - **`Main.mqh`**: Composition root including `Inputs.mqh`, `AdapterMT5.mqh`, `Core/Kernel/RuntimeKernel.mqh`, `Brokers/AMPFuturesBlock.mqh`, and active `Strategies/`.
-- **`Main.mq5`**: Thin MT5 EA shell (`#property version "4.66"`). Parses `"HH:MM"` Market and AMP inputs via `Market_ParseHHMM(...)` into `*_min` fields and automatically disables disk persistence under `MQL_TESTER` so Strategy Tester runs stay isolated; `Kernel_Init` applies the `AssetClass` profile uniformly.
+- **`Main.mq5`**: Thin MT5 EA shell (`#property version "4.67"`). Parses `"HH:MM"` Market and AMP inputs via `Market_ParseHHMM(...)` into `*_min` fields and automatically disables disk persistence under `MQL_TESTER` so Strategy Tester runs stay isolated; `Kernel_Init` applies the `AssetClass` profile uniformly.
 
 ## MT5 Lifecycle Event Routing
 

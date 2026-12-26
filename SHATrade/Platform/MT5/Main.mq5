@@ -3,8 +3,8 @@
 //| File: Main.mq5                                                   |
 //| Description: Bucket 2 thin MT5 shell & plug-and-play wiring      |
 //+------------------------------------------------------------------+
-#property version     "4.66"
-#property description "SHATrade v4.6.6 Multi-Asset Platform-Isolated Modular EA"
+#property version     "4.67"
+#property description "SHATrade v4.6.7 Multi-Asset Platform-Isolated Modular EA"
 
 #include "Main.mqh"
 
@@ -307,6 +307,19 @@ void PersistDisabledReverseHaltIfSuspect(const ulong magic_base, const string sy
       AMP_PersistDisabledReverseHalt(TSB::MagicBase(magic_base), (sym != "" ? sym : _Symbol), inst);
   }
 
+void HandleDisabledReverseSuspectKill()
+  {
+   if(!AMP_ConsumeDisabledReverseSuspect())
+      return;
+   if(INP_KernelPersistState && MQLInfoInteger(MQL_TESTER) == 0)
+     {
+      const string eff_sym  = (INP_KernelSymbol != "" ? INP_KernelSymbol : _Symbol);
+      const string eff_inst = (INP_InstanceId != "" ? INP_InstanceId : ("C" + IntegerToString((long)ChartID())));
+      AMP_PersistDisabledReverseHalt(TSB::MagicBase(INP_KernelMagicBase), eff_sym, eff_inst);
+     }
+   Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+  }
+
 int OnInit()
   {
    if(!ValidateInputs())
@@ -388,7 +401,11 @@ int OnInit()
          else
            {
             if(INP_KernelClearKillOnStart)
+              {
                Kernel_ClearKill("OPERATOR_INPUT_RESET", true);
+               if(!Kernel_IsStateCorrupt() && (!INP_AMPEnable || !INP_AMPUseRestingLimitTP))
+                  AMP_ClearPersistedDisabledReverseHalt(TSB::MagicBase(cfg.magic_base), (cfg.symbol != "" ? cfg.symbol : _Symbol), cfg.instance_id);
+              }
             if(Kernel_IsStateCorrupt())
               {
                Kernel_Log("RECOVERY_BLOCKED_QUARANTINE", StringFormat("nonce=%s reason=ARCHIVE_OR_CLEAR_FAILED", INP_KernelRecoveryNonce));
@@ -399,7 +416,11 @@ int OnInit()
                   Kernel_ResetTotalDD("OPERATOR_INPUT_RESET");
                if(INP_KernelResetErrorStormOnStart)
                   Kernel_ResetErrorStorm("OPERATOR_INPUT_RESET");
-               Kernel_CommitRecoveryNonce(INP_KernelRecoveryNonce);
+               if(!Kernel_CommitRecoveryNonce(INP_KernelRecoveryNonce))
+                 {
+                  Kernel_Log("RECOVERY_NONCE_COMMIT_FAILED", StringFormat("nonce=%s", INP_KernelRecoveryNonce));
+                  Kernel_TriggerKill("RECOVERY_NONCE_SAVE_FAILED");
+                 }
               }
            }
         }
@@ -409,8 +430,7 @@ int OnInit()
         }
      }
 
-   if(AMP_ConsumeDisabledReverseSuspect())
-      Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+   HandleDisabledReverseSuspectKill();
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
       Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
@@ -444,8 +464,7 @@ void OnTick()
    if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
      {
       AMP_RetryDisabledOrphanSweepIfPending();
-      if(AMP_ConsumeDisabledReverseSuspect())
-         Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+      HandleDisabledReverseSuspectKill();
      }
    Kernel_Tick();
   }
@@ -455,8 +474,7 @@ void OnTimer()
    if(!INP_AMPEnable || !INP_AMPUseRestingLimitTP)
      {
       AMP_RetryDisabledOrphanSweepIfPending();
-      if(AMP_ConsumeDisabledReverseSuspect())
-         Kernel_TriggerKill("AMP_TP_DISABLED_SWEEP_REVERSE_SUSPECT");
+      HandleDisabledReverseSuspectKill();
      }
    Kernel_Timer();
   }
