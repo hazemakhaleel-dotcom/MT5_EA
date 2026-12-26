@@ -97,4 +97,4 @@ Runs:
 4. **11 realistic 4-tick OHLC (`O -> L/H -> H/L -> C`) + Netting + MTM + Stop-Slippage backtests**:
    - **9 deterministic offline FX backtests** across 5 timeframes (`M1`, `M1* CHAOS+RESTART`, `M15`, `H1`, `H1 BE+Reverse`, `H4`, `D1`, `GBPUSD H1`, `USDJPY H1`) using deterministic offline OHLC fixtures in `tests/data/*.csv`.
    - **2 CME Globex `MES` M15 Option A AMP Native SL/TP backtests** (`MES M15 AMP NativeSLTP` & `MES M15 AMP CHAOS+RESTART` with `PM_TRAIL_ATR`, real-disk persistence, intraday→maintenance margin jump, CQG sync deals, and contract expiry).
-   - **Totals:** `55,705` bars processed, `996` trades executed, `1,298` trail/SL edits, `0` break/expiry breaches, `0` orphan orders, `0` errors (with golden regression bands enforced across all 11 backtests).
+   - **Totals:** `55,744` bars processed, `996` trades executed, `1,302` trail/SL edits, `0` break/expiry breaches, `0` orphan orders, `0` errors (with golden regression bands enforced across all 11 backtests).
