@@ -360,7 +360,9 @@ def build_and_run(name: str, entry_path: Path, harness_cpp: str, tmpdir: Path):
     cpp_path.write_text(cpp, encoding="utf-8")
 
     res = subprocess.run(
-        ["g++", "-std=c++20", "-O1", "-Wno-format-security", str(cpp_path), "-o", str(bin_path)],
+        ["g++", "-std=c++20", "-O1", "-Wall", "-Wextra",
+         "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-format-security",
+         str(cpp_path), "-o", str(bin_path)],
         capture_output=True, text=True, timeout=120,
     )
     if res.returncode != 0:
@@ -422,7 +424,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 325
+    MIN_EXPECTED_CHECKS = 332
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

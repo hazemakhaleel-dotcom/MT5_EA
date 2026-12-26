@@ -133,6 +133,72 @@ inline bool Market_IsCutoffConfigValid(const MarketConfig &cfg)
    return(!cfg.use_session_filter || full_day || Market_InMinuteRange(cutoff_m, start_m, cutoff_end_m));
   }
 
+static string g_early_dates[];
+static int    g_early_mins[];
+
+// Validates and optionally parses CSV of "YYYY-MM-DD=HH:MM" exchange early-close overrides (max 32).
+inline bool Market_ParseEarlyCloseDates(const string csv,
+                                        string &out_dates[],
+                                        int &out_mins[],
+                                        const bool store = false)
+  {
+   if(store)
+     {
+      ArrayResize(out_dates, 0);
+      ArrayResize(out_mins, 0);
+     }
+   if(csv == "")
+      return(true);
+   string parts[];
+   const int np = StringSplit(csv, ',', parts);
+   int cnt = 0;
+   for(int i = 0; i < np; ++i)
+     {
+      const string raw_tok = parts[i];
+      int lo = 0, hi = StringLen(raw_tok) - 1;
+      while(lo <= hi && StringGetCharacter(raw_tok, lo) == ' ')
+         lo++;
+      while(hi >= lo && StringGetCharacter(raw_tok, hi) == ' ')
+         hi--;
+      if(lo > hi)
+         continue;
+      const string tok = StringSubstr(raw_tok, lo, hi - lo + 1);
+      const int eq = StringFind(tok, "=");
+      if(eq != 10)
+         return(false);
+      const string d = StringSubstr(tok, 0, 10);
+      const string t = StringSubstr(tok, 11);
+      if(StringGetCharacter(d, 4) != '-' || StringGetCharacter(d, 7) != '-' ||
+         !Market_IsAllDigits(StringSubstr(d, 0, 4)) ||
+         !Market_IsAllDigits(StringSubstr(d, 5, 2)) ||
+         !Market_IsAllDigits(StringSubstr(d, 8, 2)))
+         return(false);
+      const int mo = (int)StringToInteger(StringSubstr(d, 5, 2));
+      const int da = (int)StringToInteger(StringSubstr(d, 8, 2));
+      if(mo < 1 || mo > 12 || da < 1 || da > 31)
+         return(false);
+      const int m = Market_ParseHHMM(t, -1);
+      if(m < 0 || cnt >= 32)
+         return(false);
+      if(store)
+        {
+         ArrayResize(out_dates, cnt + 1);
+         ArrayResize(out_mins, cnt + 1);
+         out_dates[cnt] = d;
+         out_mins[cnt]  = m;
+        }
+      cnt++;
+     }
+   return(true);
+  }
+
+inline bool Market_AreEarlyCloseDatesValid(const string csv)
+  {
+   string dummy_d[];
+   int    dummy_m[];
+   return(Market_ParseEarlyCloseDates(csv, dummy_d, dummy_m, false));
+  }
+
 inline void Market_Configure(const MarketConfig &cfg)
   {
    g_market_cfg        = cfg;
@@ -151,6 +217,7 @@ inline void Market_Configure(const MarketConfig &cfg)
      }
    g_sched_cutoff_valid = Market_IsCutoffConfigValid(cfg);
    g_sched_fri_m        = (cfg.friday_flatten_min >= 0 ? (int)TSB::Clamp((double)cfg.friday_flatten_min, 0.0, 1439.0) : -1);
+   Market_ParseEarlyCloseDates(cfg.early_close_dates, g_early_dates, g_early_mins, true);
   }
 
 inline void Market_ClearCache()
@@ -314,18 +381,42 @@ inline void Market_EvalSchedule(const datetime now,
       out_session_open = false;
      }
 
+   bool in_early_close = false;
+   const int n_ec = ArraySize(g_early_dates);
+   if(n_ec > 0 && adj > 0)
+     {
+      const string dstr = StringSubstr(TSB::TimeISO(adj), 0, 10);
+      for(int ec = 0; ec < n_ec; ++ec)
+        {
+         if(g_early_dates[ec] == dstr)
+           {
+            const int ec_m   = g_early_mins[ec];
+            const int ec_cut = (ec_m >= 15 ? (ec_m - 15) : 0);
+            if(mod_min >= ec_cut)
+               out_entry_open = false;
+            if(mod_min >= ec_m)
+              {
+               in_early_close   = true;
+               out_session_open = false;
+               out_entry_open   = false;
+              }
+            break;
+           }
+        }
+     }
+
    if(g_market_cfg.flatten_friday_only)
      {
       if(g_sched_fri_m >= 0)
-         out_flatten_active = in_fri_window;
+         out_flatten_active = (in_fri_window || in_early_close);
       else if(g_market_cfg.use_session_filter)
-         out_flatten_active = (dow == 5 && !in_custom && (g_sched_start_m >= g_sched_end_m || mod_min >= g_sched_end_m));
+         out_flatten_active = (in_early_close || (dow == 5 && !in_custom && (g_sched_start_m >= g_sched_end_m || mod_min >= g_sched_end_m)));
       else
-         out_flatten_active = false;
+         out_flatten_active = in_early_close;
      }
    else
      {
-      out_flatten_active = (!in_custom || in_break || in_fri_window);
+      out_flatten_active = (!in_custom || in_break || in_fri_window || in_early_close);
      }
   }
 

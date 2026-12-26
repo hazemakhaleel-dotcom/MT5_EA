@@ -407,7 +407,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       block_reason = "DISCONNECTED";
    else if(State_HasHealth((uint)HF_TradeDisabled))
       block_reason = "TRADE_DISABLED";
-   else if(!acc_ok)
+   else if(!acc_ok || !TSB::IsFinite(equity) || equity <= 0.0)
       block_reason = "NO_ACCOUNT_INFO";
    else if(!snap_ok || !mkt.data_valid || State_HasHealth((uint)HF_DataStale))
       block_reason = "DATA_STALE";
@@ -673,9 +673,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          loop_placed_any = true;
       State_RecordExec(report.ret, report.bracket_status != BRK_FAILED);
       if(!report.unknown_outcome &&
-         (report.ret.code == RC_RETRYABLE ||
-          report.ret.msg == "SPREAD_TOO_WIDE" ||
-          report.ret.msg == "SPREAD_TOO_WIDE_RETRY"))
+         (report.ret.code == RC_RETRYABLE || report.ret.reason == RR_SpreadTooWide))
          Kernel_QueueRetrySignal(approved[i].sig, cur_bar_time);
      }
 

@@ -61,7 +61,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
 
    if(pol.max_spread_pts > 0.0 && mkt.spread_units > pol.max_spread_pts)
      {
-      report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE");
+      report.ret = RetMakeReason(RC_SKIPPED, 0, RR_SpreadTooWide, "SPREAD_TOO_WIDE");
       Kernel_Log("ORDER_REJECT", StringFormat("sym=%s reason=SPREAD spread=%.2f max=%.2f",
                  req.sig.symbol, mkt.spread_units, pol.max_spread_pts));
       return(report);
@@ -274,7 +274,7 @@ inline ExecReport Exec_PlaceEntry(const ExecPolicy &pol, const ExecRequest &req)
          break;
       if(pol.max_spread_pts > 0.0 && mkt.spread_units > pol.max_spread_pts)
         {
-         report.ret = RetMake(RC_SKIPPED, 0, "SPREAD_TOO_WIDE_RETRY");
+         report.ret = RetMakeReason(RC_SKIPPED, 0, RR_SpreadTooWide, "SPREAD_TOO_WIDE_RETRY");
          break;
         }
       if(is_pending)

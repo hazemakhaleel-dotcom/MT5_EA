@@ -394,8 +394,8 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       !TSB::IsFinite(peak_eq) || peak_eq < 0.0)
       return(SLS_CORRUPT);
 
-   // Allow user to clear input-driven start_paused / start_kill via EA Inputs without erasing real latches.
-   if(paused && pause_reason == "INPUT_START_PAUSED" && !start_paused)
+   // Allow user to clear input-driven start_paused / start_kill / operator-reset ack via EA Inputs.
+   if(paused && (pause_reason == "INPUT_START_PAUSED" || pause_reason == "OPERATOR_RESET_ACK") && !start_paused)
      {
       paused       = false;
       pause_reason = "";

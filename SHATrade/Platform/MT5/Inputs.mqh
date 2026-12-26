@@ -19,6 +19,7 @@ input bool             INP_KernelLogToFile         = false;          // Mirror l
 input bool             INP_KernelPersistState      = true;           // Persist latches & tracks to state/*.dat
 input bool             INP_KernelStartPaused       = true;           // Start paused (no new entries)
 input bool             INP_KernelStartKill         = false;          // Start with Kill switch active
+input bool             INP_KernelClearLatches      = false;          // One-shot reset Kill/DD/ErrorStorm
 input ulong            INP_KernelMagicBase         = 900000;         // Magic base (span=100 per chart)
 input bool             INP_KernelFilterMagic       = true;           // Manage only EA magic trades
 
@@ -35,9 +36,10 @@ input string          INP_MarketBreakStart        = "16:00";        // Daily bre
 input string          INP_MarketBreakEnd          = "17:00";        // Daily break end HH:MM
 input bool            INP_MarketFlattenFriOnly    = false;          // Flatten on Friday close only
 input string          INP_MarketFriFlatten        = "";             // Friday flatten HH:MM (blank=off)
+input string          INP_MarketEarlyCloseDates   = "";             // Early-close YYYY-MM-DD=HH:MM CSV
 input int             INP_MarketTzOffsetMin       = 0;              // Session TZ offset vs server (min)
-input int             INP_MarketExpiryBlockDays   = 0;              // Block entries N days pre-expiry
-input int             INP_MarketExpiryFlattenHrs  = 0;              // Flatten N hours pre-expiry
+input int             INP_MarketExpiryBlockDays   = 0;              // Pre-expiry block days (0=AMP,-1=off)
+input int             INP_MarketExpiryFlattenHrs  = 0;              // Pre-expiry flatten hrs (0=AMP,-1=off)
 input int             INP_MarketMaxStaleSec       = 120;            // Max tick staleness (sec, 0=off)
 
 input group "State & Safety Limits"

@@ -89,9 +89,9 @@ inline ENUM_POINTER_TYPE CheckPointer(const T* ptr) {
 enum ENUM_TIMEFRAMES {
     PERIOD_CURRENT = 0, PERIOD_M1 = 1, PERIOD_M2 = 2, PERIOD_M3 = 3, PERIOD_M4 = 4,
     PERIOD_M5 = 5, PERIOD_M6 = 6, PERIOD_M10 = 10, PERIOD_M12 = 12, PERIOD_M15 = 15,
-    PERIOD_M20 = 20, PERIOD_M30 = 30, PERIOD_H1 = 60, PERIOD_H2 = 120, PERIOD_H3 = 180,
-    PERIOD_H4 = 240, PERIOD_H6 = 360, PERIOD_H8 = 480, PERIOD_H12 = 720,
-    PERIOD_D1 = 1440, PERIOD_W1 = 10080, PERIOD_MN1 = 43200
+    PERIOD_M20 = 20, PERIOD_M30 = 30, PERIOD_H1 = 16385, PERIOD_H2 = 16386, PERIOD_H3 = 16387,
+    PERIOD_H4 = 16388, PERIOD_H6 = 16390, PERIOD_H8 = 16392, PERIOD_H12 = 16396,
+    PERIOD_D1 = 16408, PERIOD_W1 = 32769, PERIOD_MN1 = 49153
 };
 enum ENUM_ORDER_TYPE {
     ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1, ORDER_TYPE_BUY_LIMIT = 2,
@@ -477,7 +477,6 @@ struct MockEnv {
     int send_calls = 0, modify_calls = 0, close_calls = 0, cancel_calls = 0;
     int copy_rates_calls = 0, copy_rates_bars_total = 0;
     int session_trade_calls = 0, symbol_select_calls = 0;
-    int limit_tp_fills = 0;
     double commission_per_lot = 0.0;
     double fee_per_lot = 0.0;
     double swap_per_lot = 0.0;
@@ -486,6 +485,9 @@ struct MockEnv {
     std::map<string, string> files;
     std::map<int, MockFileHandle> open_files;
     int next_file_handle = 1;
+    long chart_id = 1001;
+    std::map<long, ENUM_TIMEFRAMES> alive_charts;
+    std::map<string, double> global_vars;
 };
 
 inline MockEnv& g_env() {
@@ -537,10 +539,53 @@ inline double sim_sym_lot_step(const string& sym) {
 
 inline int PeriodSeconds(ENUM_TIMEFRAMES tf) {
     ENUM_TIMEFRAMES eff = (tf == PERIOD_CURRENT ? g_env().chart_tf : tf);
-    return eff == PERIOD_CURRENT ? 3600 : static_cast<int>(eff) * 60;
+    switch (eff) {
+        case PERIOD_M1:  return 60;
+        case PERIOD_M2:  return 120;
+        case PERIOD_M3:  return 180;
+        case PERIOD_M4:  return 240;
+        case PERIOD_M5:  return 300;
+        case PERIOD_M6:  return 360;
+        case PERIOD_M10: return 600;
+        case PERIOD_M12: return 720;
+        case PERIOD_M15: return 900;
+        case PERIOD_M20: return 1200;
+        case PERIOD_M30: return 1800;
+        case PERIOD_H1:  return 3600;
+        case PERIOD_H2:  return 7200;
+        case PERIOD_H3:  return 10800;
+        case PERIOD_H4:  return 14400;
+        case PERIOD_H6:  return 21600;
+        case PERIOD_H8:  return 28800;
+        case PERIOD_H12: return 43200;
+        case PERIOD_D1:  return 86400;
+        case PERIOD_W1:  return 604800;
+        case PERIOD_MN1: return 2592000;
+        default:         return 3600;
+    }
 }
 #define _Symbol (g_env().chart_symbol)
 inline ENUM_TIMEFRAMES Period() { return g_env().chart_tf; }
+inline long ChartID() { return g_env().chart_id; }
+inline ENUM_TIMEFRAMES ChartPeriod(long chart_id) {
+    if (chart_id == g_env().chart_id) return g_env().chart_tf;
+    auto it = g_env().alive_charts.find(chart_id);
+    return (it == g_env().alive_charts.end() ? PERIOD_CURRENT : it->second);
+}
+inline bool GlobalVariableCheck(const string& name) {
+    return g_env().global_vars.find(name) != g_env().global_vars.end();
+}
+inline double GlobalVariableGet(const string& name) {
+    auto it = g_env().global_vars.find(name);
+    return (it == g_env().global_vars.end() ? 0.0 : it->second);
+}
+inline datetime GlobalVariableSet(const string& name, double value) {
+    g_env().global_vars[name] = value;
+    return g_env().server_time > 0 ? g_env().server_time : 1;
+}
+inline bool GlobalVariableDel(const string& name) {
+    return g_env().global_vars.erase(name) > 0;
+}
 inline void ResetLastError() { g_env().last_error = 0; }
 inline int GetLastError() { return g_env().last_error; }
 inline datetime TimeCurrent() { return g_env().server_time; }
@@ -1214,7 +1259,6 @@ inline void sim_process_tick(double bid, double ask, double last, datetime t) {
         if (is_limit && g_env().limit_partial_fill_ratio < 0.999999 && o.volume > step * 1.5) {
             fill_vol = std::max(step, std::floor((o.volume * g_env().limit_partial_fill_ratio) / step) * step);
         }
-        if (is_limit && o.comment.rfind("AMP_TP|", 0) == 0) g_env().limit_tp_fills++;
 
         if (fill_vol + 1e-9 < o.volume) {
             g_env().orders[i].volume = o.volume - fill_vol;

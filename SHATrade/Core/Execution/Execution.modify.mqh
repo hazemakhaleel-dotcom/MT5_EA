@@ -288,7 +288,7 @@ inline RetInfo Exec_ClosePosition(const ulong ticket,
         }
       if(last.code == RC_SKIPPED)
         {
-         if(had_retryable_close && (last.reason == RR_PositionClosed || last.msg == "POSITION_ALREADY_CLOSED"))
+         if(had_retryable_close && last.reason == RR_PositionClosed)
            {
             Exec_MarkDirty();
             return(RetOk("CLOSE_RECOVERED"));
@@ -314,13 +314,12 @@ inline RetInfo Exec_CancelOrder(const ulong ticket)
      {
       OrderInfo live_ord[];
       int no = 0;
-      if(Platform_GetOpenOrdersChecked("", 0, false, live_ord, no))
+      if(!Platform_GetOpenOrdersChecked("", 0, false, live_ord, no))
+         return(RetMake(RC_RETRYABLE, Platform_GetLastErrorCode(), "ORDER_OWNERSHIP_READ_FAILED"));
+      for(int i = 0; i < no; ++i)
         {
-         for(int i = 0; i < no; ++i)
-           {
-            if(live_ord[i].ticket == ticket && !TSB::IsOwnedMagic(live_ord[i].magic, g_exec_magic_base))
-               return(RetMake(RC_SKIPPED, 0, "FOREIGN_ORDER"));
-           }
+         if(live_ord[i].ticket == ticket && !TSB::IsOwnedMagic(live_ord[i].magic, g_exec_magic_base))
+            return(RetMake(RC_SKIPPED, 0, "FOREIGN_ORDER"));
         }
      }
 

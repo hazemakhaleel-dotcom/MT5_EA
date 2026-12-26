@@ -29,6 +29,7 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     g_mt5_adapter.ResetCaches();
     INP_KernelStartPaused       = false;
     INP_KernelStartKill         = false;
+    INP_KernelClearLatches      = false;
     INP_KernelAssetClass        = AC_Auto;
     INP_KernelDistanceUnit      = DU_Auto;
     INP_KernelPersistState      = true;
@@ -42,6 +43,7 @@ static void ResetEnv(const string& sym = "EURUSD", long acct_mode = ACCOUNT_MARG
     INP_MarketBreakEnd          = "17:00";
     INP_MarketFlattenFriOnly    = false;
     INP_MarketFriFlatten        = "";
+    INP_MarketEarlyCloseDates   = "";
     INP_MarketTzOffsetMin       = 0;
     INP_MarketExpiryBlockDays   = 0;
     INP_MarketExpiryFlattenHrs  = 0;
@@ -3201,7 +3203,7 @@ static void RunScenarios() {
                     g_env().positions.clear();
                     return RetMake(RC_RETRYABLE, TRADE_RETCODE_TIMEOUT, "TIMEOUT");
                 }
-                return RetMake(RC_SKIPPED, TRADE_RETCODE_POSITION_CLOSED, "POSITION_ALREADY_CLOSED");
+                return RetMakeReason(RC_SKIPPED, TRADE_RETCODE_POSITION_CLOSED, RR_PositionClosed, "POSITION_ALREADY_CLOSED");
             }
         };
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -3241,7 +3243,7 @@ static void RunScenarios() {
                "E2E-71: cutoff inside daily break avoids overnight wrap; ValidateInputs rejects >100% risk");
     }
 
-    // 72. P0-3 Regression: Unresolved deferred bracket expires by wall-clock (30s) separate from failures,
+    // 72. P0-3 Regression: Unresolved deferred bracket expires by wall-clock (300s) with error escalation,
     //     and PM_Step emits edge-triggered NAKED_POSITION_AUDIT for owned sl==0 without deferral.
     {
         // Reuses shared CAuditLogSink
@@ -3251,19 +3253,19 @@ static void RunScenarios() {
         Exec_MarkUnverifiedBracket("EURUSD", TSB_MAGIC_BASE + 1, true, 1.09800, 1.10400);
         MqlArray<DeferredBracket> d72a; Exec_GetDeferredBrackets(d72a);
         bool init_def = (d72a.size() == 1 && d72a[0].failures == 0);
-        // 5 reconcile cycles within 10s must NOT expire unresolved deferral
+        // Reconcile cycles within 120s must NOT expire unresolved deferral
         ReconcileReport rr72;
         for (int k = 1; k <= 5; ++k) {
-            g_env().server_time = t72 + k * 2;
+            g_env().server_time = t72 + k * 24;
             Exec_Reconcile(rr72);
         }
         MqlArray<DeferredBracket> d72b; Exec_GetDeferredBrackets(d72b);
-        bool kept_before_30s = (d72b.size() == 1 && d72b[0].failures == 0);
-        // After 31s wall-clock, unresolved deferral expires cleanly
-        g_env().server_time = t72 + 35;
+        bool kept_before_300s = (d72b.size() == 1 && d72b[0].failures == 0 && rr72.error_count == 0);
+        // After 305s wall-clock, unresolved deferral expires AND signals reconcile error (never silent)
+        g_env().server_time = t72 + 305;
         Exec_Reconcile(rr72);
         MqlArray<DeferredBracket> d72c; Exec_GetDeferredBrackets(d72c);
-        bool expired_after_30s = (d72c.size() == 0);
+        bool expired_after_300s = (d72c.size() == 0 && rr72.error_count > 0 && !rr72.healed);
 
         // Edge-triggered NAKED_POSITION_AUDIT on owned sl==0 without deferred bracket
         CAuditLogSink sink72; Logger_SetSink(&sink72); Logger_Init("T72", true);
@@ -3278,8 +3280,8 @@ static void RunScenarios() {
         PM_Step("EURUSD", TF_H1, m72, g_env().server_time, pmc72, res72);
         PM_Step("EURUSD", TF_H1, m72, g_env().server_time + 1, pmc72, res72);
         Logger_Deinit(); Logger_ClearSink();
-        ECheck(init_def && kept_before_30s && expired_after_30s && sink72.hits == 1,
-               "E2E-72: P0-3 unresolved defer expires by 30s clock (not failures) & NAKED_POSITION_AUDIT logs once");
+        ECheck(init_def && kept_before_300s && expired_after_300s && sink72.hits == 1,
+               "E2E-72: P0-3 unresolved defer retains past 120s, escalates at 300s & NAKED_POSITION_AUDIT logs once");
     }
 
     // 73. P1-1 Regression: When SL is valid and TP is inside StopLevel, PM_RearmBrackets attaches SL immediately.
@@ -4218,7 +4220,7 @@ static void RunScenarios() {
     }
 
     // 98. Round 5 P1/P2: Async close settlement continues past partial decrease & honors 50ms step up to fill_poll_ms,
-    //     Exec_RestoreDeferredBrackets validates/dedups/caps@64, and AMPFuturesBlock preserves resting TP on transient tick fail.
+    //     and Exec_RestoreDeferredBrackets validates/dedups/caps@64.
     {
         // Part A: Async close partial decrease -> full close on poll 3 (must complete in 1 ClosePosition call, not break early).
         ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -4969,6 +4971,152 @@ static void RunScenarios() {
         ECheck(retries_ok && wk_not_fired && wk_foreign_skip && tp_zero_ok && nan_tp_rej && xsl_rej && pct_cap_ok,
                "E2E-111: real max_retries, MaxHoldExit weekend/magic, EMACross tp==0, Risk NaN TP/SL_CROSSED_LIVE/pct_cap");
     }
+
+    // 112. v4.5 Live-Readiness (Fixes #1, #4, #5): Operator latch recovery (INP_KernelClearLatches),
+    //      duplicate-chart GlobalVariable lock & dead-chart takeover, and holiday early-close schedule.
+    {
+        // (a) Operator latch recovery via INP_KernelClearLatches=true -> clears Kill/TotalDD/ErrorStorm/Quarantine,
+        //     pauses with OPERATOR_RESET_ACK, then auto-resumes on reload with INP_KernelClearLatches=false.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
+        INP_KernelPersistState = true; INP_StateMaxTotalDDPct = 5.0; INP_StateErrorStormCount = 3;
+        g_env().server_time = 1735689600;
+        bool init112a = (OnInit() == INIT_SUCCEEDED);
+        State_SetKill(true, "TEST_LATCH");
+        State_AddHealth(HF_TotalDDReached);
+        State_AddHealth(HF_ErrorStorm);
+        Kernel_SaveState(true);
+        OnDeinit(0);
+        // Reload with INP_KernelClearLatches=true -> latches cleared, paused with OPERATOR_RESET_ACK
+        INP_KernelClearLatches = true;
+        bool init112b = (OnInit() == INIT_SUCCEEDED);
+        Telemetry st112b; State_Get(st112b);
+        bool reset_ack_ok = (init112a && init112b && !st112b.kill_active &&
+                             !State_HasHealth(HF_TotalDDReached) && !State_HasHealth(HF_ErrorStorm) &&
+                             st112b.paused && st112b.pause_reason == "OPERATOR_RESET_ACK");
+        OnDeinit(0);
+        // Reload with INP_KernelClearLatches=false -> OPERATOR_RESET_ACK auto-cleared, live trading resumed
+        INP_KernelClearLatches = false;
+        bool init112c = (OnInit() == INIT_SUCCEEDED);
+        Telemetry st112c; State_Get(st112c);
+        bool resume_ok = (init112c && !st112c.kill_active && !st112c.paused);
+        OnDeinit(0);
+
+        // (b) Duplicate-chart GlobalVariable lock rejects live second chart, recovers when owner chart dies.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
+        g_env().chart_id = 1001;
+        bool lock_owner_ok = (OnInit() == INIT_SUCCEEDED);
+        g_env().alive_charts[1001] = PERIOD_H1;
+        g_env().chart_id = 2002;
+        bool dup_blocked = (OnInit() == INIT_FAILED);
+        // Owner chart 1001 closes/crashes without OnDeinit -> ChartPeriod(1001)==0 -> chart 2002 takes over cleanly
+        g_env().alive_charts.erase(1001);
+        bool dead_takeover = (OnInit() == INIT_SUCCEEDED);
+        OnDeinit(0);
+        bool lock_released = g_env().global_vars.empty();
+
+        // (c) Early-close CSV validation + 15-min cutoff + early flatten.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        bool csv_valid = (Market_AreEarlyCloseDatesValid("") &&
+                          Market_AreEarlyCloseDatesValid("2026-07-03=11:45, 2026-11-27=11:45") &&
+                          !Market_AreEarlyCloseDatesValid("2026-13-40=11:45") &&
+                          !Market_AreEarlyCloseDatesValid("bad_entry"));
+        MarketConfig mc112; mc112.Reset();
+        mc112.early_close_dates = "2026-07-03=11:45,2026-11-27=11:45";
+        Market_Configure(mc112);
+        const datetime jul3_00 = 1783036800; // 2026-07-03 00:00 UTC
+        const datetime jul2_00 = 1782950400; // 2026-07-02 00:00 UTC
+        bool s1 = false, e1 = false, f1 = false;
+        bool s2 = false, e2 = false, f2 = false;
+        bool s3 = false, e3 = false, f3 = false;
+        bool s4 = false, e4 = false, f4 = false;
+        Market_EvalSchedule(jul3_00 + (11 * 60 + 25) * 60, true, s1, e1, f1);
+        Market_EvalSchedule(jul3_00 + (11 * 60 + 30) * 60, true, s2, e2, f2);
+        Market_EvalSchedule(jul3_00 + (11 * 60 + 45) * 60, true, s3, e3, f3);
+        Market_EvalSchedule(jul2_00 + (11 * 60 + 45) * 60, true, s4, e4, f4);
+        bool early_ok = (csv_valid &&
+                         s1 && e1 && !f1 &&
+                         s2 && !e2 && !f2 &&
+                         !e3 && f3 &&
+                         s4 && e4 && !f4);
+
+        ECheck(reset_ack_ok && resume_ok && lock_owner_ok && dup_blocked && dead_takeover && lock_released && early_ok,
+               "E2E-112: INP_KernelClearLatches reset/resume, duplicate-chart lock/takeover, early-close CSV schedule");
+    }
+
+    // 113. v4.5 Live-Readiness (Fixes #6, #7, #9, #11, #12): Exec_CancelOrder fail-closed on read fail,
+    //      RR_SpreadTooWide enum reason, AMP -1 expiry opt-out, zero-equity bar-slot guard, real PERIOD_* values.
+    {
+        // (a) Exec_CancelOrder fails closed when broker open-order read fails (-1) for uncached ticket.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        Exec_ClearCache(); Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        MockOrd mo113; mo113.ticket = 11301; mo113.symbol = "EURUSD"; mo113.type = ORDER_TYPE_BUY_LIMIT;
+        mo113.volume = 0.10; mo113.price_open = 1.09500; mo113.magic = TSB_MAGIC_BASE + 1;
+        g_env().orders.push_back(mo113);
+        struct CFailOrderRead113 : public CPlatformAdapterDecorator {
+            int GetOpenOrders(const string, const ulong, const bool, MqlArray<OrderInfo>&) override { return -1; }
+        };
+        CFailOrderRead113 fail_ord113;
+        RetInfo cancel_r113;
+        { CScopedAdapter sc113(fail_ord113); cancel_r113 = Exec_CancelOrder(11301); }
+        bool cancel_fail_closed = (cancel_r113.code == RC_RETRYABLE &&
+                                   cancel_r113.msg == "ORDER_OWNERSHIP_READ_FAILED" &&
+                                   g_env().cancel_calls == 0 && g_env().orders.size() == 1);
+
+        // (b) RR_SpreadTooWide enum reason returned on wide spread (no .msg == reliance).
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().bid = 1.10000; g_env().ask = 1.10100; // 100 pts spread
+        ExecPolicy pol113; pol113.Reset(); pol113.max_spread_pts = 10.0;
+        ExecRequest req113; req113.Reset();
+        req113.sig.symbol = "EURUSD"; req113.sig.side = ES_Long; req113.sig.order_kind = OK_Market;
+        req113.lots = 0.10; req113.sl = 1.09500; req113.tp = 1.11000; req113.magic = TSB_MAGIC_BASE + 1;
+        ExecReport r_sp113 = Exec_PlaceEntry(pol113, req113);
+        bool spread_reason_ok = (r_sp113.ret.code == RC_SKIPPED && r_sp113.ret.reason == RR_SpreadTooWide);
+
+        // (c) AMP expiry -1 opt-out disables expiry guard (0 still receives AMP defaults 3d / 24h).
+        KernelConfig k_def113; k_def113.Reset();
+        AMPFuturesConfig amp113; amp113.Reset(); amp113.enabled = true;
+        AMP_ApplyConfig(k_def113, amp113);
+        KernelConfig k_opt113; k_opt113.Reset();
+        k_opt113.market_cfg.expiry_block_days = -1;
+        k_opt113.market_cfg.expiry_flatten_hours = -1;
+        AMP_ApplyConfig(k_opt113, amp113);
+        bool amp_optout_ok = (k_def113.market_cfg.expiry_block_days == 3 &&
+                              k_def113.market_cfg.expiry_flatten_hours == 24 &&
+                              k_opt113.market_cfg.expiry_block_days == 0 &&
+                              k_opt113.market_cfg.expiry_flatten_hours == 0);
+
+        // (d) Zero equity at bar open skips entry WITHOUT consuming bar slot; recovery on same bar trades.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        datetime bt113 = 1735689600;
+        SetCrossBars(bt113, true);
+        g_env().server_time = bt113 + 10; g_env().tick_time = bt113 + 10;
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H1; INP_KernelUseTimer = false;
+        INP_EntryEnableEMA = true; INP_EntryFastEMA = 5; INP_EntrySlowEMA = 12; INP_EntryATRPeriod = 5;
+        INP_RiskPerTradePct = 1.0; INP_MinRiskReward = 1.0; INP_ExecMaxSpreadPts = 50.0;
+        g_env().equity = 0.0; g_env().balance = 0.0; g_env().margin_free = 0.0;
+        bool init113 = (OnInit() == INIT_SUCCEEDED);
+        OnTick();
+        bool skipped_zero_eq = (g_env().positions.empty());
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().margin_free = 10000.0;
+        g_env().server_time = bt113 + 20; g_env().tick_time = bt113 + 20;
+        OnTick();
+        bool traded_same_bar = (init113 && skipped_zero_eq && g_env().positions.size() == 1);
+        OnDeinit(0);
+
+        // (e) Real MT5 ENUM_TIMEFRAMES values & PeriodSeconds switch mapping.
+        bool tf_mt5_ok = (static_cast<int>(PERIOD_H1) == 16385 && static_cast<int>(PERIOD_H4) == 16388 &&
+                          static_cast<int>(PERIOD_D1) == 16408 && static_cast<int>(PERIOD_W1) == 32769 &&
+                          PeriodSeconds(PERIOD_M15) == 900 && PeriodSeconds(PERIOD_H1) == 3600 &&
+                          PeriodSeconds(PERIOD_H4) == 14400 && PeriodSeconds(PERIOD_D1) == 86400 &&
+                          MT5_FromTimeframe(MT5_ToTimeframe(PERIOD_H1)) == PERIOD_H1 &&
+                          MT5_FromTimeframe(MT5_ToTimeframe(PERIOD_D1)) == PERIOD_D1);
+
+        ECheck(cancel_fail_closed && spread_reason_ok && amp_optout_ok && traded_same_bar && tf_mt5_ok,
+               "E2E-113: Exec_CancelOrder fail-closed, RR_SpreadTooWide, AMP -1 opt-out, zero-eq bar guard, MT5 PERIOD_*");
+    }
 }
 
 
@@ -4985,7 +5133,6 @@ struct BTResult {
     double max_dd_pct = 0.0;
     int trails = 0;
     int errors = 0;
-    int limit_tp_fills = 0;
     int break_breaches = 0;
     int orphan_tp_orders = 0;
     bool ok_life = false;
@@ -5183,7 +5330,6 @@ static BTResult RunRealBacktest(const string& sym,
     }
     r.net_pnl = g_env().balance - start_eq;
     r.trails = g_env().modify_calls - mods_before;
-    r.limit_tp_fills = g_env().limit_tp_fills;
     Telemetry st; State_Get(st);
     r.errors = st.total_errors;
     r.ok_life = (std::isfinite(r.net_pnl) && g_env().positions.empty() && g_env().balance > 0.0 &&
@@ -5315,7 +5461,6 @@ static BTResult RunCMEFuturesBacktest(bool chaos, const string& label) {
     }
     r.net_pnl = g_env().balance - start_eq;
     r.trails = g_env().modify_calls - mods_before;
-    r.limit_tp_fills = 0;
     Telemetry st; State_Get(st);
     r.errors = st.total_errors;
     r.ok_life = (std::isfinite(r.net_pnl) && g_env().positions.empty() && r.orphan_tp_orders == 0 &&

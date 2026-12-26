@@ -40,3 +40,5 @@ INP_AMPFlatten=15:45
 INP_AMPServerToCTOffsetMin=-480
 INP_AMPMarginSafetyMult=2.0
 INP_AMPMinMarginPerCtr=50.0
+; 2026 CME Equity Index early closes (12:00 CT halt -> 11:45 CT flatten, 11:30 CT entry cutoff)
+INP_MarketEarlyCloseDates=2026-07-03=11:45,2026-11-27=11:45,2026-12-24=11:45

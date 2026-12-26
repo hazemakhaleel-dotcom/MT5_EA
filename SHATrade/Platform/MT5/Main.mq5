@@ -54,6 +54,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.market_cfg.daily_break_end_min   = Market_ParseHHMM(INP_MarketBreakEnd, 1020, true);
    cfg.market_cfg.flatten_friday_only   = INP_MarketFlattenFriOnly;
    cfg.market_cfg.friday_flatten_min    = Market_ParseHHMM(INP_MarketFriFlatten, -1);
+   cfg.market_cfg.early_close_dates     = INP_MarketEarlyCloseDates;
    cfg.market_cfg.session_tz_offset_min = INP_MarketTzOffsetMin;
    cfg.market_cfg.expiry_block_days     = INP_MarketExpiryBlockDays;
    cfg.market_cfg.expiry_flatten_hours  = INP_MarketExpiryFlattenHrs;
@@ -159,7 +160,9 @@ bool ValidateInputs()
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
-      INP_MarketExpiryBlockDays < 0 || INP_MarketExpiryFlattenHrs < 0 || INP_MarketMaxStaleSec < 0)
+      INP_MarketExpiryBlockDays < -1 || INP_MarketExpiryFlattenHrs < -1 || INP_MarketMaxStaleSec < 0)
+      return(false);
+   if(!Market_AreEarlyCloseDatesValid(INP_MarketEarlyCloseDates))
       return(false);
    if(INP_PMMaxBracketRetries < 0 || INP_PMRearmIntervalSec < 0 || INP_PMDefaultPendingTTLSec < 0 ||
       INP_PMModifyThrottleSec < 0 || INP_PMMaxModPerMin < 0)
@@ -201,6 +204,39 @@ bool ValidateInputs()
    return(true);
   }
 
+static string g_main_lock_var = "";
+
+void ReleaseInstanceLock()
+  {
+   if(g_main_lock_var == "")
+      return;
+   if(GlobalVariableCheck(g_main_lock_var) &&
+      (long)GlobalVariableGet(g_main_lock_var) == ChartID())
+      GlobalVariableDel(g_main_lock_var);
+   g_main_lock_var = "";
+  }
+
+bool AcquireInstanceLock(const string sym, const ulong magic_base)
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return(true);
+   const string lock_var = StringSubstr("SHAT_" + Kernel_StateKey(sym, magic_base), 0, 63);
+   const long   my_chart = ChartID();
+   if(GlobalVariableCheck(lock_var))
+     {
+      const long owner = (long)GlobalVariableGet(lock_var);
+      if(owner > 0 && owner != my_chart && ChartPeriod(owner) > 0)
+        {
+         PrintFormat("[SHATrade] DUPLICATE_INSTANCE_LOCK lock=%s owner_chart=%lld my_chart=%lld",
+                     lock_var, owner, my_chart);
+         return(false);
+        }
+     }
+   GlobalVariableSet(lock_var, (double)my_chart);
+   g_main_lock_var = lock_var;
+   return(true);
+  }
+
 int OnInit()
   {
    if(!ValidateInputs())
@@ -220,11 +256,28 @@ int OnInit()
       AMP_ApplyConfig(cfg, amp);
       AMP_Bind(amp);
      }
+   else
+     {
+      if(cfg.market_cfg.expiry_block_days < 0)
+         cfg.market_cfg.expiry_block_days = 0;
+      if(cfg.market_cfg.expiry_flatten_hours < 0)
+         cfg.market_cfg.expiry_flatten_hours = 0;
+     }
+
+   const string eff_sym = (cfg.symbol != "" ? cfg.symbol : Platform_GetDefaultSymbol());
+   if(!AcquireInstanceLock(eff_sym, TSB::MagicBase(cfg.magic_base)))
+     {
+      AMP_Unbind();
+      PlatformMT5_Unbind();
+      return(INIT_FAILED);
+     }
+
    ConfigureDefaultPlugins();
 
    Signals_ClearAll();
    if(!Signals_RegisterStrategy(GetPointer(g_strategy_ema), TSB::MagicBase(cfg.magic_base)))
      {
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -232,6 +285,7 @@ int OnInit()
    if(!Signals_RegisterExit(GetPointer(g_exit_max_hold)))
      {
       Signals_ClearAll();
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -240,9 +294,23 @@ int OnInit()
    if(!Kernel_Init(cfg))
      {
       Signals_ClearAll();
+      ReleaseInstanceLock();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
+     }
+
+   if(cfg.persist_state && Platform_GetAccountIdentity() == "DEFAULT")
+      Kernel_Log("KERNEL_WARN", "msg=ACCOUNT_ID_DEFAULT_FALLBACK server/login unavailable; verify state isolation");
+
+   if(INP_KernelClearLatches)
+     {
+      Kernel_ClearKill("OPERATOR_RESET", true);
+      Kernel_ResetTotalDD("OPERATOR_RESET");
+      Kernel_ResetErrorStorm("OPERATOR_RESET");
+      State_SetPause(true, "OPERATOR_RESET_ACK");
+      Kernel_SaveState(true);
+      Kernel_Log("KERNEL_WARN", "msg=LATCHES_CLEARED paused until INP_KernelClearLatches=false");
      }
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
@@ -262,6 +330,7 @@ void OnDeinit(const int reason)
    EventKillTimer();
    Kernel_Deinit(reason);
    Signals_ClearAll();
+   ReleaseInstanceLock();
    AMP_Unbind();
    PlatformMT5_Unbind();
   }
