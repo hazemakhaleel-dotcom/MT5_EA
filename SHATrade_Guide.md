@@ -238,3 +238,4 @@ Each block below lists its **main job**, **what goes in**, and **what comes out*
 | [SHATrade_Interfaces.md](SHATrade_Interfaces.md) | Exact data fields, enums, and method contracts for every block |
 | [SHATrade_FolderStructure.md](SHATrade_FolderStructure.md) | Exact file-by-file map and `#include` graph |
 | [SHATrade/Platform/MT5/README.md](SHATrade/Platform/MT5/README.md) | MT5 lifecycle wiring, AMP toggle details, and step-by-step strategy registration notes |
+| [SHATrade_BacktestData.md](SHATrade_BacktestData.md) | Downloaded AMP futures dataset inventory, MT5 custom symbols (`SHAT_*`), and backtest data decisions log |
