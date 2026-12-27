@@ -369,7 +369,7 @@ int OnInit()
      }
 
    if(INP_AMPEnable && INP_AMPApplyMarginCutoff && INP_AMPServerToCTOffsetMin == 0)
-      Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -480 for EET)");
+      Kernel_Log("KERNEL_WARN", "msg=AMP_CT_OFFSET_ZERO verify INP_AMPServerToCTOffsetMin vs broker server TZ (e.g. -360 UTC/CST, -300 UTC/CDT)");
 
    if(cfg.use_timer && cfg.timer_ms > 0)
      {

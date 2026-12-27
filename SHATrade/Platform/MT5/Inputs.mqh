@@ -114,7 +114,7 @@ input bool              INP_AMPEnable              = false;         // Enable AM
 input bool              INP_AMPApplyMarginCutoff   = true;          // Apply AMP intraday session cutoff
 input string            INP_AMPEntryCutoff         = "15:30";       // AMP entry cutoff HH:MM (CT)
 input string            INP_AMPFlatten             = "15:45";       // AMP hard flatten HH:MM (CT)
-input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-480 EET)
+input int               INP_AMPServerToCTOffsetMin = 0;             // Server-to-CT offset min (-360 UTC/CST)
 input double            INP_AMPMarginSafetyMult    = 2.0;           // Margin safety multiplier (>1.0)
 input double            INP_AMPMinMarginPerCtr     = 0.0;           // Min margin floor per contract
 
