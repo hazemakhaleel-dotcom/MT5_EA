@@ -22,7 +22,7 @@ flowchart TB
     MT5 -. implements IPlatformAdapter, ILogSink, IStateStore .-> CORE
 ```
 
-Start with **[SHATrade_Guide.md](SHATrade_Guide.md)** for a plain-English user & architect guide with diagrams. For full technical specs, see [SHATrade_Architecture.md](SHATrade_Architecture.md) (including the **Cross-Platform Migration Guide** for MT5 → NinjaTrader / Python / cTrader), [SHATrade_Interfaces.md](SHATrade_Interfaces.md), [SHATrade_FolderStructure.md](SHATrade_FolderStructure.md), and [SHATrade/Platform/MT5/README.md](SHATrade/Platform/MT5/README.md).
+Start with **[SHATrade_Guide.md](SHATrade_Guide.md)** for a plain-English user & architect guide with diagrams. For full technical specs, see [SHATrade_Architecture.md](SHATrade_Architecture.md) (including the **Cross-Platform Migration Guide** for MT5 → NinjaTrader / Python / cTrader), [SHATrade_Interfaces.md](SHATrade_Interfaces.md), [SHATrade_FolderStructure.md](SHATrade_FolderStructure.md), [SHATrade/Platform/MT5/README.md](SHATrade/Platform/MT5/README.md), and [SHATrade_BacktestData.md](SHATrade_BacktestData.md) (downloaded AMP futures dataset & decisions log).
 
 ### Key Safety, Optimization, Multi-Asset & Modularity Invariants
 - **Strict DAG + Bucket 1 Portability Gate**: zero upward/cross-block includes, zero `Platform/` includes in `Core/` or `Strategies/`, zero MT5 APIs/structs/enums/I/O/`input`/AMP references inside Bucket 1 (enforced across all **44 MQL5 files**), plus automated preset parity against `Inputs.mqh`.
