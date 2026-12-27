@@ -29,7 +29,7 @@ flowchart LR
 
 | Preset File | Market | Key Defaults |
 | :--- | :--- | :--- |
-| [AMP_CME_MES_Live.set](presets/AMP_CME_MES_Live.set) | CME Futures on AMP (MES) | Distance in **ticks**, whole contracts only, **15:30 CT** entry cutoff / **15:45 CT** flatten, 2026 CME early-close dates, margin cushion on, starts paused |
+| [AMP_CME_MES_Live.set](presets/AMP_CME_MES_Live.set) | CME Futures on AMP (MES) | Distance in **ticks**, whole contracts only, **15:30 CT** entry cutoff / **15:45 CT** flatten, 2027 CME early-close dates, margin cushion on, starts paused |
 | [FX_Live_Safe.set](presets/FX_Live_Safe.set) | Forex pairs | Distance in **points**, fractional lots allowed, AMP add-on **off**, max 1 open trade, 0.5% risk per trade, starts paused |
 
 > **Tip:** Both presets are intentionally conservative starting templates (`0.5%` risk/trade, `3%` daily drawdown cap, `8%` total drawdown cap, `2%` max open portfolio risk). Adjust them to match your account and broker rate sheet.
@@ -74,7 +74,7 @@ flowchart LR
 ```
 
 **AMP Futures live checklist before unpausing:**
-1. Confirm `INP_AMPServerToCTOffsetMin` matches your broker server time vs. Chicago Time (update during US/EU daylight-saving transition weeks).
+1. Confirm `INP_AMPServerToCTOffsetMin` matches your broker server time vs. Chicago Time (`AMPGlobalUSA` runs on UTC+0: `-360` winter CST, `-300` summer CDT; update on US DST changes).
 2. Confirm `INP_AMPMinMarginPerCtr` and `INP_RiskRoundTurnCost` match your current AMP fee/margin sheet.
 3. Keep `INP_MarketEarlyCloseDates` updated each year for CME half-day holidays.
 

@@ -5456,8 +5456,8 @@ static void RunScenarios() {
         INP_KernelAssetClass = AC_Futures; INP_KernelDistanceUnit = DU_Ticks;
         INP_ExecPreferredFilling = ORDER_FILLING_IOC;
         INP_AMPEnable = true; INP_AMPApplyMarginCutoff = true; INP_AMPEntryCutoff = "15:30"; INP_AMPFlatten = "15:45";
-        INP_AMPServerToCTOffsetMin = -480; INP_AMPMarginSafetyMult = 2.0; INP_AMPMinMarginPerCtr = 50.0;
-        INP_MarketEarlyCloseDates = "2026-01-19=11:45,2026-02-16=11:45,2026-05-25=11:45,2026-06-19=11:45,2026-07-03=11:45,2026-09-07=11:45,2026-11-26=11:45,2026-11-27=11:45,2026-12-24=11:45";
+        INP_AMPServerToCTOffsetMin = -360; INP_AMPMarginSafetyMult = 2.0; INP_AMPMinMarginPerCtr = 40.0;
+        INP_MarketEarlyCloseDates = "2027-01-18=11:45,2027-02-15=11:45,2027-05-31=11:45,2027-06-18=11:45,2027-07-05=11:45,2027-09-06=11:45,2027-11-25=11:45,2027-11-26=11:45";
         bool preset_amp_ok = ValidateInputs();
 
         // (e) REV-27: Kernel_OnTradeEvent ignores foreign symbol events without calling GetDealInfo or marking dirty.

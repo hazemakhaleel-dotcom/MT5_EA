@@ -1,8 +1,8 @@
 ; SHATrade v4.5 — AMP Futures CME MES Live Profile (Native MT5 SL/TP)
-; IMPORTANT: Set INP_AMPServerToCTOffsetMin to match your AMP MT5 server offset to Chicago Time
-; (e.g., -480 during both EET/CST winter and EEST/CDT summer; -420 only during US/EU DST transition weeks).
-; Broker schedule note: INP_RiskRoundTurnCost=1.24 (typical AMP MES all-in RT USD) and INP_AMPMinMarginPerCtr=50.0
-; (typical AMP MES intraday margin USD) are starting templates — verify against your live AMP rate sheet before enabling.
+; IMPORTANT: AMPGlobalUSA runs on UTC+0 (verified on AMPGlobalUSA-Demo):
+; set INP_AMPServerToCTOffsetMin=-360 during US winter (CST) and -300 during US summer (CDT).
+; Trade the active front-month symbol (e.g., MESH27), not continuous @MES (view-only / disabled).
+; INP_AMPMinMarginPerCtr=40.0 matches AMPGlobalUSA-Demo MESH27; verify INP_RiskRoundTurnCost=1.24 vs your live AMP rate sheet.
 INP_StrategyId=0
 INP_KernelAssetClass=2
 INP_KernelDistanceUnit=2
@@ -38,9 +38,9 @@ INP_AMPEnable=true
 INP_AMPApplyMarginCutoff=true
 INP_AMPEntryCutoff=15:30
 INP_AMPFlatten=15:45
-; DST NOTE: -480 (EET->CST / EEST->CDT); update to -420 during US/EU DST transition weeks
-INP_AMPServerToCTOffsetMin=-480
+; DST NOTE: AMPGlobalUSA runs on UTC+0 -> -360 during US winter (CST), -300 during US summer (CDT)
+INP_AMPServerToCTOffsetMin=-360
 INP_AMPMarginSafetyMult=2.0
-INP_AMPMinMarginPerCtr=50.0
-; 2026 CME Equity Index early closes (12:00 CT halt -> 11:45 CT flatten, 11:30 CT entry cutoff)
-INP_MarketEarlyCloseDates=2026-01-19=11:45,2026-02-16=11:45,2026-05-25=11:45,2026-06-19=11:45,2026-07-03=11:45,2026-09-07=11:45,2026-11-26=11:45,2026-11-27=11:45,2026-12-24=11:45
+INP_AMPMinMarginPerCtr=40.0
+; 2027 CME Equity Index early closes (12:00 CT halt / 12:15 CT Black Fri -> 11:45 CT flatten; Jan 1, Mar 26, Dec 24 are full closures)
+INP_MarketEarlyCloseDates=2027-01-18=11:45,2027-02-15=11:45,2027-05-31=11:45,2027-06-18=11:45,2027-07-05=11:45,2027-09-06=11:45,2027-11-25=11:45,2027-11-26=11:45
