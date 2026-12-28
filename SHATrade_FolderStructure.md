@@ -55,6 +55,8 @@ SHATrade/
 ├─ Strategies/                         # === BUCKET 1: PLUG-AND-PLAY STRATEGIES ===
 │  ├─ EMACross/
 │  │  └─ EMACrossStrategy.mqh          # Inlined EMACrossConfig; 128-slot CBarDedupCache, CEMACrossStrategy
+│  ├─ CandleReversal/
+│  │  └─ CandleReversalStrategy.mqh    # Inlined CandleReversalConfig; N-streak fade, M-bar hold, XR_Reverse
 │  └─ Common/
 │     └─ MaxHoldExit.mqh               # MaxHoldConfig (owned_magic), CExitMaxHoldBars (weekend-aware)
 │
@@ -63,9 +65,10 @@ SHATrade/
 │     ├─ Brokers/
 │     │  └─ AMPFuturesBlock.mqh        # Optional Option A AMP block: CME preset, margin mult/floor, CQG deal filter
 │     ├─ StrategyInputs/
-│     │  └─ EMACross.inputs.mqh        # Standalone MT5 input group for CEMACrossStrategy
+│     │  ├─ EMACross.inputs.mqh        # Standalone MT5 input group for CEMACrossStrategy
+│     │  └─ CandleReversal.inputs.mqh  # Standalone MT5 input group for CCandleReversalStrategy
 │     ├─ AdapterMT5.mqh                # Reusable CTrade m_trade, 1-min session cache, RetReason, -1 sentinels, CLogSink, CStateStore
-│     ├─ Inputs.mqh                    # 94 MT5 inputs (ENUM_StrategyId selector, StrategyInputs/*, live-safe defaults, 6 "HH:MM" + 7 AMP)
+│     ├─ Inputs.mqh                    # 102 MT5 inputs (ENUM_StrategyId selector, StrategyInputs/*, live-safe defaults, 6 "HH:MM" + 7 AMP)
 │     ├─ Main.mqh                      # MT5 composition root
 │     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, active-strategy dispatch, ValidateInputs, chart lock, latch reset)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy addition guide
@@ -90,7 +93,7 @@ presets/                               # Live-safe MT5 .set presets (verified ag
 └─ AMP_CME_MES_Live.set                # Paused-start CME MES + AMP Futures preset (incl. CME holiday early-close dates)
 
 tests/                                 # Headless C++20 portability, E2E & realistic backtest runner
-├─ run_e2e_backtest.py                 # Static gate (44 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
+├─ run_e2e_backtest.py                 # Static gate (46 MQL5 files) + DAG + preset parity + -Wall -Wextra runner
 ├─ e2e_harness.cpp                     # E2E stress/regression scenarios + 11 realistic backtests
 ├─ mql5_shim.hpp                       # Realistic MQL5/broker/netting/MTM/disk simulator (real MT5 PERIOD_* values)
 └─ data/                               # Real historical FX bars (EURUSD M1/M15/H1/H4/D1, GBPUSD/USDJPY H1)

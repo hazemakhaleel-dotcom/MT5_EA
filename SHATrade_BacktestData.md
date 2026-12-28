@@ -81,7 +81,7 @@ for f in amp_mt5_*.tar.gz; do tar -xzf "$f" -C /home/antigravity/market_data/amp
 
 ## 4. MT5 Strategy Tester Custom Symbols (Option A — Installed in AMP MT5)
 
-All 8 custom symbols live under the **`SHATrade`** custom symbol group in AMP MT5 (`SYMBOL_TRADE_MODE_FULL`, `SYMBOL_EXPIRATION_TIME = 0`, `stop_level = 0`, `freeze_level = 0`, `EXCHANGE` execution, `FOK|IOC` filling, whole contracts `1..100000`). MT5 automatically builds `M5` through `MN1` from the imported M1 bars.
+All 8 custom symbols live under the **`SHATrade`** custom symbol group in AMP MT5 (`SYMBOL_TRADE_MODE_FULL`, `SYMBOL_EXPIRATION_TIME = 0`, `stop_level = 0`, `freeze_level = 0`, `EXCHANGE` execution, `FOK|IOC` filling, whole contracts `1..100000`). **Sessions:** All 8 symbols are explicitly set to 24×7 trade/quote sessions (`00:00–24:00` Sun–Sat, also built into `Import_SHAT_CustomSymbols.mq5`) so Strategy Tester never inherits live holiday/DST session closures from the cloned template contract — exchange breaks, weekends, and holidays are already naturally absent from the historical M1 bar data. MT5 automatically builds `M5` through `MN1` from the imported M1 bars.
 
 | MT5 Custom Symbol | Cloned Template | Digits / Tick Size | Tick Value | Margin (Init) | Imported M1 Bars | Verified D1 Bars | Date Range (UTC) | Price Range | Display Shift |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- | ---: |

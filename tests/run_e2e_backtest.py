@@ -41,7 +41,7 @@ DTO_NAMES = (
     "MarketConfig|MarketMetaEntry|MarketSessionEntry|RiskContext|SizingDecision|OrderIntent|ExecPolicy|"
     "ExecRequest|ExecReport|DeferredBracket|ReconcileReport|PortfolioState|"
     "PMTrailConfig|PMConfig|PMPositionTrack|PMTrailDecision|"
-    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|MaxHoldConfig|RetInfo|AMPFuturesConfig"
+    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|CandleReversalConfig|MaxHoldConfig|RetInfo|AMPFuturesConfig"
 )
 
 static_errors = []
@@ -565,7 +565,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 336
+    MIN_EXPECTED_CHECKS = 337
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

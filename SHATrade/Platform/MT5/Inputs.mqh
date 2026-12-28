@@ -9,13 +9,15 @@
 
 enum ENUM_StrategyId
   {
-   STRAT_EMA_CROSS = 0   // EMA Cross (Trend Crossover)
+   STRAT_EMA_CROSS       = 0,  // EMA Cross (Trend Crossover)
+   STRAT_CANDLE_REVERSAL = 1   // Candle Reversal (N-Streak Fade)
   };
 
 input group "Strategy Selector"
 input ENUM_StrategyId INP_StrategyId              = STRAT_EMA_CROSS; // Active strategy
 
 #include "StrategyInputs/EMACross.inputs.mqh"
+#include "StrategyInputs/CandleReversal.inputs.mqh"
 
 input group "Kernel & Runtime"
 input string           INP_KernelSymbol            = "";             // Trade symbol (blank=chart)

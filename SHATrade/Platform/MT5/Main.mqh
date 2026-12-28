@@ -10,6 +10,7 @@
 #include "../../Core/Kernel/RuntimeKernel.mqh"
 #include "Brokers/AMPFuturesBlock.mqh"
 #include "../../Strategies/EMACross/EMACrossStrategy.mqh"
+#include "../../Strategies/CandleReversal/CandleReversalStrategy.mqh"
 #include "../../Strategies/Common/MaxHoldExit.mqh"
 
 #endif // PLATFORM_MT5_MAIN_MQH

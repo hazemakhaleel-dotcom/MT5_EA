@@ -9,8 +9,9 @@
 #include "Main.mqh"
 
 // Default plug-and-play strategies (Bucket 1 — swap or add strategies here).
-CEMACrossStrategy g_strategy_ema;
-CExitMaxHoldBars  g_exit_max_hold;
+CEMACrossStrategy       g_strategy_ema;
+CCandleReversalStrategy g_strategy_candle_rev;
+CExitMaxHoldBars        g_exit_max_hold;
 
 void BuildAMPConfig(AMPFuturesConfig &amp)
   {
@@ -132,12 +133,28 @@ bool ValidateEMACrossInputs()
    return(true);
   }
 
+bool ValidateCandleReversalInputs()
+  {
+   if(INP_CRStreakBars < 1 || INP_CRStreakBars > 50)
+      return(false);
+   if(INP_CRHoldBars < 1 || INP_CRHoldBars > 500)
+      return(false);
+   if(INP_CRATRPeriod <= 0)
+      return(false);
+   if(!(TSB::IsFinite(INP_CRStopATRMult) && INP_CRStopATRMult > 0.0) ||
+      !(TSB::IsFinite(INP_CRTakeATRMult) && INP_CRTakeATRMult >= 0.0))
+      return(false);
+   return(true);
+  }
+
 bool ValidateActiveStrategyInputs(const ENUM_StrategyId strat_id)
   {
    switch(strat_id)
      {
       case STRAT_EMA_CROSS:
          return(ValidateEMACrossInputs());
+      case STRAT_CANDLE_REVERSAL:
+         return(ValidateCandleReversalInputs());
       default:
          return(false);
      }
@@ -162,6 +179,20 @@ bool RegisterActiveStrategy(const ENUM_StrategyId strat_id, const ulong eff_magi
          ema_cfg.allow_reverse = INP_ExitAllowReverse;
          g_strategy_ema.Configure(ema_cfg);
          return(Signals_RegisterStrategy(GetPointer(g_strategy_ema), eff_magic));
+        }
+      case STRAT_CANDLE_REVERSAL:
+        {
+         CandleReversalConfig cr_cfg;
+         cr_cfg.enable_entry            = INP_CREnableEntry;
+         cr_cfg.streak_bars             = INP_CRStreakBars;
+         cr_cfg.hold_bars               = INP_CRHoldBars;
+         cr_cfg.allow_immediate_reentry = INP_CRAllowImmediateReentry;
+         cr_cfg.atr_period              = INP_CRATRPeriod;
+         cr_cfg.stop_atr_mult           = INP_CRStopATRMult;
+         cr_cfg.take_atr_mult           = INP_CRTakeATRMult;
+         cr_cfg.once_per_bar            = INP_CROncePerBar;
+         g_strategy_candle_rev.Configure(cr_cfg);
+         return(Signals_RegisterStrategy(GetPointer(g_strategy_candle_rev), eff_magic));
         }
       default:
          return(false);

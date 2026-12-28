@@ -5500,6 +5500,179 @@ static void RunScenarios() {
         ECheck(valid_ok && bad_val_ok && bad_reg_ok,
                "E2E-117: Option 1B INP_StrategyId dispatches STRAT_EMA_CROSS and rejects invalid ID cleanly");
     }
+
+    // 118. CandleReversal strategy: validation, streak detection, SL clamp, hold M bars, immediate vs blocked re-entry.
+    {
+        // (a) Validation & registration via INP_StrategyId.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        INP_StrategyId = STRAT_CANDLE_REVERSAL;
+        INP_KernelSymbol = "MES"; INP_KernelTimeframe = PERIOD_H1;
+        INP_KernelUseTimer = false; INP_KernelPersistState = false;
+        INP_CREnableEntry = true; INP_CRStreakBars = 3; INP_CRHoldBars = 1;
+        INP_CRAllowImmediateReentry = true; INP_CRATRPeriod = 14;
+        INP_CRStopATRMult = 20.0; INP_CRTakeATRMult = 0.0; INP_CROncePerBar = true;
+        bool cr_valid_ok = (ValidateInputs() && OnInit() == INIT_SUCCEEDED &&
+                            Signals_EntryBlockCount() == 1 && Signals_ExitBlockCount() == 2);
+        OnDeinit(0);
+
+        INP_CRStreakBars = 0; bool bad_s0 = !ValidateInputs();
+        INP_CRStreakBars = 51; bool bad_s51 = !ValidateInputs();
+        INP_CRStreakBars = 3; INP_CRHoldBars = 0; bool bad_h0 = !ValidateInputs();
+        INP_CRHoldBars = 501; bool bad_h501 = !ValidateInputs();
+        INP_CRHoldBars = 1; INP_CRATRPeriod = 0; bool bad_atr = !ValidateInputs();
+        INP_CRATRPeriod = 14; INP_CRStopATRMult = std::numeric_limits<double>::quiet_NaN(); bool bad_sl_nan = !ValidateInputs();
+        INP_CRStopATRMult = 20.0; INP_CRTakeATRMult = -1.0; bool bad_tp_neg = !ValidateInputs();
+        INP_CRTakeATRMult = 0.0;
+        bool cr_bounds_ok = (bad_s0 && bad_s51 && bad_h0 && bad_h501 && bad_atr && bad_sl_nan && bad_tp_neg);
+
+        // (b) Streak detection: 3 white -> Short, 3 black -> Long, doji/mixed -> None.
+        MqlArray<Bar> b(6);
+        const datetime t0 = 1735689600;
+        for (int i = 0; i < 6; ++i) {
+            b[i].Reset();
+            b[i].time = t0 - i * 3600;
+            b[i].open = 100.0; b[i].close = 101.0; b[i].high = 102.0; b[i].low = 99.0;
+        }
+        bool white_ok = (CandleReversal_EvalStreak(3, b) == ES_Short);
+        for (int i = 1; i <= 3; ++i) { b[i].open = 101.0; b[i].close = 100.0; }
+        bool black_ok = (CandleReversal_EvalStreak(3, b) == ES_Long);
+        b[2].open = 100.0; b[2].close = 100.0; // doji breaks streak
+        bool doji_ok = (CandleReversal_EvalStreak(3, b) == ES_None);
+        b[2].open = 100.0; b[2].close = 101.0; // mixed breaks streak
+        bool mixed_ok = (CandleReversal_EvalStreak(3, b) == ES_None);
+
+        // (c) Low-price wide 20*ATR Long SL positive clamp & zero-ATR fallback.
+        MqlArray<Bar> lowb(60);
+        for (int i = 0; i < 60; ++i) {
+            lowb[i].Reset();
+            lowb[i].time = t0 - i * 3600;
+            lowb[i].open = 2.50; lowb[i].close = 2.40; lowb[i].high = 2.65; lowb[i].low = 2.40; // TR=0.25 -> 20*ATR=5.0 > 2.50
+        }
+        CandleReversalConfig lcfg; lcfg.Reset();
+        SymbolMeta lmeta; lmeta.Reset(); lmeta.point = 0.001; lmeta.tick_size = 0.001; lmeta.digits = 3;
+        double sdist = 0.0, tdist = 0.0;
+        bool clamp_ok = (CandleReversal_CalcStopDists(lcfg, lowb, ES_Long, 2.50, lmeta, sdist, tdist) &&
+                         sdist > 0.0 && (2.50 - sdist) >= 2.50 * 0.05 - 1e-9 && tdist == 0.0);
+
+        MqlArray<Bar> flatb(60);
+        for (int i = 0; i < 60; ++i) {
+            flatb[i].Reset();
+            flatb[i].time = t0 - i * 3600;
+            flatb[i].open = 2.50; flatb[i].close = 2.50; flatb[i].high = 2.50; flatb[i].low = 2.50;
+        }
+        double zdist = 0.0, ztdist = 0.0;
+        bool zero_atr_ok = (CandleReversal_CalcStopDists(lcfg, flatb, ES_Long, 2.50, lmeta, zdist, ztdist) &&
+                            zdist >= 2.50 * 0.05 - 1e-9 && (2.50 - zdist) > 0.0);
+
+        // (d) Hold M=1,2,3 bars & immediate re-entry (XR_Reverse on continuing streak vs XR_Time on broken streak).
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        PlatformMT5_Bind();
+        g_env().bars.clear();
+        for (int i = 0; i < 60; ++i) {
+            MqlRates r;
+            r.time = t0 - i * 3600;
+            r.open = 5000.0; r.close = 5005.0; r.high = 5006.0; r.low = 4999.0; r.tick_volume = 100; r.real_volume = 100; r.spread = 0;
+            g_env().bars.push_back(r); // all white bars
+        }
+        MarketSnapshot ms; ms.Reset();
+        ms.symbol = "MES"; ms.data_valid = true; ms.bid = 5005.0; ms.ask = 5005.25; ms.time = t0;
+        ms.meta.point = 0.25; ms.meta.tick_size = 0.25; ms.meta.digits = 2;
+
+        CCandleReversalStrategy strat;
+        CandleReversalConfig scfg; scfg.Reset(); scfg.streak_bars = 3; scfg.hold_bars = 2; scfg.allow_immediate_reentry = true;
+        strat.Configure(scfg);
+        strat.BindMagicBase(TSB_MAGIC_BASE);
+        PositionInfo pos; pos.Reset(); pos.symbol = "MES"; pos.is_long = false;
+        pos.magic = TSB::MagicFor("CANDLE_REV", TSB_MAGIC_BASE); pos.open_time = t0 - 3600; // held 1 bar < 2
+
+        MqlArray<Bar> sbars(60);
+        for (int i = 0; i < 60; ++i) {
+            sbars[i].time = g_env().bars[i].time; sbars[i].open = g_env().bars[i].open;
+            sbars[i].high = g_env().bars[i].high; sbars[i].low = g_env().bars[i].low; sbars[i].close = g_env().bars[i].close;
+        }
+        ExitAdvice adv;
+        bool hold1_no_exit = !strat.ExitBlock()->Evaluate(pos, TF_H1, ms, sbars, adv);
+        pos.open_time = t0 - 7200; // held 2 bars >= 2, streak still white -> XR_Reverse ES_Short
+        bool hold2_rev_ok = (strat.ExitBlock()->Evaluate(pos, TF_H1, ms, sbars, adv) &&
+                             adv.exit_now && adv.reason == XR_Reverse && adv.reverse_side == ES_Short && adv.reverse_sl_dist > 0.0);
+        // Break streak on bars[1] -> XR_Time flat exit
+        sbars[1].open = 5005.0; sbars[1].close = 5000.0;
+        bool hold2_flat_ok = (strat.ExitBlock()->Evaluate(pos, TF_H1, ms, sbars, adv) &&
+                              adv.exit_now && adv.reason == XR_Time && adv.reverse_side == ES_None);
+        // allow_immediate_reentry=false always returns XR_Time even on intact streak
+        sbars[1].open = 5000.0; sbars[1].close = 5005.0;
+        scfg.allow_immediate_reentry = false;
+        strat.Configure(scfg);
+        strat.BindMagicBase(TSB_MAGIC_BASE);
+        bool no_reentry_ok = (strat.ExitBlock()->Evaluate(pos, TF_H1, ms, sbars, adv) &&
+                              adv.exit_now && adv.reason == XR_Time);
+
+        // (e) Full Kernel cycle with immediate_reentry=false sets g_kernel_no_reentry_bar on exit bar;
+        //     single position per symbol stays enforced.
+        ResetEnv("MES", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().bars.clear();
+        for (int i = 0; i < 60; ++i) {
+            MqlRates r;
+            r.time = t0 - i * 3600;
+            r.open = 5000.0; r.close = 5005.0; r.high = 5006.0; r.low = 4999.0; r.tick_volume = 100; r.real_volume = 100; r.spread = 0;
+            g_env().bars.push_back(r);
+        }
+        g_env().digits = 2; g_env().point = 0.25; g_env().tick_size = 0.25;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25; g_env().tick_value_profit = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 100.0;
+        g_env().margin_per_lot = 1000.0;
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        g_env().server_time = t0; g_env().tick_time = t0; g_env().bid = 5005.0; g_env().ask = 5005.25;
+        g_env().equity = 500000.0; g_env().balance = 500000.0; g_env().margin_free = 500000.0;
+        INP_StrategyId = STRAT_CANDLE_REVERSAL;
+        INP_KernelSymbol = "MES"; INP_KernelTimeframe = PERIOD_H1;
+        INP_KernelStartPaused = false; INP_KernelUseTimer = false; INP_KernelPersistState = false;
+        INP_CRStreakBars = 3; INP_CRHoldBars = 1; INP_CRAllowImmediateReentry = false;
+        INP_RiskPerTradePct = 100.0; INP_MinRiskReward = 0.0; INP_RiskMinStopPts = 0.0;
+        INP_RiskMaxVolumeCap = 1.0; INP_RiskRequireIntVol = true; INP_PortfolioMaxPerSymbol = 1;
+        INP_PortfolioMaxConcurrent = 1; INP_PortfolioMaxOpenRiskPct = 0.0;
+        INP_ExecMaxSpreadPts = 0.0; INP_PMTrailMode = PM_TRAIL_NONE; INP_ExitMaxHoldBars = 0;
+        INP_StateMaxDailyDDPct = 0.0; INP_StateMaxTotalDDPct = 0.0; INP_AMPEnable = false;
+        bool kinit_ok = (OnInit() == INIT_SUCCEEDED);
+        Kernel_Tick(); // opens 1 Short at t0
+        bool one_pos_ok = (g_env().positions.size() == 1 && g_env().positions[0].type == POSITION_TYPE_SELL);
+        // Advance 1 bar (t0 + 3600) with white bar continuing -> exits and stays flat (no_reentry_bar).
+        MqlRates next_b; next_b.time = t0 + 3600; next_b.open = 5005.0; next_b.close = 5010.0;
+        next_b.high = 5011.0; next_b.low = 5004.0; next_b.tick_volume = 100; next_b.real_volume = 100; next_b.spread = 0;
+        g_env().bars.insert(g_env().bars.begin(), next_b);
+        g_env().server_time = t0 + 3600; g_env().tick_time = t0 + 3600; g_env().bid = 5010.0; g_env().ask = 5010.25;
+        Kernel_Tick();
+        bool k_no_re_ok = (g_env().positions.empty() && g_kernel_no_reentry_bar == next_b.time);
+        OnDeinit(0);
+
+        // Now verify allow_immediate_reentry=true closes and immediately re-opens 1 Short on the exit bar.
+        g_env().positions.clear();
+        g_env().bars.erase(g_env().bars.begin());
+        g_env().server_time = t0; g_env().tick_time = t0; g_env().bid = 5005.0; g_env().ask = 5005.25;
+        INP_CRAllowImmediateReentry = true;
+        OnInit();
+        Kernel_Tick();
+        bool imm_open_ok = (g_env().positions.size() == 1);
+        g_env().bars.insert(g_env().bars.begin(), next_b);
+        g_env().server_time = t0 + 3600; g_env().tick_time = t0 + 3600; g_env().bid = 5010.0; g_env().ask = 5010.25;
+        Kernel_Tick();
+        bool imm_re_ok = (g_env().positions.size() == 1 && g_env().positions[0].type == POSITION_TYPE_SELL &&
+                          g_env().positions[0].time == next_b.time);
+        OnDeinit(0);
+
+        // Restore defaults for downstream tests.
+        INP_StrategyId = STRAT_EMA_CROSS;
+        INP_KernelStartPaused = true; INP_RiskPerTradePct = 0.5; INP_MinRiskReward = 1.5;
+        INP_RiskMinStopPts = 10.0; INP_RiskMaxVolumeCap = 0.0; INP_RiskRequireIntVol = false;
+        INP_PortfolioMaxOpenRiskPct = 2.0; INP_ExecMaxSpreadPts = 30.0; INP_PMTrailMode = PM_TRAIL_ATR;
+        INP_ExitMaxHoldBars = 240; INP_StateMaxDailyDDPct = 3.0; INP_StateMaxTotalDDPct = 8.0;
+        PlatformMT5_Bind();
+
+        ECheck(cr_valid_ok && cr_bounds_ok && white_ok && black_ok && doji_ok && mixed_ok &&
+               clamp_ok && zero_atr_ok && hold1_no_exit && hold2_rev_ok && hold2_flat_ok &&
+               no_reentry_ok && kinit_ok && one_pos_ok && k_no_re_ok && imm_open_ok && imm_re_ok,
+               "E2E-118: CandleReversal bounds, streaks, SL clamp, hold M bars, immediate vs blocked re-entry");
+    }
 }
 
 
