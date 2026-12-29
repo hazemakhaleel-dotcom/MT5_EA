@@ -1,4 +1,4 @@
-# SHATrade Winning Strategies Playbook (Phases 1–12)
+# SHATrade Winning Strategies Playbook (Phases 1–13)
 
 Plain-English reference covering **every validated winning strategy** (5 core sleeves + 4 new literature-backed winners from Phase 11) individually and in **combined shared-account portfolios** (`5`, `6`, `8`, and `9` strategies across Full, `CME-5` Micros, `CME-4` Micros, and the **new default physically deliverable `REAL6` universe**). All tests use real `M1` Bid/Ask execution (`Model=1` MT5 parity), `$4.50` round-turn full-contract fee (`$1.50` real Micro fee), `MaxSpread = 10` ticks, strict `H1 (2017–2021)` selection → untouched `OOS H2 (2022–2026)` & `2022–2025`, and **10 independent fresh-deposit calendar years (`2017–2026`, fresh `5×` overnight margin every Jan 1)**.
 
@@ -254,3 +254,70 @@ Tested via [loop12b_untried_opts.py](file:///home/antigravity/hazemakhaleel-dotc
 
 *(Top `REAL6` setups: **`VOL_5S_1.0/1.5pct`** for `10/10` green consistency and **`VOL_9S_1.5pct_BRK8`** — without roll-week exclusion — for highest risk-adjusted growth, `P(neg) = 3.8%` and `P(SO) = 0.0%`.)*
 
+---
+
+## Section E — Phase 13: Clean 6-Strategy Shortlist & Loss-Cutting Exit Optimization (`REAL6`)
+
+To eliminate weak and redundant strategies before MT5 porting, Phase 13 cut **6 noisy or overlapping variants** (`W4_NY` `6/10` green & `0.58` corr w/ `W1_NY`; `W6_DON` `5/10` green / `-16%` worst year; `N1_P11` `8.5` trades/yr; `S1_B` `-18%` swings; raw `W3a_NC` & `W3a_C25` replaced by `W3a_LIM10`) and kept **6 uncorrelated strategies** (`-0.05` to `+0.15` corr): **`S1_UNI`**, **`S2_TRL`**, **`S3_NC`**, **`N3_P11`**, **`W1_NY`**, and **`W3a_LIM10`**.
+
+To minimize losses on bad trades without look-ahead bias, [mt5_parity_engine.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/mt5_parity_engine.py) gained **4 causal C++20 exit hooks** (all verified synthetically, `math_err = 0.0`):
+- `step_trig_r` / `step_sl_r`: one-shot protective stop step-up after reaching an R threshold.
+- `early_cut_bars` / `early_cut_r`: early exit on a closed TF bar if trade remains underwater.
+- `decay_start_bars` / `decay_step_r`: time-decay SL risk ratchet.
+- `r_trail_trig_r` / `r_trail_dist_r`: peak-distance R-multiple ratchet trail.
+
+Sweeps ran via [loop13a_exit_opt_6sleeves.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop13a_exit_opt_6sleeves.py) (`1,162` strictly H1-ranked exit configs → untouched OOS H2) and portfolio checks via [loop13b_clean6_portfolio_validation.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop13b_clean6_portfolio_validation.py) (`46` portfolio configs + `3` rolling `3y→1y` walk-forward runs + `18` fresh-deposit 1,000-trial weekly block-bootstrap Monte Carlo runs).
+
+### E.1 Before vs. After Loss-Cutting Exit Optimization (`REAL6`, `SO = 0`)
+
+| Strategy | Dep (`$`) | Status & Winning Exit Rule | PF Full (`H1/H2/22–25`) | `2t` PF | Avg Loss (`$` / `R`) | Worst 5% (`$`) | FY Gain % (`Avg/Yr`) | FY Max DD (`$ / %`) | Grn |
+| :--- | ---: | :--- | :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| `S1_UNI` Base (`S1_P11`) | \$109,030 | Base (`BE1.0+T1.5`, `FIX25`) | 1.24 (`1.74/1.10/1.02`) | 1.16 | -\$403 (`-0.92R`) | -\$44,013 | +42.1% (`+4.2%`) | \$12,010 / 10.4% | 7/10 |
+| **`S1_UNI` P13** | \$109,030 | **PROMOTED** (`STP0.5/0.0+RTL0.75/0.65+FRI2045`) | **1.39** (`1.79/1.27/1.24`) | **1.27** | **-\$266 (`-0.62R`, -34%)** | **-\$40,010** | **+48.3%** (`+4.8%`) | **\$7,534 / 5.3%** | 7/10 |
+| `N3_P11` Base | \$96,380 | Base (`SL0.5×Rng, H12, C25`) | 1.27 (`1.44/1.23/1.26`) | 1.22 | -\$249 (`-1.02R`) | -\$68,277 | +70.3% (`+7.0%`) | \$17,015 / 13.7% | 8/10 |
+| **`N3_P11` P13** | \$96,380 | **PROMOTED** (`STP0.5/-0.25+EC2/-0.4`) | **1.29** (`1.54/1.23/1.20`) | 1.20 | **-\$149 (`-0.61R`, -40%)** | **-\$53,665** | +52.5% (`+5.3%`) | **\$14,497 / 12.0%** | **9/10** |
+| `W1_NY` Base | \$34,325 | Base (`SL1.5, H8, C15`) | 1.26 (`1.22/1.27/1.29`) | 1.22 | -\$247 (`-0.92R`) | -\$30,602 | +89.1% (`+8.9%`) | \$8,521 / 17.5% | 8/10 |
+| **`W1_NY` P13** | \$34,325 | **PROMOTED** (`H10+SG4/0.0`) | **1.27** (`1.33/1.25/1.33`) | **1.23** | **-\$208 (`-0.79R`, -16%)** | -\$31,830 | +88.1% (`+8.8%`) | **\$7,234** / 18.1% | 8/10 |
+| `S3_NC` Base | \$52,195 | Base (`SL1.25, TP2.0, H96, NC`) | 2.13 (`2.53/1.98/1.70`) | 2.10 | -\$694 (`-0.83R`) | -\$10,796 | +100.6% (`+10.1%`) | \$9,107 / 12.6% | 7/10 |
+| **`S3_NC` P13** | \$52,195 | **PROMOTED** (`TP2.5+EC24/-0.45`) | **2.30** (`3.07/2.02/1.52`) | **2.28** | **-\$510 (`-0.65R`, -27%)** | -\$11,245 | **+104.0%** (`+10.4%`) | **\$8,296 / 11.5%** | 7/10 |
+| `W3a_LIM10` | \$74,195 | **KEPT BASE** (`LIM10/8h, SL1.5, H10`) | **1.45** (`2.27/1.30/1.53`) | **1.44** | -\$1,347 (`-0.87R`) | -\$27,738 | +76.5% (`+7.7%`) | \$26,716 / 26.7% | **9/10** |
+| `S2_TRL` | \$33,495 | **KEPT BASE** (`SL1.5, T1.0, H12`) | **1.66** (`2.01/1.49/1.80`) | **1.53** | **-\$101 (`-0.39R`)** | **-\$6,729** | +48.4% (`+4.8%`) | **\$2,805 / 7.6%** | **9/10** |
+
+*(Per-symbol note: `W1_NY` also passed causal H1 & H2 on `SIL` (`1.28 / 1.25 / +$14.5k`) and `ZSE` (`1.27 / 1.49 / +$24.7k`), though full `H1SYM` lowered overall portfolio PF `1.43 → 1.29` because it pulled in weak `ZCE`/`CLE` pairs.)*
+
+### E.2 Clean 6-Strategy Combined Portfolio Frontier (`2017–2026` Fresh-Deposit Years)
+
+| Portfolio (`Initial Deposit`) | PF Full (`H1/H2`) | FY Gain % (`Avg/Yr`) | `ex-2026` | Best / Worst Yr | FY Max DD (`$ / %`) | Grn (`SO`) | MC `P50` / `P95 DD` / `P(neg)` |
+| :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
+| `P12_CLEAN6_1X` (`$115,080`) | 1.36 (`1.69/1.27`) | +234.3% (`+23.5%`) | +187.9% | +63.0% / -0.4% | \$32,598 / 16.3% | 9/10 (`0`) | +22.0% / 17.2% / 8.9% |
+| `P13_CLEAN6_1X` (`$115,080`) | **1.43** (`1.82/1.32`) | +226.5% (`+22.7%`) | +184.0% | +70.3% / -6.4% | \$32,486 / 16.6% | 9/10 (`0`) | +21.7% / **14.4%** / 7.3% |
+| `P12_CLEAN6_V15B8` (`$115,080`) | 1.38 (`1.72/1.28`) | +565.6% (`+56.7%`) | +508.2% | +138.0% / **+1.8%** | \$54,691 / **23.4%** | **10/10** (`0`) | +54.1% / 32.4% / 5.0% |
+| **`HYBRID_S3_W1_V15B8`** (`$115,080`) | 1.37 (`1.77/1.26`) | **+567.6%** (`+56.9%`) | **+515.5%** | +148.8% / **+0.2%** | \$54,720 / 24.0% | **10/10** (`0`) | **+54.0%** / 31.7% / 4.7% |
+| `HYBRID_S3_W1_VOL15` (`$115,080`) | 1.37 (`1.76/1.26`) | **+620.7%** (`+62.2%`) | **+578.8%** | +149.2% / **+2.1%** | \$77,362 / 32.6% | **10/10** (`0`) | — |
+| **`HYBRID_S1_S3_V15B8`** (`$115,080`) | 1.38 (`1.68/1.30`) | +547.7% (`+54.9%`) | +492.7% | +132.4% / -4.5% | \$50,961 / 24.8% | 8/10 (`0`) | +53.6% / **27.8%** / **4.3%** |
+| **`P13_CLEAN6_V15B8`** (`$115,080`) | **1.40** (`1.77/1.30`) | +488.9% (`+49.0%`) | +450.1% | +124.5% / -13.9% | **\$49,360 / 24.0%** | 8/10 (`0`) | +48.6% / **26.2%** / 5.0% |
+| `HYBRID_S3_W1_V15B8_SLIP2T` (`$115,080`) | 1.31 (`1.60/1.23`) | +440.0% (`+44.1%`) | +397.0% | +133.4% / -5.2% | \$61,565 / 27.3% | 8/10 (`0`) | — |
+| `P13_CLEAN6_V15B8_SLIP2T` (`$115,080`) | 1.31 (`1.58/1.24`) | +389.1% (`+39.0%`) | +361.9% | +107.2% / -20.0% | \$52,788 / 26.8% | 8/10 (`0`) | +39.1% / 30.4% / 9.2% |
+| `P13_EX_CLE_1X` (`$74,380`) | **1.52** (`1.75/1.45`) | +284.1% (`+28.5%`) | +217.4% | +67.7% / -7.3% | **\$21,091 / 14.7%** | 9/10 (`0`) | — |
+| `P13_EX_CLE_V15B8` (`$74,380`) | 1.43 (`1.67/1.35`) | +497.7% (`+49.9%`) | +432.6% | +115.4% / -17.2% | \$27,092 / 20.6% | 8/10 (**`2`**) | +47.2% / 28.0% / 6.7% |
+
+- **All MC `P(stopout)` = `0.0%`** across the 18 runs (`HYBRID_S3_W1_V15B8` `ex-2026`: `P5/P50/P95 = +2.7/+54.3/+116.4%`, `P95 DD 26.7%`, `P(neg) 4.3%`; `HYBRID_S1_S3_V15B8` full: `P5 +2.5%`, `ex-2026 P(neg) 3.9%`; `P13_CLEAN6_V15B8` `ex-2026`: `P5 +3.3%`, `P95 DD 23.4%`, `P(neg) 3.9%`).
+- **Rolling `3y→1y` Causal Walk-Forward (`2020–2026`):** `P13_CLEAN6_WF_V15B8` `+360.1%` (`+51.4%/y`, **`6/7` green, `7/7` survived, `SO = 0`**); `P13_CLEAN6_WF_1X` `+187.3%` (`+26.8%/y`, `5/7` green, `7/7` survived, `SO = 0`); `P13_EX_CLE_WF_V15B8` hit `SO = 2` on `$74,380` — confirming full `$115,080` margin cushion is required for `VOL` sizing.
+- **Stop-Slippage Stress (`1/2/3t`, `P13_CLEAN6_V15B8`):** PF `1.36 / 1.31 / 1.28`, FY `+438.6% / +389.1% / +336.2%`, `8/8/7` green, `SO = 0` (`1×`: PF `1.39 / 1.35 / 1.32`).
+
+### E.3 `2017–2026` Year-by-Year Fresh-Deposit Matrix (`% Gain`, `$115,080` Fresh Deposit Every Jan 1)
+
+| Year | `P12_CLEAN6_V15B8` | **`HYBRID_S3_W1_V15B8`** | `HYBRID_S3_W1_VOL15` | `HYBRID_S1_S3_V15B8` | `P13_CLEAN6_V15B8` | `P13_CLEAN6_1X` |
+| :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017 | +13.6% | **+13.7%** | +13.4% | +9.6% | +13.1% | +2.1% |
+| 2018 | +3.2% | **+2.7%** | +2.1% | -0.1% | -1.4% | +0.4% |
+| 2019 | +47.0% | **+53.8%** | +54.2% | +41.4% | +38.0% | +6.0% |
+| 2020 | +97.6% | **+101.4%** | +101.4% | +93.9% | +107.4% | +24.6% |
+| 2021 | +138.0% | **+148.8%** | +149.2% | +132.4% | +124.5% | +60.2% |
+| 2022 | +69.5% | **+69.8%** | +106.6% | +88.7% | +69.7% | +70.3% |
+| 2023 | +1.8% | **+0.2%** | +3.6% | -4.5% | -13.9% | -6.4% |
+| 2024 | +42.9% | **+45.3%** | +46.4% | +40.0% | +28.8% | +6.3% |
+| 2025 | +94.6% | **+80.0%** | +102.1% | +91.2% | +83.9% | +20.5% |
+| 2026 | +57.4% | **+52.1%** | +41.9% | +55.1% | +38.8% | +42.5% |
+| **Total (`10y`)** | **+565.6%** | **+567.6%** | **+620.7%** | **+547.7%** | **+488.9%** | **+226.5%** |
+| **Green Yrs** | **10/10** | **10/10** | **10/10** | 8/10 | 8/10 | 9/10 |

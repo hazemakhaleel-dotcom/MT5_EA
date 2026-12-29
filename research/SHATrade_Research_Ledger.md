@@ -682,3 +682,46 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
   - **`VOL_9S_1.5pct_BRK8`:** **`P5/P50/P95 = +5.7/+72.5/+149.3%`** (`ex-2026`: **`+8.1/+71.8/+151.3%`**), `P95/P99 DD 33.7/45.1%`, **`P(neg) 3.8%` (`3.1%`)**, **`P(SO) 0.0%/0.0%`**.
   - `SYNTH_9S_VOL15_BRK8` (`0t` / `2t`): `P50 +50.6%` / `+40.9%`, `P95 DD 34.2%` / `37.8%`, `P(neg) 8.7%` / `12.6%`, `P(SO) 0.0%` / `0.0%` (`0.1%` `ex-2026` at `2t`).
 
+---
+
+## 18. Phase 13 — Clean 6-Strategy Shortlist & Loss-Cutting Exit Optimization (`REAL6`)
+
+- **Shortlist Cut:** Removed 6 weak/redundant variants (`W4_NY` `6/10` grn & `0.58` corr w/ `W1_NY`; `W6_DON` `5/10` grn / `-16%` wst; `N1_P11` `8.5` tr/y; `S1_B` `-18%` swings; raw `W3a_NC`/`W3a_C25` replaced by `W3a_LIM10`). Kept **6 distinct uncorrelated strategies** (`-0.05` to `+0.15` corr): `S1`, `S2_TRL`, `S3_NC`, `N3_P11`, `W1_NY`, `W3a_LIM10`.
+- **Engine Upgrade:** [mt5_parity_engine.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/mt5_parity_engine.py) extended with 4 causal C++20 loss-cutting exit hooks (`step_trig_r`/`step_sl_r`, `early_cut_bars`/`early_cut_r`, `decay_start_bars`/`decay_step_r`, `r_trail_trig_r`/`r_trail_dist_r`; all 4 verified synthetically to `<1e-9` and `max_math_err=0.0`, `GCE SR_BREAK` unchanged at `210` tr / `$101,665.0`).
+- **Scripts & CSVs:** [loop13a_exit_opt_6sleeves.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop13a_exit_opt_6sleeves.py) (`1,162` strictly H1-ranked exit configs, `52.5s`) → `loop13a_{exit_opt_sweep.csv,sleeve_before_after.csv,promoted_configs.json}`; [loop13b_clean6_portfolio_validation.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop13b_clean6_portfolio_validation.py) (`56.8s`) → `loop13b_clean6_{portfolio,yearly,montecarlo}.csv`.
+
+### 18.1 Before vs. After Exit Optimization (`REAL6`, `H1-Ranked → Untouched OOS H2`, `SO = 0`)
+
+| Strategy | Dep (`$`) | Status & Winning Exit Rule | PF Full (`H1/H2/22–25`) | `2t` PF | Avg Loss (`$` / `R`) | Worst 5% (`$`) | FY Gain % (`Avg/Yr`) | FY Max DD (`$ / %`) | Grn |
+| :--- | ---: | :--- | :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| `S1_UNI` Base (`S1_P11`) | \$109,030 | Base (`BE1.0+T1.5`, `FIX25`) | 1.24 (`1.74/1.10/1.02`) | 1.16 | -\$403 (`-0.92R`) | -\$44,013 | +42.1% (`+4.2%`) | \$12,010 / 10.4% | 7/10 |
+| **`S1_UNI` P13** | \$109,030 | **PROMOTED** (`STP0.5/0.0+RTL0.75/0.65+FRI2045`) | **1.39** (`1.79/1.27/1.24`) | **1.27** | **-\$266 (`-0.62R`, -34%)** | **-\$40,010** | **+48.3%** (`+4.8%`) | **\$7,534 / 5.3%** | 7/10 |
+| `N3_P11` Base | \$96,380 | Base (`SL0.5×Rng, H12, C25`) | 1.27 (`1.44/1.23/1.26`) | 1.22 | -\$249 (`-1.02R`) | -\$68,277 | +70.3% (`+7.0%`) | \$17,015 / 13.7% | 8/10 |
+| **`N3_P11` P13** | \$96,380 | **PROMOTED** (`STP0.5/-0.25+EC2/-0.4`) | **1.29** (`1.54/1.23/1.20`) | 1.20 | **-\$149 (`-0.61R`, -40%)** | **-\$53,665** | +52.5% (`+5.3%`) | **\$14,497 / 12.0%** | **9/10** |
+| `W1_NY` Base | \$34,325 | Base (`SL1.5, H8, C15`) | 1.26 (`1.22/1.27/1.29`) | 1.22 | -\$247 (`-0.92R`) | -\$30,602 | +89.1% (`+8.9%`) | \$8,521 / 17.5% | 8/10 |
+| **`W1_NY` P13** | \$34,325 | **PROMOTED** (`H10+SG4/0.0`) | **1.27** (`1.33/1.25/1.33`) | **1.23** | **-\$208 (`-0.79R`, -16%)** | -\$31,830 | +88.1% (`+8.8%`) | **\$7,234** / 18.1% | 8/10 |
+| `S3_NC` Base | \$52,195 | Base (`SL1.25, TP2.0, H96, NC`) | 2.13 (`2.53/1.98/1.70`) | 2.10 | -\$694 (`-0.83R`) | -\$10,796 | +100.6% (`+10.1%`) | \$9,107 / 12.6% | 7/10 |
+| **`S3_NC` P13** | \$52,195 | **PROMOTED** (`TP2.5+EC24/-0.45`) | **2.30** (`3.07/2.02/1.52`) | **2.28** | **-\$510 (`-0.65R`, -27%)** | -\$11,245 | **+104.0%** (`+10.4%`) | **\$8,296 / 11.5%** | 7/10 |
+| `W3a_LIM10` | \$74,195 | **KEPT BASE** (`LIM10/8h, SL1.5, H10`) | **1.45** (`2.27/1.30/1.53`) | **1.44** | -\$1,347 (`-0.87R`) | -\$27,738 | +76.5% (`+7.7%`) | \$26,716 / 26.7% | **9/10** |
+| `S2_TRL` | \$33,495 | **KEPT BASE** (`SL1.5, T1.0, H12`) | **1.66** (`2.01/1.49/1.80`) | **1.53** | **-\$101 (`-0.39R`)** | **-\$6,729** | +48.4% (`+4.8%`) | **\$2,805 / 7.6%** | **9/10** |
+
+*(Causal `6×6` discovery: `W1_NY` also passed H1/H2 on `SIL` (`H1 1.28 / H2 1.25 / +$14.5k`) and `ZSE` (`H1 1.27 / H2 1.49 / +$24.7k`), though full `H1SYM` lowered overall portfolio PF `1.43 → 1.29` because it also pulled in weak `ZCE`/`CLE` pairs.)*
+
+### 18.2 Clean 6-Strategy Combined Portfolio Frontier (`P12` vs `P13` vs Hybrids, `2017–2026`)
+
+| Portfolio (`Dep`) | PF Full (`H1/H2`) | FY Gain % (`Avg/Yr`) | `ex-2026` | Bst / Wst Yr | FY Max DD (`$ / %`) | Grn (`SO`) | MC `P50` / `P95 DD` / `P(neg)` |
+| :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
+| `P12_CLEAN6_1X` (`$115,080`) | 1.36 (`1.69/1.27`) | +234.3% (`+23.5%`) | +187.9% | +63% / -0% | \$32,598 / 16.3% | 9/10 (`0`) | +22.0% / 17.2% / 8.9% |
+| `P13_CLEAN6_1X` (`$115,080`) | **1.43** (`1.82/1.32`) | +226.5% (`+22.7%`) | +184.0% | +70% / -6% | \$32,486 / 16.6% | 9/10 (`0`) | +21.7% / **14.4%** / 7.3% |
+| `P12_CLEAN6_V15B8` (`$115,080`) | 1.38 (`1.72/1.28`) | +565.6% (`+56.7%`) | +508.2% | +138% / **+2%** | \$54,691 / **23.4%** | **10/10** (`0`) | +54.1% / 32.4% / 5.0% |
+| **`HYBRID_S3_W1` `V1.5+B8`** (`$115,080`) | 1.37 (`1.77/1.26`) | **+567.6%** (`+56.9%`) | **+515.5%** | +149% / **+0%** | \$54,720 / 24.0% | **10/10** (`0`) | **+54.0%** / 31.7% / **4.7%** |
+| **`HYBRID_S1_S3` `V1.5+B8`** (`$115,080`) | 1.38 (`1.68/1.30`) | +547.7% (`+54.9%`) | +492.7% | +132% / -5% | \$50,961 / 24.8% | 8/10 (`0`) | +53.6% / **27.8%** / **4.3%** |
+| **`P13_CLEAN6_V15B8`** (`$115,080`) | **1.40** (`1.77/1.30`) | +488.9% (`+49.0%`) | +450.1% | +125% / -14% | **\$49,360 / 24.0%** | 8/10 (`0`) | +48.6% / **26.2%** / 5.0% |
+| `HYBRID_S3_W1` `V1.5+B8` (`2t` slip) | 1.31 (`1.60/1.23`) | +440.0% (`+44.1%`) | +397.0% | +133% / -5% | \$61,565 / 27.3% | 8/10 (`0`) | — |
+| `P13_CLEAN6_V15B8` (`2t` slip) | 1.31 (`1.58/1.24`) | +389.1% (`+39.0%`) | +361.9% | +107% / -20% | \$52,788 / 26.8% | 8/10 (`0`) | +39.1% / 30.4% / 9.2% |
+| `P13_EX_CLE_1X` (`$74,380`) | **1.52** (`1.75/1.45`) | +284.1% (`+28.5%`) | +217.4% | +68% / -7% | **\$21,091 / 14.7%** | 9/10 (`0`) | — |
+| `P13_EX_CLE_V15B8` (`$74,380`) | 1.43 (`1.67/1.35`) | +497.7% (`+49.9%`) | +432.6% | +115% / -17% | \$27,092 / 20.6% | 8/10 (**`2`**) | +47.2% / 28.0% / 6.7% |
+
+- **Walk-Forward (`3y→1y`, `2020–2026`):** `P13_CLEAN6_WF_V15B8` `+360.1%` (`+51.4%/y`, **`6/7` grn, `7/7` srv, `SO=0`**); `P13_CLEAN6_WF_1X` `+187.3%` (`5/7` grn, `7/7` srv, `SO=0`); `P13_EX_CLE_WF_V15B8` hit `SO=2` on `$74,380` — proving `$115,080` margin cushion (or tighter margin cap) is essential for `VOL` sizing.
+- **Slippage Stress (`1/2/3t`, `P13_CLEAN6_V15B8`):** PF `1.36 / 1.31 / 1.28`, FY `+438.6% / +389.1% / +336.2%`, `8/8/7` green, `SO = 0` (`1×`: PF `1.39 / 1.35 / 1.32`).
+- **Key Lesson (Ablation):** Tightening **all 4** sleeves cut tail DD strongly (`MC P95 DD 32.4% → 26.2%`, `PF 1.38 → 1.40`) but clipped `N3` winners in chop (`2023: -14%`). Keeping `N3_P11` wide while applying the `S3` + `W1` loss-cutters (**`HYBRID_S3_W1`**) preserves **`10/10` green years (`SO=0`)** across `VOL1.0`, `VOL1.5`, AND `V1.5+B8` while improving return (`+567.6%`), `P95 DD` (`31.7%`), and `P(neg)` (`4.7%`).

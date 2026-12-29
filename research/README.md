@@ -8,7 +8,7 @@ This folder archives the complete Python & compiled C++20 backtesting suite, his
 research/
 ├── README.md                        # This guide
 ├── Winning_Strategies_Playbook.md   # Clean rules & test results (standalone + combined)
-├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-12+)
+├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-13+)
 ├── scripts/                         # All Python engines, loops & MT5 validation runners
 │   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator (REAL6 default)
 │   ├── sr_tl_lib.py                 # Causal S/R zones, pivot trendlines & MTF merge
@@ -21,6 +21,8 @@ research/
 │   ├── loop11c_combined_upgrade.py  # Phase 11 upgraded combined portfolios & 10x10 corr
 │   ├── loop12a_real6_baseline.py    # Phase 12A REAL6 default universe baseline
 │   ├── loop12b_untried_opts.py      # Phase 12B 7 untried optimization ideas on REAL6
+│   ├── loop13a_exit_opt_6sleeves.py # Phase 13A loss-cutting exit optimization on 6 keepers
+│   ├── loop13b_clean6_portfolio_validation.py # Phase 13B clean-6 portfolio, WF & MC validation
 │   └── ...                          # Phases 1-8 scripts & MT5 automation helpers
 └── results/                         # All CSV outputs + experiments_registry.csv
 ```
@@ -52,7 +54,7 @@ Requires Python 3.12+ (`numpy`, `pandas`) and `g++` (C++20).
 export SHATRADE_SCRATCH="$PWD/research/scripts"
 export SHATRADE_M1_CACHE="$PWD/research/scripts/m1_cache"
 
-# 1. Compile C++20 kernel & run unit/parity self-test (passes REAL6, Phase-12 hooks & GCE baseline):
+# 1. Compile C++20 kernel & run unit/parity self-test (passes REAL6, Phase-12/13 hooks & GCE baseline):
 python3 research/scripts/mt5_parity_engine.py --selftest
 
 # 2. Audit all 5 Phase-7 sleeves on M1 Bid/Ask parity:
@@ -72,6 +74,10 @@ python3 research/scripts/loop11c_combined_upgrade.py
 # 6. Run Phase 12 REAL6 default baseline & all 7 untried optimization ideas:
 python3 research/scripts/loop12a_real6_baseline.py
 python3 research/scripts/loop12b_untried_opts.py
+
+# 7. Run Phase 13 loss-cutting exit optimization & clean 6-strategy portfolio validation:
+python3 research/scripts/loop13a_exit_opt_6sleeves.py
+python3 research/scripts/loop13b_clean6_portfolio_validation.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.

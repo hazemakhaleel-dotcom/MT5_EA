@@ -99,6 +99,15 @@ struct SimParams {
     double partial_tp_r;     // >0 closes partial_frac of position at +partial_tp_r * init_r
     double partial_frac;
     int    partial_be;       // 1 moves SL to BE+be_buf_ticks after partial TP hit
+    // Phase 13 optional loss-cutting exit hooks (all default 0/0.0)
+    double step_trig_r;      // >0: once MFE >= step_trig_r*init_r, move SL once to entry + d*step_sl_r*init_r
+    double step_sl_r;        // may be negative (-0.25 cut), 0.0 (BE), or positive (profit lock)
+    int    early_cut_bars;   // >0: for 1 <= held_tf <= early_cut_bars, exit if profit <= early_cut_r*init_r
+    double early_cut_r;      // negative R threshold (e.g. -0.40)
+    int    decay_start_bars; // >0: starting at held_tf==decay_start_bars, shrink max SL risk by decay_step_r/bar
+    double decay_step_r;     // e.g. 0.15 -> 0.85R, 0.70R, ..., 0.0R
+    double r_trail_trig_r;   // >0: once best_ref reaches >= r_trail_trig_r*init_r, trail by r_trail_dist_r*init_r
+    double r_trail_dist_r;
 };
 
 struct SimResult {
@@ -334,6 +343,8 @@ extern "C" void run_sim_mt5(
         double rem_w = 1.0;
         double banked_mt5 = 0.0;
         bool partial_done = false;
+        bool step_applied = false;
+        double best_ref = entry_px;
         int64_t entry_ts = m1_ts[k];
         int64_t exit_ts = m1_ts[n_m1 - 1];
         double exit_px = entry_px;
@@ -427,6 +438,34 @@ extern "C" void run_sim_mt5(
                             reason = 7; // EX_SIG (stagnation exit)
                             exited = true;
                             break;
+                        }
+                    }
+                }
+                if (P->early_cut_bars > 0 && init_r > 0.0 && closed_bar >= entry_tf_idx) {
+                    int64_t held_tf = closed_bar - entry_tf_idx + 1;
+                    if (held_tf >= 1 && held_tf <= P->early_cut_bars) {
+                        double est_exit = (d == 1) ? m1_o[k] : (m1_o[k] + msp);
+                        if (d * (est_exit - entry_px) <= P->early_cut_r * init_r + 1e-12) {
+                            exit_ts = mts;
+                            exit_px = est_exit;
+                            reason = 7; // EX_SIG (early failed-trade cut)
+                            exited = true;
+                            break;
+                        }
+                    }
+                }
+                if (P->decay_start_bars > 0 && P->decay_step_r > 0.0 && init_r > 0.0 && closed_bar >= entry_tf_idx) {
+                    int64_t held_tf = closed_bar - entry_tf_idx + 1;
+                    if (held_tf >= P->decay_start_bars) {
+                        double rem_risk_r = std::max(0.0, 1.0 - static_cast<double>(held_tf - P->decay_start_bars + 1) * P->decay_step_r);
+                        double dec_sl = round_tick(entry_px - d * rem_risk_r * init_r, P->tick_size);
+                        double bid0 = m1_o[k];
+                        double ask0 = bid0 + msp;
+                        bool is_better = (d == 1) ? (dec_sl > sl + 1e-12) : (dec_sl < sl - 1e-12);
+                        bool valid_side = (d == 1) ? (dec_sl < bid0 - 1e-12) : (dec_sl > ask0 + 1e-12);
+                        if (dec_sl > 0.0 && is_better && valid_side) {
+                            sl = dec_sl;
+                            if (rem_risk_r <= 1e-9 && sl_stage < 1) sl_stage = 1;
                         }
                     }
                 }
@@ -563,6 +602,37 @@ extern "C" void run_sim_mt5(
                         }
                     }
                 }
+
+                // 5) Phase 13: protective step-up stop & R-multiple ratchet trail
+                if ((d == 1 && ref > best_ref) || (d == -1 && ref < best_ref)) {
+                    best_ref = ref;
+                }
+                if (!step_applied && P->step_trig_r > 0.0 && init_r > 0.0) {
+                    if (d * (ref - entry_px) + 1e-12 >= P->step_trig_r * init_r) {
+                        double st_sl = round_tick(entry_px + d * P->step_sl_r * init_r, P->tick_size);
+                        bool is_better = (d == 1) ? (st_sl > sl + 1e-12) : (st_sl < sl - 1e-12);
+                        bool valid_side = (d == 1) ? (st_sl < bid - 1e-12) : (st_sl > ask + 1e-12);
+                        if (st_sl > 0.0 && is_better && valid_side) {
+                            sl = st_sl;
+                            step_applied = true;
+                            if (P->step_sl_r >= -1e-9 && sl_stage < 1) sl_stage = 1;
+                        }
+                    }
+                }
+                if (P->r_trail_trig_r > 0.0 && P->r_trail_dist_r > 0.0 && init_r > 0.0) {
+                    if (d * (best_ref - entry_px) + 1e-12 >= P->r_trail_trig_r * init_r) {
+                        double rt_sl = round_tick(best_ref - d * P->r_trail_dist_r * init_r, P->tick_size);
+                        bool is_better = (d == 1) ? (rt_sl > sl + 1e-12) : (rt_sl < sl - 1e-12);
+                        bool valid_side = (d == 1) ? (rt_sl < bid - 1e-12) : (rt_sl > ask + 1e-12);
+                        if (rt_sl > 0.0 && is_better && valid_side) {
+                            double shift = std::fabs(rt_sl - sl);
+                            if (shift + 1e-12 >= min_move) {
+                                sl = rt_sl;
+                                sl_stage = 2;
+                            }
+                        }
+                    }
+                }
             }
             if (exited) break;
             k++;
@@ -680,6 +750,14 @@ class SimParams(ctypes.Structure):
         ("partial_tp_r", ctypes.c_double),
         ("partial_frac", ctypes.c_double),
         ("partial_be", ctypes.c_int),
+        ("step_trig_r", ctypes.c_double),
+        ("step_sl_r", ctypes.c_double),
+        ("early_cut_bars", ctypes.c_int),
+        ("early_cut_r", ctypes.c_double),
+        ("decay_start_bars", ctypes.c_int),
+        ("decay_step_r", ctypes.c_double),
+        ("r_trail_trig_r", ctypes.c_double),
+        ("r_trail_dist_r", ctypes.c_double),
     ]
 
 
@@ -865,6 +943,14 @@ def sim_mt5_parity(
     partial_tp_r: float = 0.0,
     partial_frac: float = 0.0,
     partial_be: int = 0,
+    step_trig_r: float = 0.0,
+    step_sl_r: float = 0.0,
+    early_cut_bars: int = 0,
+    early_cut_r: float = 0.0,
+    decay_start_bars: int = 0,
+    decay_step_r: float = 0.0,
+    r_trail_trig_r: float = 0.0,
+    r_trail_dist_r: float = 0.0,
     return_trades: bool = False,
 ) -> dict:
     lib = get_lib()
@@ -923,6 +1009,10 @@ def sim_mt5_parity(
         fri_flatten_hm=int(fri_flatten_hm),
         limit_pb_sl_frac=float(limit_pb_sl_frac), limit_exp_min=int(limit_exp_min),
         partial_tp_r=float(partial_tp_r), partial_frac=float(partial_frac), partial_be=int(partial_be),
+        step_trig_r=float(step_trig_r), step_sl_r=float(step_sl_r),
+        early_cut_bars=int(early_cut_bars), early_cut_r=float(early_cut_r),
+        decay_start_bars=int(decay_start_bars), decay_step_r=float(decay_step_r),
+        r_trail_trig_r=float(r_trail_trig_r), r_trail_dist_r=float(r_trail_dist_r),
     )
     res = SimResult()
 
@@ -1134,6 +1224,38 @@ def selftest():
     r_lim = sim_mt5_parity(tf_meta, m1_syn, "GCE", sig, sl_d, None, hold_bars=5,
                            sl_cap_mode="none", warmup_bars=1, limit_pb_sl_frac=0.05, limit_exp_min=10, return_trades=True)
     assert r_lim["trades"] == 1 and abs(r_lim["trades_log"][0]["entry_px"] - 99.6) < 1e-9 and r_lim["max_math_err"] == 0.0
+
+    # Phase 13 synthetic checks: step-up SL, R-multiple ratchet trail, early cut, time-decay SL
+    sl_p13 = np.full(6, 4.0, dtype=np.float64)
+    p13_o = np.array([100.0, 100.0, 100.0, 101.8, 99.2, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0])
+    p13_h = np.array([100.1, 100.1, 102.2, 101.9, 99.3, 99.1, 99.1, 99.1, 99.1, 99.1, 99.1, 99.1])
+    p13_l = np.array([99.9,  99.9,  99.8,  99.0,  98.9, 98.9, 98.9, 98.9, 98.9, 98.9, 98.9, 98.9])
+    p13_c = np.array([100.0, 100.0, 101.8, 99.2,  99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0])
+    m1_p13 = {"ts": m1_ts, "o": p13_o, "h": p13_h, "l": p13_l, "c": p13_c, "sp_clean": sp, "sp_raw": sp, "sp_ffill": sp, "sp_zero_fb": sp}
+    r_stp = sim_mt5_parity(tf_meta, m1_p13, "GCE", sig, sl_p13, None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, step_trig_r=0.5, step_sl_r=-0.25, return_trades=True)
+    assert r_stp["trades"] == 1 and r_stp["trades_log"][0]["exit_ts"] == int(m1_ts[3]) and abs(r_stp["trades_log"][0]["exit_px"] - 99.1) < 1e-9
+    assert r_stp["trades_log"][0]["reason"] == "SL" and r_stp["max_math_err"] == 0.0
+
+    r_rtl = sim_mt5_parity(tf_meta, m1_p13, "GCE", sig, sl_p13, None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, r_trail_trig_r=0.5, r_trail_dist_r=0.5, return_trades=True)
+    assert r_rtl["trades"] == 1 and r_rtl["trades_log"][0]["exit_ts"] == int(m1_ts[3]) and abs(r_rtl["trades_log"][0]["exit_px"] - 100.2) < 1e-9
+    assert r_rtl["trades_log"][0]["reason"] == "TRAIL" and r_rtl["max_math_err"] == 0.0
+
+    dec_o = np.array([100.0, 100.0, 100.0, 98.1, 98.0, 97.5, 97.5, 97.5, 97.5, 97.5, 97.5, 97.5])
+    dec_h = np.array([100.1, 100.1, 100.1, 98.2, 98.1, 97.6, 97.6, 97.6, 97.6, 97.6, 97.6, 97.6])
+    dec_l = np.array([99.9,  99.9,  98.0,  97.9, 97.0, 97.4, 97.4, 97.4, 97.4, 97.4, 97.4, 97.4])
+    dec_c = np.array([100.0, 100.0, 98.1,  98.0, 97.5, 97.5, 97.5, 97.5, 97.5, 97.5, 97.5, 97.5])
+    m1_dec = {"ts": m1_ts, "o": dec_o, "h": dec_h, "l": dec_l, "c": dec_c, "sp_clean": sp, "sp_raw": sp, "sp_ffill": sp, "sp_zero_fb": sp}
+    r_ec = sim_mt5_parity(tf_meta, m1_dec, "GCE", sig, sl_p13, None, hold_bars=5,
+                          sl_cap_mode="none", warmup_bars=1, early_cut_bars=1, early_cut_r=-0.50, return_trades=True)
+    assert r_ec["trades"] == 1 and r_ec["trades_log"][0]["exit_ts"] == int(m1_ts[4]) and abs(r_ec["trades_log"][0]["exit_px"] - 98.0) < 1e-9
+    assert r_ec["trades_log"][0]["reason"] == "EX_SIG" and r_ec["max_math_err"] == 0.0
+
+    r_dy = sim_mt5_parity(tf_meta, m1_dec, "GCE", sig, sl_p13, None, hold_bars=5,
+                          sl_cap_mode="none", warmup_bars=1, decay_start_bars=1, decay_step_r=0.25, return_trades=True)
+    assert r_dy["trades"] == 1 and r_dy["trades_log"][0]["exit_ts"] == int(m1_ts[4]) and abs(r_dy["trades_log"][0]["exit_px"] - 97.1) < 1e-9
+    assert r_dy["trades_log"][0]["reason"] == "SL" and r_dy["max_math_err"] == 0.0
 
     # 2) Verify GCE clean_median SR_BREAK calibration baseline unchanged (+ stop slippage test)
     sys.path.insert(0, str(SCRATCH))
