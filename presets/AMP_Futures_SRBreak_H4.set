@@ -1,0 +1,40 @@
+; SHATrade v4.5 — S2 Causal Multi-Touch H4 S/R Breakout (R1_H4_CNT3_H12_C15)
+; Intended timeframe: H4 | Python H1_SEL symbols: GCE, SIE, PLE, ZSE (skip CLE, CPE, ZCE).
+; INP_AMPEnable=false prevents MES's 15:45 CT intraday flatten from closing 48h (12x H4) swing holds.
+; Sizing: 1 contract max at 5x overnight margin; INP_RiskPerTradePct=15.0 acts as the 15% SL cap.
+; Safety: starts paused with live-safe Daily/Total DD caps (3.0% / 8.0%) unless overridden.
+INP_StrategyId=1
+INP_SRBEnableEntry=true
+INP_SRBPivotLeft=3
+INP_SRBPivotRight=3
+INP_SRBATRPeriod=14
+INP_SRBZoneATRMult=0.50
+INP_SRBMaxAgeBars=150
+INP_SRBMaxZones=12
+INP_SRBMinTouches=3
+INP_SRBBreakBufATR=0.25
+INP_SRBMinVolRatio=0.0
+INP_SRBDirectionMode=0
+INP_SRBStopATRMult=2.0
+INP_SRBTakeATRMult=0.0
+INP_SRBHoldBars=12
+INP_SRBOncePerBar=true
+INP_KernelAssetClass=2
+INP_KernelDistanceUnit=2
+INP_KernelStartPaused=true
+INP_KernelPersistState=true
+INP_KernelMagicBase=920000
+INP_KernelFilterMagic=true
+INP_ExitMaxHoldBars=0
+INP_RiskPerTradePct=15.0
+INP_MinRiskReward=0.0
+INP_RiskMaxMarginPct=50.0
+INP_RiskMaxVolumeCap=1.0
+INP_RiskRequireIntVol=true
+INP_RiskRoundTurnCost=4.50
+INP_PortfolioMaxConcurrent=1
+INP_PortfolioMaxPerSymbol=1
+INP_PortfolioMaxOpenRiskPct=15.0
+INP_PortfolioSingleStratNet=true
+INP_PMTrailMode=0
+INP_AMPEnable=false

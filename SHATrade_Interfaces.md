@@ -102,6 +102,9 @@ classDiagram
     IStrategy <|.. CEMACrossStrategy
     IEntrySignalBlock <|.. CEntryEMACross
     IExitSignalBlock <|.. CExitEMACross
+    IStrategy <|.. CSRBreakStrategy
+    IEntrySignalBlock <|.. CEntrySRBreak
+    IExitSignalBlock <|.. CExitSRBreak
     IExitSignalBlock <|.. CExitMaxHoldBars
 ```
 
@@ -209,6 +212,7 @@ enum ExitReason {
 ## Bucket 1 — Strategies (Plug-and-Play)
 
 - `Strategies/EMACross/EMACrossStrategy.mqh`: inlined `EMACrossConfig`; capped 128-slot typed zero-alloc `CBarDedupCache`, `EMACross_EvalCross`, `take_atr_mult == 0.0` TP-disable, `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy`
+- `Strategies/SRBreak/SRBreakStrategy.mqh`: inlined `SRBreakConfig`/`SRZone`; capped 128-slot `CSRBreakBarCache`, `SRBreak_IsPivotHigh`/`Low`, `SRBreak_RegisterPivot`, strictly causal `SRBreak_EvalSignal`, `SRBreak_CalcStopDists`, `CEntrySRBreak`, `CExitSRBreak`, `CSRBreakStrategy`
 - `Strategies/Common/MaxHoldExit.mqh`: `MaxHoldConfig` (`owned_magic`), `CExitMaxHoldBars` (magic-scoped, 48h weekend subtraction in wall-clock fallback)
 
 ---
@@ -223,6 +227,6 @@ enum ExitReason {
   - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, expiry_block_days=3, expiry_flatten_hours=24`
   - Helpers: `AMP_IsSyncCorrectionDeal(info)`, `AMP_ApplyConfig(cfg, amp)` (preserves explicit non-zero user expiry overrides)
   - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (2 overrides: `CheckMargin` safety multiplier/floor and `GetDealInfo` CQG sync-correction filter; native MT5 SL/TP only), `AMP_Bind(amp)`, `AMP_Unbind()`
-- **`Inputs.mqh` + `StrategyInputs/*.inputs.mqh`**: Centralized MT5 `input group` UI parameters (`94` non-group inputs with live-safe defaults: top `ENUM_StrategyId` / `INP_StrategyId` selector + per-strategy `StrategyInputs/EMACross.inputs.mqh`, `Shared Exit Signals`, `INP_KernelClearLatches`, `6` `"HH:MM"` Market strings + `INP_MarketEarlyCloseDates`, `7` AMP inputs; all comments `<= 63` chars), verified against `presets/FX_Live_Safe.set` and `presets/AMP_CME_MES_Live.set`
+- **`Inputs.mqh` + `StrategyInputs/*.inputs.mqh`**: Centralized MT5 `input group` UI parameters (`109` non-group inputs with live-safe defaults: top `ENUM_StrategyId` / `INP_StrategyId` selector + per-strategy `StrategyInputs/EMACross.inputs.mqh` & `StrategyInputs/SRBreak.inputs.mqh`, `Shared Exit Signals`, `INP_KernelClearLatches`, `6` `"HH:MM"` Market strings + `INP_MarketEarlyCloseDates`, `7` AMP inputs; all comments `<= 63` chars), verified against `presets/FX_Live_Safe.set`, `presets/AMP_CME_MES_Live.set`, and `presets/AMP_Futures_SRBreak_H4.set`
 - **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
 - **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; NaN-safe `ValidateInputs` + `Market_IsCutoffConfigValid`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` + `PlatformMT5_Unbind` on error paths and `OnDeinit`)

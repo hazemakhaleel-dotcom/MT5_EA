@@ -10,6 +10,7 @@
 
 // Default plug-and-play strategies (Bucket 1 — swap or add strategies here).
 CEMACrossStrategy g_strategy_ema;
+CSRBreakStrategy  g_strategy_sr_break;
 CExitMaxHoldBars  g_exit_max_hold;
 
 void BuildAMPConfig(AMPFuturesConfig &amp)
@@ -132,12 +133,36 @@ bool ValidateEMACrossInputs()
    return(true);
   }
 
+bool ValidateSRBreakInputs()
+  {
+   if(INP_SRBDirectionMode < 0 || INP_SRBDirectionMode > 2 || INP_SRBHoldBars < 0)
+      return(false);
+   if(!(INP_SRBStopATRMult >= 0.0) || !(INP_SRBTakeATRMult >= 0.0))
+      return(false);
+   if(INP_SRBEnableEntry)
+     {
+      if(INP_SRBPivotLeft < 1 || INP_SRBPivotRight < 1 || INP_SRBATRPeriod < 1)
+         return(false);
+      if(!(INP_SRBZoneATRMult >= 0.0) || INP_SRBMaxAgeBars < 1)
+         return(false);
+      if(INP_SRBMaxZones < 2 || INP_SRBMaxZones > 32 || INP_SRBMinTouches < 1)
+         return(false);
+      if(!(INP_SRBBreakBufATR >= 0.0) || !(INP_SRBMinVolRatio >= 0.0))
+         return(false);
+      if(!(INP_SRBStopATRMult > 0.0))
+         return(false);
+     }
+   return(true);
+  }
+
 bool ValidateActiveStrategyInputs(const ENUM_StrategyId strat_id)
   {
    switch(strat_id)
      {
       case STRAT_EMA_CROSS:
          return(ValidateEMACrossInputs());
+      case STRAT_SR_BREAK:
+         return(ValidateSRBreakInputs());
       default:
          return(false);
      }
@@ -162,6 +187,28 @@ bool RegisterActiveStrategy(const ENUM_StrategyId strat_id, const ulong eff_magi
          ema_cfg.allow_reverse = INP_ExitAllowReverse;
          g_strategy_ema.Configure(ema_cfg);
          return(Signals_RegisterStrategy(GetPointer(g_strategy_ema), eff_magic));
+        }
+      case STRAT_SR_BREAK:
+        {
+         SRBreakConfig srb_cfg;
+         srb_cfg.enable_entry   = INP_SRBEnableEntry;
+         srb_cfg.pivot_left     = INP_SRBPivotLeft;
+         srb_cfg.pivot_right    = INP_SRBPivotRight;
+         srb_cfg.atr_period     = INP_SRBATRPeriod;
+         srb_cfg.zone_atr_mult  = INP_SRBZoneATRMult;
+         srb_cfg.max_age_bars   = INP_SRBMaxAgeBars;
+         srb_cfg.max_zones      = INP_SRBMaxZones;
+         srb_cfg.min_touches    = INP_SRBMinTouches;
+         srb_cfg.break_buf_atr  = INP_SRBBreakBufATR;
+         srb_cfg.min_vol_ratio  = INP_SRBMinVolRatio;
+         srb_cfg.direction_mode = INP_SRBDirectionMode;
+         srb_cfg.stop_atr_mult  = INP_SRBStopATRMult;
+         srb_cfg.take_atr_mult  = INP_SRBTakeATRMult;
+         srb_cfg.hold_bars      = INP_SRBHoldBars;
+         srb_cfg.once_per_bar   = INP_SRBOncePerBar;
+         srb_cfg.owned_magic    = 0;
+         g_strategy_sr_break.Configure(srb_cfg);
+         return(Signals_RegisterStrategy(GetPointer(g_strategy_sr_break), eff_magic));
         }
       default:
          return(false);

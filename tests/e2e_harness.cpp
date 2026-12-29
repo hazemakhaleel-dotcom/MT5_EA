@@ -5500,6 +5500,195 @@ static void RunScenarios() {
         ECheck(valid_ok && bad_val_ok && bad_reg_ok,
                "E2E-117: Option 1B INP_StrategyId dispatches STRAT_EMA_CROSS and rejects invalid ID cleanly");
     }
+
+    // 118. S2 Causal Multi-Touch S/R Breakout (SRBreakStrategy): causality, weekend hold, Option 1B & EURUSD_H4 smoke:
+    {
+        auto build_sr_bars = [](int n_closed, double t36_c, double t42_c, double t44_c, long vol_val) {
+            std::vector<Bar> cb(static_cast<size_t>(n_closed));
+            datetime t0 = 1735689600;
+            for (int t = 0; t < n_closed; ++t) {
+                cb[static_cast<size_t>(t)].Reset();
+                cb[static_cast<size_t>(t)].time   = t0 + static_cast<datetime>(t) * 14400;
+                cb[static_cast<size_t>(t)].open   = 99.5;
+                cb[static_cast<size_t>(t)].high   = 100.0;
+                cb[static_cast<size_t>(t)].low    = 99.0;
+                cb[static_cast<size_t>(t)].close  = 99.5;
+                cb[static_cast<size_t>(t)].volume = vol_val;
+            }
+            auto set_piv = [&](int idx) {
+                if (idx < n_closed) cb[static_cast<size_t>(idx)].high = 102.0;
+            };
+            set_piv(20);
+            set_piv(30);
+            set_piv(40);
+            if (t36_c > 0.0 && 36 < n_closed) { cb[36].close = t36_c; cb[36].high = t36_c + 0.1; }
+            if (t42_c > 0.0 && 42 < n_closed) { cb[42].close = t42_c; cb[42].high = t42_c + 0.1; }
+            if (t44_c > 0.0 && 44 < n_closed) { cb[44].close = t44_c; cb[44].high = t44_c + 0.1; }
+            MqlArray<Bar> out;
+            out.resize(n_closed + 1);
+            out[0] = cb[static_cast<size_t>(n_closed - 1)];
+            out[0].time += 14400;
+            for (int t = 0; t < n_closed; ++t)
+                out[n_closed - t] = cb[static_cast<size_t>(t)];
+            return out;
+        };
+
+        SRBreakConfig cfg; cfg.Reset();
+        EntrySide side = ES_None; double atr = 0.0, lvl = 0.0; int tch = 0;
+        // (a1) Break after only 2 confirmed touches must NOT fire.
+        auto b2 = build_sr_bars(37, 103.0, 0.0, 0.0, 100);
+        bool two_touch_blocked = !SRBreak_EvalSignal(cfg, b2, side, atr, tch, lvl);
+        // (a2) Break at t=42 (before pivot at t=40 confirms at t=43) must NOT fire.
+        auto b_early = build_sr_bars(43, 0.0, 103.0, 0.0, 100);
+        bool early_blocked = !SRBreak_EvalSignal(cfg, b_early, side, atr, tch, lvl);
+        // (a3) Break at t=44 (after pivot 3 confirmed at t=43) fires ES_Long with touches=3, level=102.0.
+        auto b3 = build_sr_bars(45, 0.0, 0.0, 103.0, 100);
+        bool three_touch_ok = (SRBreak_EvalSignal(cfg, b3, side, atr, tch, lvl) &&
+                               side == ES_Long && tch == 3 && std::fabs(lvl - 102.0) < 1e-6 && atr > 0.0);
+        // (a4) Mutating forming bar b3[0] must not change signal at all.
+        EntrySide side2 = ES_None; double atr2 = 0.0, lvl2 = 0.0; int tch2 = 0;
+        b3[0].open = 9999.0; b3[0].high = 10000.0; b3[0].low = -9999.0; b3[0].close = 5000.0;
+        bool causal_ok = (SRBreak_EvalSignal(cfg, b3, side2, atr2, tch2, lvl2) &&
+                          side2 == side && tch2 == tch &&
+                          std::fabs(atr2 - atr) < 1e-9 && std::fabs(lvl2 - lvl) < 1e-9);
+        // (a5) Entry block SL/TP geometry, direction_mode=2 block, and min_vol_ratio filter.
+        CEntrySRBreak ent; ent.Configure(cfg);
+        MarketSnapshot ms; ms.Reset(); ms.symbol = "TST"; ms.data_valid = true; ms.bid = 103.0; ms.ask = 103.1;
+        ms.meta.digits = 2; ms.meta.point = 0.01; ms.meta.tick_size = 0.01;
+        EntrySignal esig; esig.Reset();
+        bool entry_geom_ok = (ent.Evaluate("TST", TF_H4, ms, b3, esig) &&
+                              esig.side == ES_Long && esig.strategy_tag == "SR_BREAK" &&
+                              esig.tp_price == 0.0 &&
+                              std::fabs((esig.entry_price - esig.sl_price) - (2.0 * atr)) < 0.02);
+        SRBreakConfig cfg_short = cfg; cfg_short.direction_mode = 2;
+        bool dir_ok = !SRBreak_EvalSignal(cfg_short, b3, side2, atr2, tch2, lvl2);
+        SRBreakConfig cfg_vol = cfg; cfg_vol.min_vol_ratio = 1.5;
+        bool vol_ok = !SRBreak_EvalSignal(cfg_vol, b3, side2, atr2, tch2, lvl2);
+
+        // (b) CExitSRBreak holds <12 trading bars and exits at 12 skipping 48h weekend gap.
+        struct CFailBarsSince118 : public CPlatformAdapterDecorator {
+            int GetBarsSince(const string, const Timeframe, const datetime, const datetime) override { return -1; }
+        };
+        CFailBarsSince118 fb118;
+        CExitSRBreak ex118; ex118.Configure(cfg);
+        ulong srb_magic = TSB::MagicFor("SR_BREAK", 920000);
+        ex118.BindOwnedMagic(srb_magic);
+        PositionInfo p118; p118.Reset(); p118.symbol = "TST"; p118.magic = srb_magic;
+        p118.open_time = 1735938000; // Fri 2025-01-03 21:00 UTC
+        MarketSnapshot m118; m118.Reset();
+        ExitAdvice adv118;
+        bool wk_ok = false;
+        {
+            CScopedAdapter sc118(fb118);
+            m118.time = p118.open_time + 92 * 3600; // 44h trading + 48h weekend = 11 H4 bars < 12
+            bool hold11 = !ex118.Evaluate(p118, TF_H4, m118, b3, adv118);
+            m118.time = p118.open_time + 96 * 3600; // 48h trading + 48h weekend = 12 H4 bars >= 12
+            bool exit12 = (ex118.Evaluate(p118, TF_H4, m118, b3, adv118) && adv118.exit_now && adv118.reason == XR_Time);
+            p118.magic = TSB::MagicFor("EMA_CROSS", 920000);
+            bool foreign_skip = !ex118.Evaluate(p118, TF_H4, m118, b3, adv118);
+            wk_ok = (hold11 && exit12 && foreign_skip);
+        }
+
+        // (c) Option 1B STRAT_SR_BREAK validation, registration, and magic isolation.
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        INP_StrategyId = STRAT_SR_BREAK;
+        INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H4;
+        INP_KernelUseTimer = false; INP_KernelPersistState = false;
+        INP_ExitMaxHoldBars = 0; INP_SRBMaxZones = 12; INP_SRBMinTouches = 3; INP_SRBStopATRMult = 2.0;
+        bool opt1b_ok = (ValidateInputs() && OnInit() == INIT_SUCCEEDED &&
+                         Signals_EntryBlockCount() == 1 && Signals_ExitBlockCount() == 2 &&
+                         srb_magic != TSB::MagicFor("EMA_CROSS", 920000));
+        OnDeinit(0);
+        INP_SRBMaxZones = 1;  bool bad_z = !ValidateInputs(); INP_SRBMaxZones = 12;
+        INP_SRBMinTouches = 0; bool bad_t = !ValidateInputs(); INP_SRBMinTouches = 3;
+        INP_SRBStopATRMult = std::numeric_limits<double>::quiet_NaN();
+        bool bad_nan = !ValidateInputs();
+        INP_SRBStopATRMult = 2.0;
+
+        // (d) EURUSD_H4.csv smoke backtest under STRAT_SR_BREAK (0 errors, 0 orphans, clean lifecycle).
+        bool smoke_ok = false;
+        {
+            const string csv_h4 = string("__DATA_DIR__") + "/EURUSD_H4.csv";
+            auto asc = LoadCSV(csv_h4);
+            ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+            g_env().chart_tf = PERIOD_H4; g_env().digits = 5; g_env().point = 0.00001;
+            g_env().tick_size = 0.00001; g_env().tick_value = 1.0; g_env().tick_value_loss = 1.0;
+            g_env().tick_value_profit = 1.0; g_env().equity = 10000.0; g_env().balance = 10000.0;
+            g_env().margin_free = 10000.0; g_env().calc_pnl = true; g_env().sim_netting = true;
+            g_env().sim_mark_to_market = true;
+            INP_StrategyId = STRAT_SR_BREAK; INP_KernelSymbol = "EURUSD"; INP_KernelTimeframe = PERIOD_H4;
+            INP_KernelUseTimer = false; INP_KernelPersistState = false; INP_KernelLogToFile = false;
+            INP_KernelStartPaused = false; INP_StateLogTelemetry = false;
+            INP_StateMaxDailyDDPct = 0.0; INP_StateMaxTotalDDPct = 0.0;
+            INP_ExitMaxHoldBars = 0; INP_RiskPerTradePct = 1.0; INP_MinRiskReward = 0.0;
+            INP_PMTrailMode = PM_TRAIL_NONE; INP_AMPEnable = false; INP_ExecMaxSpreadPts = 80.0;
+            INP_SRBHoldBars = 12; INP_SRBStopATRMult = 2.0; INP_SRBTakeATRMult = 0.0;
+            INP_MarketMaxStaleSec = 86400;
+            int init_rc = OnInit();
+            size_t last_seen = 0;
+            const int lookback = 500;
+            const double half_sp = 0.00006;
+            for (int i = lookback; i < static_cast<int>(asc.size()); ++i) {
+                const MqlRates& cur = asc[static_cast<size_t>(i)];
+                g_env().bars.clear();
+                MqlRates live = cur; live.high = cur.open; live.low = cur.open; live.close = cur.open;
+                g_env().bars.push_back(live);
+                int take = std::min(lookback, i + 1);
+                for (int s = 1; s < take; ++s) g_env().bars.push_back(asc[static_cast<size_t>(i - s)]);
+                bool bull = (cur.close >= cur.open);
+                double pts[4] = { cur.open, (bull ? cur.low : cur.high), (bull ? cur.high : cur.low), cur.close };
+                int offs[4] = { 0, 3600, 7200, 14399 };
+                double hi_s = cur.open, lo_s = cur.open;
+                for (int k = 0; k < 4; ++k) {
+                    double px = pts[k];
+                    if (px > hi_s) hi_s = px;
+                    if (px < lo_s) lo_s = px;
+                    g_env().bars[0].high = hi_s; g_env().bars[0].low = lo_s; g_env().bars[0].close = px;
+                    sim_process_tick(px - half_sp, px + half_sp, px, cur.time + offs[k]);
+                    MqlTradeTransaction tx; MqlTradeRequest tr; MqlTradeResult tres;
+                    while (last_seen < g_env().all_deals_log.size()) {
+                        tx.type = TRADE_TRANSACTION_DEAL_ADD; tx.deal = g_env().all_deals_log[last_seen++];
+                        OnTradeTransaction(tx, tr, tres);
+                    }
+                    Kernel_Tick();
+                    while (last_seen < g_env().all_deals_log.size()) {
+                        tx.type = TRADE_TRANSACTION_DEAL_ADD; tx.deal = g_env().all_deals_log[last_seen++];
+                        OnTradeTransaction(tx, tr, tres);
+                    }
+                }
+            }
+            if (!asc.empty()) {
+                const MqlRates& last = asc.back();
+                sim_process_tick(last.close - half_sp, last.close + half_sp, last.close, last.time + 14400);
+                PM_ExecuteForcedExit("EURUSD", XR_SessionEnd, "EOT_FLATTEN");
+            }
+            int srb_trades = 0;
+            for (const auto& kv : g_env().deals)
+                if (kv.second.entry == DEAL_ENTRY_OUT || kv.second.entry == DEAL_ENTRY_INOUT) srb_trades++;
+            Telemetry st118; State_Get(st118);
+            smoke_ok = (init_rc == INIT_SUCCEEDED && asc.size() > 1000 && srb_trades > 0 &&
+                        g_env().positions.empty() && g_env().orders.empty() &&
+                        st118.total_errors == 0 && std::isfinite(g_env().balance) && g_env().balance > 0.0);
+            std::printf("[INFO] E2E-118 EURUSD_H4 SR_BREAK smoke: bars=%zu init=%d trades=%d entries=%d bal=%.2f errs=%d\n",
+                        asc.size(), init_rc, srb_trades, st118.entries_sent, g_env().balance, st118.total_errors);
+            OnDeinit(0);
+        }
+        INP_StrategyId = STRAT_EMA_CROSS;
+        INP_KernelStartPaused = true;
+
+        if (!(two_touch_blocked && early_blocked && three_touch_ok && causal_ok &&
+              entry_geom_ok && dir_ok && vol_ok && wk_ok &&
+              opt1b_ok && bad_z && bad_t && bad_nan && smoke_ok)) {
+            std::printf("[INFO] E2E-118 flags: 2t=%d early=%d 3t=%d causal=%d geom=%d dir=%d vol=%d wk=%d opt1b=%d bz=%d bt=%d bnan=%d smoke=%d\n",
+                        two_touch_blocked, early_blocked, three_touch_ok, causal_ok,
+                        entry_geom_ok, dir_ok, vol_ok, wk_ok,
+                        opt1b_ok, bad_z, bad_t, bad_nan, smoke_ok);
+        }
+        ECheck(two_touch_blocked && early_blocked && three_touch_ok && causal_ok &&
+               entry_geom_ok && dir_ok && vol_ok && wk_ok &&
+               opt1b_ok && bad_z && bad_t && bad_nan && smoke_ok,
+               "E2E-118: SRBreakStrategy causality, weekend hold exit, Option 1B dispatch & EURUSD_H4 smoke");
+    }
 }
 
 
