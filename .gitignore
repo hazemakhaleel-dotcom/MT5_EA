@@ -15,3 +15,11 @@ SHATrade/Files/logs/
 # OS metadata
 .DS_Store
 Thumbs.db
+# Python research & compiled caches
+__pycache__/
+*.pyc
+*.so
+*.bin
+*.npz
+research/**/m1_cache/
+research/**/mt5_parity_core.cpp

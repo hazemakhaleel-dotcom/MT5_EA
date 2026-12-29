@@ -1,0 +1,49 @@
+# SHATrade Python Research Suite
+
+This folder archives the complete Python & compiled C++20 backtesting suite, historical experiment CSVs, research ledger, and winning-strategies playbook behind the SHATrade futures strategies.
+
+## Folder Layout
+
+```text
+research/
+├── README.md                        # This guide
+├── Winning_Strategies_Playbook.md   # Clean rules & test results (standalone + combined)
+├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-10+)
+├── scripts/                         # All Python engines, loops & MT5 validation runners
+│   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator
+│   ├── sr_tl_lib.py                 # Causal S/R zones, pivot trendlines & MTF merge
+│   ├── loop7a_sleeve_opt.py         # Frame builders & Phase 7 sleeve optimization
+│   ├── loop9a_m1_all_sleeves.py     # Phase 9A M1 audit of S1..S5
+│   ├── loop9b_m1_optimize_and_explore.py  # Phase 9B optimization + N1/N2/N3 discovery
+│   ├── loop10_fresh_year_and_portfolio.py # Phase 10 fresh-year resets & shared-account sims
+│   └── ...                          # Phases 1-8 scripts & MT5 automation helpers
+└── results/                         # All CSV outputs + experiments_registry.csv
+```
+
+## Data Prerequisites
+
+Market data (`~1.1 GB` binary `M1` caches and raw CSVs) is **not** committed to Git. Follow [SHATrade_BacktestData.md](../SHATrade_BacktestData.md) for downloading the 8 back-adjusted AMP futures continuous series (`GCE, SIE, CLE, NGE, CPE, PLE, ZSE, ZCE`; `CLE >= 2020-05-01` with `+50.0` additive shift, `NGE >= 2017-01-05`) under `/home/antigravity/market_data/amp_mt5/continuous_backadjusted/<SYM>/`.
+
+## Quick Start
+
+Requires Python 3.12+ (`numpy`, `pandas`) and `g++` (C++20).
+
+```bash
+# Optional environment overrides for portability:
+export SHATRADE_SCRATCH="$PWD/research/scripts"
+export SHATRADE_M1_CACHE="$PWD/research/scripts/m1_cache"
+
+# 1. Compile C++20 kernel & run unit/parity self-test (passes GCE SR_BREAK baseline):
+python3 research/scripts/mt5_parity_engine.py --selftest
+
+# 2. Audit all 5 Phase-7 sleeves on M1 Bid/Ask parity:
+python3 research/scripts/loop9a_m1_all_sleeves.py
+
+# 3. Run Phase 9B optimization + N1/N2/N3 exploration:
+python3 research/scripts/loop9b_m1_optimize_and_explore.py
+
+# 4. Run Phase 10 independent fresh-deposit yearly resets + shared-account portfolios:
+python3 research/scripts/loop10_fresh_year_and_portfolio.py
+```
+
+Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.
