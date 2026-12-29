@@ -725,3 +725,23 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
 - **Walk-Forward (`3y→1y`, `2020–2026`):** `P13_CLEAN6_WF_V15B8` `+360.1%` (`+51.4%/y`, **`6/7` grn, `7/7` srv, `SO=0`**); `P13_CLEAN6_WF_1X` `+187.3%` (`5/7` grn, `7/7` srv, `SO=0`); `P13_EX_CLE_WF_V15B8` hit `SO=2` on `$74,380` — proving `$115,080` margin cushion (or tighter margin cap) is essential for `VOL` sizing.
 - **Slippage Stress (`1/2/3t`, `P13_CLEAN6_V15B8`):** PF `1.36 / 1.31 / 1.28`, FY `+438.6% / +389.1% / +336.2%`, `8/8/7` green, `SO = 0` (`1×`: PF `1.39 / 1.35 / 1.32`).
 - **Key Lesson (Ablation):** Tightening **all 4** sleeves cut tail DD strongly (`MC P95 DD 32.4% → 26.2%`, `PF 1.38 → 1.40`) but clipped `N3` winners in chop (`2023: -14%`). Keeping `N3_P11` wide while applying the `S3` + `W1` loss-cutters (**`HYBRID_S3_W1`**) preserves **`10/10` green years (`SO=0`)** across `VOL1.0`, `VOL1.5`, AND `V1.5+B8` while improving return (`+567.6%`), `P95 DD` (`31.7%`), and `P(neg)` (`4.7%`).
+
+---
+
+## 19. Phase 14 — High-Level All-Weather `10/10` Architecture (`REAL6`)
+
+- **Root-Cause Diagnosis:** Annual regime audit showed **5/5** active `REAL6` commodities fell in **2018** (`MGC -6.1A`, `SIL -11.3A`, `NGE -2.3A`, `ZSE -10.7A`, `ZCE -4.5A`) and **5/6** fell in **2023** (`NGE -20.3A`, `ZCE -9.5A`, `CLE -3.6A`, `SIL -3.0A`, `ZSE -2.2A`), while `5/6` Phase 13 sleeves were **Long-Only** with zero chop/range or market-neutral engine.
+- **Scripts & CSVs:** [loop14a_allweather_alphas.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop14a_allweather_alphas.py) (`44` Track 1 two-sided/short configs + `170` Track 2 literature-backed configs: cross-sectional momentum, Fernandez-Perez skewness, short-term reversal/pairs, low-ADX/high-CHOP MR, bear Donchian, overnight/opening-pressure session edges; `106.1s`) → `loop14a_{track1_twosided,track2_new_alphas,candidates_yearly}.csv`; [loop14b_allweather_10of10.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop14b_allweather_10of10.py) (`106.2s`) → `loop14b_{corr_matrix,sleeves_consistency,allweather_portfolio,allweather_yearly,allweather_montecarlo}.csv`.
+- **3 Strictly H1-Validated Uncorrelated All-Weather Defenders (Daily PnL Corr `-0.07` to `+0.02` vs Clean 6):**
+  - **`X1_K1D`** (Cross-Sectional Commodity Dual Momentum `120d`, `SL 3.0 ATR, H20`, `MGC/SIL/NGE/ZSE`): `tr=205`, **`PF 1.49 (1.61/1.40/1.55)`**, **`2t PF 1.48`**, `FY +100.4%`, **`2018 +3.7%`, `2023 +13.0%`**, `DD 12.9%`, `8/10` (`2t: 8/10`). Twin **`X1_K2LS`**: `PF 1.53 (1.52/1.54/1.68)`, **`2t PF 1.52`**, `FY +150.0%`, **`9/10` (`2t: 9/10`)**.
+  - **`S3_S_P14`** (Bear-Market D1 Keltner `+1.5 ATR` Rip Sniper below `SMA200` → `H1` turn-down, `NGE/ZSE`): `tr=120`, **`PF 1.39 (1.59/1.31/1.21)`**, **`2t PF 1.38`**, `FY +65.8%`, **`2018 +13.5%`, `2023 +13.0%`**.
+  - **`X4_CHOP`** (`D1 CHOP14 > 55` Two-Sided Keltner `±1.5 ATR` Range MR, `SL 2.0, H8, FIRST_P(1)`, `NGE/ZSE`): `tr=64`, **`PF 1.51 (2.60/1.13/1.33)`**, **`2t PF 1.49`**, **`2017 +4.0%`, `2018 +10.3%`, `2023 +6.2%`**.
+- **Portfolio Breakthrough (`$115,080` `REAL6`, `SO = 0` Everywhere):**
+  - **`AW_9S_FULL`** (`Clean 6 [HYBRID_S3_W1]` + `X1_K1D` + `S3_S_P14` + `X4_CHOP`):
+    - `1X (0t)`: **`10/10` green** (`+323.6%`, Worst Yr **`+0.7%`**, `DD 16.9%`, `PF 1.39`).
+    - `V1.25+B8 (0t)`: **`10/10` green** (`+601.2%`, Worst Yr **`+10.9%`**, `DD 21.9%`).
+    - **`V1.5+B8 (0t)`:** **`10/10` green** (**`+661.1%`**, `+66.2%/y`, `ex-2026 +601.0%`, **Worst Yr `+10.4%`** — double-digit green every single year!, `DD $50,197 / 22.6%`, MC **`P5 +6.2% / P50 +60.9% / P95 DD 30.7% / P(neg) 3.5% / P(SO) 0.0%`**; `ex-2026`: **`P5 +8.9% / P50 +65.7% / P95 DD 27.2% / P(neg) 3.3%`**).
+    - **`V1.5+B8 (1t / 2t slip)`:** **`10/10` green at BOTH `1t` (`+595.0%`, Worst Yr `+5.9%`) AND `2t` (`+536.4%`, Worst Yr `+2.2%`, `VOL1.0 2t`: `+539.2%`, Worst Yr `+3.0%`)**! At `3t`: `9/10` (`+492.9%`, `2018 +2.8%`, `2023 +2.0%`, `2017 -1.8%`).
+  - **`AW_10S_DUALX1_1X`** (`1×` fixed contracts, adding `X1_K2LS` & `W1_4S`): **`10/10` green across `0t / 1t / 2t / 3t` slippage** (`+446.7% / +428.9% / +411.0% / +393.1%`, Worst Yr **`+4.9% / +3.6% / +2.4% / +1.1%`**, `DD 21.1–21.3%`, `SO = 0`, WF `6/7` green `7/7` survived `+442.7%` on `V1.5+B8`).
+- **Standalone Consistency Reality:** 7 standalone sleeves hit **`9/10` green** (5 stay **`9/10` at `2t`**), confirming that honest `10/10` consistency comes from combining uncorrelated regime specialists (Bull + Bear + Market-Neutral + Chop) rather than curve-fitting one strategy to every regime.
+

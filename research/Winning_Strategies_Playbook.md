@@ -1,4 +1,4 @@
-# SHATrade Winning Strategies Playbook (Phases 1–13)
+# SHATrade Winning Strategies Playbook (Phases 1–14)
 
 Plain-English reference covering **every validated winning strategy** (5 core sleeves + 4 new literature-backed winners from Phase 11) individually and in **combined shared-account portfolios** (`5`, `6`, `8`, and `9` strategies across Full, `CME-5` Micros, `CME-4` Micros, and the **new default physically deliverable `REAL6` universe**). All tests use real `M1` Bid/Ask execution (`Model=1` MT5 parity), `$4.50` round-turn full-contract fee (`$1.50` real Micro fee), `MaxSpread = 10` ticks, strict `H1 (2017–2021)` selection → untouched `OOS H2 (2022–2026)` & `2022–2025`, and **10 independent fresh-deposit calendar years (`2017–2026`, fresh `5×` overnight margin every Jan 1)**.
 
@@ -321,3 +321,68 @@ Sweeps ran via [loop13a_exit_opt_6sleeves.py](file:///home/antigravity/hazemakha
 | 2026 | +57.4% | **+52.1%** | +41.9% | +55.1% | +38.8% | +42.5% |
 | **Total (`10y`)** | **+565.6%** | **+567.6%** | **+620.7%** | **+547.7%** | **+488.9%** | **+226.5%** |
 | **Green Yrs** | **10/10** | **10/10** | **10/10** | 8/10 | 8/10 | 9/10 |
+
+---
+
+## Section F — Phase 14: All-Weather `10/10` Architecture (`REAL6`)
+
+### F.1 High-Level Root-Cause Diagnosis of Remaining Red Years
+
+Inspecting annual commodity moves (`2017–2026`) revealed why Phase 13 still had thin margins (`+0.2%` in 2023) and slipped to `8/10` at `2t` slippage:
+- **Severe Long-Only Bias (`5/6` sleeves were Long-Only):** In **2018**, **5 of 5** active `REAL6` commodities fell (`MGC -6.1A`, `SIL -11.3A`, `NGE -2.3A`, `ZSE -10.7A`, `ZCE -4.5A`). In **2023**, **5 of 6** fell (`NGE -20.3A`, `ZCE -9.5A`, `CLE -3.6A`, `SIL -3.0A`, `ZSE -2.2A`). Long-only sleeves either sat idle (`0` trades) or bled fighting bear trends.
+- **Zero Dedicated Chop/Range or Market-Neutral Engine:** All 6 Phase 13 sleeves needed either directional breakouts or bull-market (`Close > SMA200`) dips.
+
+Using [loop14a_allweather_alphas.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop14a_allweather_alphas.py) (`44` Track 1 two-sided/short configs + `170` Track 2 literature-backed configs across cross-sectional momentum, skewness, short-term reversal/pairs, low-ADX/high-CHOP range MR, bear Donchian, and overnight/session edges — **all strictly H1-ranked → untouched OOS H2**) and [loop14b_allweather_10of10.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop14b_allweather_10of10.py), **3 uncorrelated all-weather defenders** passed every causal gate:
+
+### F.2 Newly Promoted All-Weather Sleeves (`REAL6`, `SO = 0`, Daily PnL Corr `-0.07` to `+0.02` vs Clean 6)
+
+| Sleeve | Logic (Causal, H1-Selected) | Symbols (Dep) | PF Full (`H1/H2/22–25`) | `2t` PF | `2018` / `2023` | FY Gain % | Max DD % | Grn (`2t`) |
+| :--- | :--- | :--- | :--- | ---: | :--- | ---: | ---: | ---: |
+| **`X1_K1D`** | Cross-Sectional Dual Mom (`120d`, Fri close → Mon open, Long #1 if `>0`, Short #6 if `<0`, `SL 3.0 ATR, H20`) | `MGC,SIL,NGE,ZSE` (`$68,330`) | **1.49** (`1.61/1.40/1.55`) | **1.48** | **+3.7% / +13.0%** | +100.4% | 12.9% | 8/10 (`8`) |
+| **`X1_K2LS`** | Cross-Sectional L/S Mom (`120d`, Long top-2 / Short bottom-2, `SL 3.0 ATR, H20`) | `MGC,SIL,NGE,ZSE` (`$68,330`) | **1.53** (`1.52/1.54/1.68`) | **1.52** | -7.5% / **+0.5%** | **+150.0%** | 14.4% | **9/10 (`9`)** |
+| **`S3_S_P14`** | Bear-Market Keltner Rip Sniper (`D1 Close < SMA200` & `> EMA20+1.5 ATR` → `H1` turn-down, `SL 1.25, TP 2.5, EC24/-0.45`) | `NGE,ZSE` (`$34,835`) | **1.39** (`1.59/1.31/1.21`) | **1.38** | **+13.5% / +13.0%** | +65.8% | 33.4% | 5/10 (`5`) |
+| **`X4_CHOP`** | High-Choppiness Range MR (`D1 CHOP14 > 55`, fade `EMA20 ± 1.5 ATR` Long & Short, `SL 2.0, H8, FIRST_P(1)`) | `NGE,ZSE` (`$34,835`) | **1.51** (`2.60/1.13/1.33`) | **1.49** | **+10.3% / +6.2%** | +28.4% | 16.3% | 5/10 (`5`) |
+
+*(Honest standalone reality check: **7 individual sleeves** reach **`9/10` green** — `X1_K2LS`, `X1_UNIFIED`, `W3a_LIM10 VOL10`, `W1_P13 VOL10`, `S2_TRL`, `N3_P13`, `S1_P11 VOL10` — and **5 of them stay `9/10` at `2t` slippage**. No single rule honestly wins `10/10` across all bull, bear, and chop regimes without overfitting; combining uncorrelated regime engines is what makes **`10/10` green** robust even under `2t–3t` slippage.)*
+
+### F.3 All-Weather Portfolio Frontier (`REAL6`, Initial Deposit `= $115,080`, `SO = 0` on Every Row)
+
+- **`AW_9S_FULL`** (`9` sleeves): Clean 6 (`S1_P11`, `S2_TRL`, `S3_L_P13`, `N3_BASE`, `W1_P13`, `W3a_LIM10`) + **`X1_K1D`** + **`S3_S_P14`** + **`X4_CHOP`**.
+- **`AW_10S_DUALX1`** (`10` sleeves): Same with `W1_P13_4S` (`MGC,SIL,NGE,ZSE`) + **`X1_K2LS`** (unbeatable for pure `1×` fixed contracts through `3t` slippage).
+
+| Portfolio (`Slippage`) | PF Full (`H1/H2`) | FY Gain % (`Avg/Yr`) | `ex-2026` | Best / **Worst Yr** | FY Max DD (`$ / %`) | **Grn (`SO`)** | MC `P5 / P50` / `P95 DD` / `P(neg)` |
+| :--- | :--- | ---: | ---: | :--- | ---: | :---: | :--- |
+| `P13_HYBRID_S3W1_V15B8` (`0t`) | 1.37 (`1.77/1.26`) | +567.6% (`+56.9%`) | +515.5% | +148.8% / +0.2% | \$54,720 / 24.0% | **10/10** (`0`) | +0.5% / +54.0% / 31.7% / 4.7% |
+| `P13_HYBRID_S3W1_V15B8` (`2t`) | 1.31 (`1.60/1.23`) | +440.0% (`+44.1%`) | +397.0% | +133.4% / -5.2% | \$61,565 / 27.3% | 8/10 (`0`) | — |
+| **`AW_9S_FULL_1X`** (`0t`) | **1.39** (`1.73/1.28`) | +323.6% (`+32.4%`) | +274.0% | +84.1% / **+0.7%** | **\$31,090 / 16.9%** | **10/10** (`0`) | +0.0% / +30.5% / **17.5%** / 5.0% |
+| **`AW_9S_FULL_V125B8`** (`0t`) | 1.35 (`1.68/1.26`) | +601.2% (`+60.2%`) | +543.1% | +156.5% / **+10.9%** | \$50,758 / **21.9%** | **10/10** (`0`) | — |
+| **`AW_9S_FULL_V15B8`** (`0t`) | **1.37** (`1.69/1.28`) | **+661.1%** (`+66.2%`) | **+601.0%** | +164.3% / **+10.4%** | **\$50,197 / 22.6%** | **10/10** (`0`) | **+6.2% / +60.9%** / **30.7%** / **3.5%** |
+| **`AW_9S_FULL_V15B8`** (`1t`) | 1.34 (`1.65/1.25`) | +595.0% (`+59.6%`) | +540.1% | +154.9% / **+5.9%** | \$54,734 / 23.6% | **10/10** (`0`) | — |
+| **`AW_9S_FULL_V15B8`** (`2t`) | 1.30 (`1.59/1.22`) | +536.4% (`+53.7%`) | +484.9% | +149.1% / **+2.2%** | \$57,231 / 24.9% | **10/10** (`0`) | -5.9% / +49.9% / 33.9% / 7.2% |
+| **`AW_9S_FULL_VOL10`** (`2t`) | 1.29 (`1.56/1.22`) | +539.2% (`+54.0%`) | +491.3% | +139.9% / **+3.0%** | \$60,915 / 26.5% | **10/10** (`0`) | — |
+| `AW_9S_FULL_V15B8` (`3t`) | 1.28 (`1.53/1.21`) | +492.9% (`+49.4%`) | +444.3% | +141.7% / -1.8% | \$59,200 / 25.9% | 9/10 (`0`) | — |
+| **`AW_10S_DUALX1_1X`** (`0t`) | **1.40** (`1.63/1.32`) | +446.7% (`+44.8%`) | +382.5% | +99.3% / **+4.9%** | **\$27,924 / 21.1%** | **10/10** (`0`) | **+3.2% / +42.4%** / **20.5%** / **4.2%** |
+| **`AW_10S_DUALX1_1X`** (`2t`) | **1.36** (`1.55/1.29`) | +411.0% (`+41.2%`) | +350.5% | +95.1% / **+2.4%** | \$28,376 / 21.2% | **10/10** (`0`) | — |
+| **`AW_10S_DUALX1_1X`** (`3t`) | **1.34** (`1.52/1.27`) | +393.1% (`+39.4%`) | +334.6% | +92.9% / **+1.1%** | \$28,602 / 21.3% | **10/10** (`0`) | — |
+
+- **Monte Carlo (`ex-2026`):** `AW_9S_FULL_V15B8` hits **`P5 = +8.9%`**, **`P50 = +65.7%`**, **`P95 DD = 27.2%`**, **`P(neg) = 3.3%`**, **`P(SO) = 0.0%`**; `AW_10S_DUALX1_1X` hits **`P5 = +4.3%`**, **`P50 = +41.5%`**, **`P95 DD = 19.3%`**, **`P(neg) = 3.7%`**, **`P(SO) = 0.0%`**.
+- **Rolling `3y→1y` Causal Walk-Forward (`2020–2026`):** `AW_10S_DUALX1_WF_V15B8` `+442.7%` (`+63.2%/y`, **`6/7` green, `7/7` survived, `SO = 0`**); `AW_10S_DUALX1_WF_1X` `+280.9%` (`+40.1%/y`, **`6/7` green, `7/7` survived, `SO = 0`**); `AW_9S_FULL_WF_V15B8` `+404.5%` (`+57.8%/y`, `5/7` green, `7/7` survived, `SO = 0`).
+
+### F.4 `2017–2026` Year-by-Year Fresh-Deposit Matrix (`% Gain`, `$115,080` Fresh Deposit Every Jan 1)
+
+| Year | `P13_HYBRID` (`2t`) | **`AW_9S_FULL` `1X` (`0t`)** | **`AW_9S_FULL` `V15B8` (`0t`)** | **`AW_9S_FULL` `V15B8` (`1t`)** | **`AW_9S_FULL` `V15B8` (`2t`)** | **`AW_10S_DUALX1` `1X` (`2t`)** | **`AW_10S_DUALX1` `1X` (`3t`)** |
+| :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017 | +4.6% | +0.7% | **+10.7%** | +5.9% | **+2.2%** | +5.4% | +4.1% |
+| 2018 | -5.2% | +10.7% | **+10.4%** | +7.2% | **+5.3%** | +2.4% | +1.1% |
+| 2019 | +42.0% | +8.6% | **+49.5%** | +42.3% | **+37.1%** | +10.1% | +8.7% |
+| 2020 | +90.4% | +42.2% | **+118.3%** | +114.2% | **+108.0%** | +72.5% | +70.7% |
+| 2021 | +133.4% | +84.1% | **+164.3%** | +154.9% | **+149.1%** | +84.4% | +82.1% |
+| 2022 | +62.7% | +80.3% | **+111.7%** | +106.0% | **+102.7%** | +95.1% | +92.9% |
+| 2023 | -4.8% | +12.3% | **+11.5%** | +7.2% | **+3.8%** | +13.7% | +11.9% |
+| 2024 | +33.0% | +0.9% | **+30.5%** | +23.3% | **+21.7%** | +5.3% | +3.3% |
+| 2025 | +41.1% | +34.4% | **+94.1%** | +79.2% | **+54.9%** | +61.8% | +59.7% |
+| 2026 | +42.9% | +49.6% | **+60.1%** | +54.9% | **+51.5%** | +60.4% | +58.5% |
+| **Total (`10y`)** | +440.0% | **+323.6%** | **+661.1%** | **+595.0%** | **+536.4%** | **+411.0%** | **+393.1%** |
+| **Min Yr** | -5.2% | **+0.7%** | **+10.4%** | **+5.9%** | **+2.2%** | **+2.4%** | **+1.1%** |
+| **Green Yrs** | 8/10 | **10/10** | **10/10** | **10/10** | **10/10** | **10/10** | **10/10** |
+

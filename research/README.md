@@ -8,7 +8,7 @@ This folder archives the complete Python & compiled C++20 backtesting suite, his
 research/
 ├── README.md                        # This guide
 ├── Winning_Strategies_Playbook.md   # Clean rules & test results (standalone + combined)
-├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-13+)
+├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-14+)
 ├── scripts/                         # All Python engines, loops & MT5 validation runners
 │   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator (REAL6 default)
 │   ├── sr_tl_lib.py                 # Causal S/R zones, pivot trendlines & MTF merge
@@ -23,6 +23,8 @@ research/
 │   ├── loop12b_untried_opts.py      # Phase 12B 7 untried optimization ideas on REAL6
 │   ├── loop13a_exit_opt_6sleeves.py # Phase 13A loss-cutting exit optimization on 6 keepers
 │   ├── loop13b_clean6_portfolio_validation.py # Phase 13B clean-6 portfolio, WF & MC validation
+│   ├── loop14a_allweather_alphas.py # Phase 14A two-sided/short & 6 new all-weather families
+│   ├── loop14b_allweather_10of10.py # Phase 14B 10/10 all-weather portfolio, 0-3t slip, WF & MC
 │   └── ...                          # Phases 1-8 scripts & MT5 automation helpers
 └── results/                         # All CSV outputs + experiments_registry.csv
 ```
@@ -78,6 +80,10 @@ python3 research/scripts/loop12b_untried_opts.py
 # 7. Run Phase 13 loss-cutting exit optimization & clean 6-strategy portfolio validation:
 python3 research/scripts/loop13a_exit_opt_6sleeves.py
 python3 research/scripts/loop13b_clean6_portfolio_validation.py
+
+# 8. Run Phase 14 all-weather bear/chop/cross-sectional alphas & 10/10 portfolio validation:
+python3 research/scripts/loop14a_allweather_alphas.py
+python3 research/scripts/loop14b_allweather_10of10.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.
