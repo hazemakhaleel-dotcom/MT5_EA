@@ -1,126 +1,163 @@
-# SHATrade Winning Strategies Playbook (Phases 1–10)
+# SHATrade Winning Strategies Playbook (Phases 1–11)
 
-Plain-English reference covering **every validated winning strategy** individually and as a **combined 5-strategy shared-account portfolio**, tested with real `M1` Bid/Ask execution (`Model=1` MT5 parity), `\$4.50` round-turn full-contract fee (`\$1.50` real Micro fee), `MaxSpread = 10` ticks, strict `H1 (2016–2021)` selection → untouched `OOS H2 (2022–2026)` & `2022–2025`, and **10 independent fresh-deposit calendar years (`2017–2026`, fresh `5×` overnight margin every Jan 1)**.
+Plain-English reference covering **every validated winning strategy** (5 core sleeves + 4 new literature-backed winners from Phase 11) individually and in **combined shared-account portfolios** (`5`, `6`, `8`, and `9` strategies across Full, `CME-5` Micros, and `CME-4` Micros). All tests use real `M1` Bid/Ask execution (`Model=1` MT5 parity), `$4.50` round-turn full-contract fee (`$1.50` real Micro fee), `MaxSpread = 10` ticks, strict `H1 (2017–2021)` selection → untouched `OOS H2 (2022–2026)` & `2022–2025`, and **10 independent fresh-deposit calendar years (`2017–2026`, fresh `5×` overnight margin every Jan 1)**.
 
 ---
 
 ## Quick Glossary
 
-- **`Config`**: Rule set variant (`SL` stop-loss ATR, `TP` take-profit ATR, `H` max hold bars/hours, `TRL` trailing stop ATR, `BE1` break-even hop at `+1R`, `C15` dynamic `15% × current_equity` SL cap, `NC` no cap, `L`/`B`/`S` Long/Both/Short).
-- **`Deposit`**: Starting cash (`5×` AMP overnight margin per contract; `ALL8 = \$197,635`, `GCE+SIE = \$137,110`, `CME-5` Micros = `\$29,154`, `CME-4` Micros ex-`SIL` = `\$7,800`).
+- **`Config`**: Rule set variant (`SL` stop-loss ATR, `TP` take-profit ATR, `H` max hold bars/hours, `TRL` trailing stop ATR, `BE1` break-even hop at `+1R`, `C15`/`C25` dynamic `15%`/`25% × current_equity` SL cap, `FIX25` fixed `25% × start_bal` cap, `NC` no cap, `L`/`B`/`S` Long/Both/Short).
+- **`Deposit`**: Starting cash (`5×` AMP overnight margin per contract; `ALL8 = $197,635`, `GCE+SIE = $137,110`, `CME-5` Micros = `$29,154`, `CME-4` Micros ex-`SIL` = `$7,800`).
 - **`PF`**: Profit factor (gross winning dollars ÷ gross losing dollars).
 - **`H1 / H2 / 22–25`**: `H1` = `2016–2021` (selection window); `H2` = `2022–2026` (untouched OOS); `22–25` = `2022–2025` (checks edge is not solely `2026`).
 - **`Total Gain % (Yrs)`**: `(NetAF ÷ Deposit) × 100` over the active window in years.
 - **`Avg/Yr %`**: Annualized return as `%` of initial `Deposit`.
-- **`Max DD (\$ / %)`**: Worst peak-to-trough intrabar equity drawdown in dollars and percent.
+- **`Max DD ($ / %)`**: Worst peak-to-trough intrabar equity drawdown in dollars and percent.
 - **`FY`**: Independent **Fresh-Year** mode (starts flat every Jan 1 with a fresh deposit; open trades closed on Dec 31).
-- **`Grn / Srv`**: Winning years / surviving years (never dipped below `1×` margin or hit `\$0`).
+- **`Grn / Srv`**: Winning years / surviving years (never dipped below `1×` margin or hit `$0`).
 - **`MO / Mg% / SO`**: Max simultaneous open positions / peak margin used as `%` of worst equity / stop-out years.
 
-**8 Futures Universe (`ALL8`):** `GCE` Gold (`\$30,340` `5×`), `SIE` Silver (`\$106,770`), `CLE` WTI Crude (`\$9,660`, from May 2020), `NGE` Nat Gas (`\$22,185`, from Jan 2017), `CPE` Copper (`\$15,810`), `PLE` Platinum (`\$7,260`), `ZSE` Soybeans (`\$3,795`), `ZCE` Corn (`\$1,815`).
+**8 Futures Universe (`ALL8`):** `GCE` Gold (`$30,340` `5×`), `SIE` Silver (`$106,770`), `CLE` WTI Crude (`$9,660`, from May 2020), `NGE` Nat Gas (`$22,185`, from Jan 2017), `CPE` Copper (`$15,810`), `PLE` Platinum (`$7,260`), `ZSE` Soybeans (`$3,795`), `ZCE` Corn (`$1,815`).
 
 ---
 
-## Section A — Individual Winning Strategies
+## Section A — Individual Winning Strategies (9 Validated Winners)
 
-### 1. `S1` — `H4 → M30` Causal Trendline Breakout (`S1_L` / `S1_B`)
-- **Idea:** Wait for an `H4` pivot trendline (3-left/3-right swing pivots) to break on a faster `M30` candle aligned with the `H4 SMA200` trend during liquid hours (`07:00–18:00 UTC`).
-- **Locked Rules (`S1_L`):** `SL = 1.0 × H4 ATR`, `TP = none`, `Trail = 1.5 × H4 ATR` after `BE @ 1R`, `Hold = 96` `M30` bars (`48h`), `C15` cap, Long-only. *(Alt `S1_B`: Both L+S, `Trail = 1.2 × H4 ATR` after `BE @ 1R`.)*
-- **Best Symbols (`H1-SEL`):** `S1_L`: `GCE, SIE, CLE, NGE, PLE` (`\$176,215`). `S1_B`: `GCE, CLE, NGE` (`\$62,185`).
-- **Short-Side Verdict:** **Shorts HELP** (`S1_T12B` `ALL8`: `L` `8/10` grn `+93.8%` FY vs `B` `9/10` grn `+153.4%` FY, turning `2023` from `-2.5%` → `+8.5%`, though raising `DD` `7.5% → 22.6%`).
-- **`2×` All-Cost Stress (`\$9.00` + extra `1×` median spread):** `GCE PF 1.57 → 1.53`, `SIE PF 1.67 → 1.60`.
+### Core 5 Sleeves (Phases 7–10, Deep-Optimized in Phase 11 Track 1)
 
-### 2. `S2` — `H4` Multi-Touch Support/Resistance Breakout (`S2_BASE` / `S2_TRL`) *(Implemented in PR #14)*
-- **Idea:** Levels tested `3+` times on `H4` weaken rather than hold. Enter on a fresh closed-`H4` break of a `3+`-touch causal S/R zone (Both Long & Short, `24H`).
-- **Locked Rules:**
-  - `S2_BASE`: `SL = 2.0 × H4 ATR`, `TP = none`, `Hold = 12` `H4` bars (`48h`), `C15` cap.
-  - `S2_TRL` *(smoothest fresh-year curve)*: `SL = 1.5 × H4 ATR`, `TP = none`, `Trail = 1.0 × H4 ATR` (no BE wait), `Hold = 12`, `C15` cap.
-- **Best Symbols (`H1-SEL`):** `GCE, SIE` (`\$137,110`). *(Avoid `CLE`, `CPE`, `ZCE`.)*
-- **Short-Side Verdict:** **Shorts STRONGLY HELP** on `GCE+SIE` (`S` alone `8/10` grn `+39.4%` FY, `2018 +0.4%`, `2021 +15.1%`, `2022 +3.4%`, `2023 +3.0%` → lifted `B` to **`10/10` green years**!).
-- **Real AMP MT5 Verified (`Model=1`, `MaxSpread=10t`, `10.4y`):**
-  - `BASE_SP10` `GCE`: `203` tr, `58.1%` WR, `PF 1.73`, `+\$113,246`, **`+373.3% (10.4y)`, `+35.9%/yr`**, `Max DD \$34,020 (22.46%)`.
-  - `BASE_SP10` `SIE`: `182` tr, `50.0%` WR, `PF 1.37`, `+\$73,756`, **`+69.1% (10.4y)`, `+6.6%/yr`**, `Max DD \$40,825 (19.64%)`.
-  - `SL15_TRL10` `GCE`: `219` tr, `48.4%` WR, `PF 1.73`, `+\$51,814`, **`+170.8% (10.4y)`, `+16.4%/yr`**, `Max DD \$17,800 (18.14%)`.
-  - `SL15_TRL10` `SIE`: `191` tr, `46.1%` WR, **`PF 1.79`**, `+\$59,040`, **`+55.3% (10.4y)`, `+5.3%/yr`**, `Max DD \$19,375 (10.41%)`.
-  - `SL35_TP6_T2` `GCE`: `214` tr, `51.9%` WR, **`PF 1.90`**, `+\$95,097`, **`+313.4% (10.4y)`, `+30.2%/yr`**, `Max DD \$18,680 (15.05%)`.
+#### 1. `S1` — `H4 → LTF` Causal Trendline Breakout (`S1_L` / `S1_B` / `S1_P11`)
+- **Idea:** Wait for an `H4` pivot trendline break on a faster candle aligned with `H4 SMA200` during liquid hours.
+- **P10 Baseline (`S1_L`, keep for higher H2 PF):** `M30`, `LR3` (`3`-left/`3`-right pivots), `B25` (`0.25 × H4 ATR` buffer), `ACT` (`07:00–18:00 UTC`), `SL = 1.0`, `TRL = 1.5` after `BE @ 1R`, `Hold = 96` (`48h`), `C15`, Long-only. *(Alt `S1_B`: Both L+S, `TRL = 1.2`.)*
+- **P11 Deep-Opt Alt (`S1_P11`, lifts portfolio to `10/10` green years):** `H1`, `LR2`, `B25`, `VR >= 1.2`, `EU_US`, `SL = 1.0`, `TRL = 1.5` after `BE @ 1R`, `Hold = 48` (`48h`), `FIX25`, Long-only.
+- **Best Symbols (`H1-SEL`):** `S1_L`: `GCE, SIE, CLE, NGE, PLE` (`$176,215`). `S1_P11`: `GCE, SIE, CLE, NGE, PLE, ZSE` (`$180,010`). `S1_B`: `GCE, CLE, NGE` (`$62,185`).
+- **`2×` All-Cost Stress (`GCE`/`SIE`):** `S1_L` `1.53 / 1.60` | `S1_P11` `1.81 / 1.71`.
 
-### 3. `S3` — `D1 → H1` Dip Sniper (`S3_NC` / `S3_C15`)
-- **Idea:** Mean reversion in strong daily uptrends. Wait for `D1 Close > D1 SMA200` AND `D1 Close < lower Keltner(1.5)`, then buy the first `H1` turn-up (`Close > prev_H & CLV > 0.2`) during `07:00–18:00 UTC`.
-- **Locked Rules (`S3_NC`):** `SL = 1.25 × D1 ATR`, `TP = 2.0 × D1 ATR`, `Hold = 96` `H1` bars (`4` days), no cap (`NC`), Long-only. *(Warning: `S3_C15` freezes on fresh `\$30,340` Gold accounts in `2024–2026` — use `2×` margin buffer or Micros instead.)*
-- **Best Symbols (`H1-SEL`):** `GCE, SIE, CPE, ZSE, ZCE` (`\$158,530`). *(Do NOT run `NC` on `NGE`/`PLE` — standalone DD `92–105%`!)*
-- **`2×` All-Cost Stress:** `GCE PF 2.18 → 2.16`, `SIE PF 3.12 → 3.09`.
+#### 2. `S2` — `H4` Multi-Touch Support/Resistance Breakout (`S2_BASE` / `S2_TRL`) *(PR #14)*
+- **Idea:** Levels tested `3+` times on `H4` weaken rather than hold. Enter on a fresh closed-`H4` break (`24H`, Both Long & Short).
+- **Locked Rules (Kept P10 — P11 `LR5/C4/SMA200` overfit H1 `3.59 → H2 0.60`):**
+  - `S2_BASE`: `SL = 2.0 × H4 ATR`, `TP = none`, `Hold = 12` (`48h`), `C15`.
+  - `S2_TRL` *(smoothest single sleeve: `10/10` green)*: `SL = 1.5 × H4 ATR`, `TRL = 1.0 × H4 ATR` (no BE wait), `Hold = 12`, `C15`.
+- **Best Symbols (`H1-SEL`):** `GCE, SIE` (`$137,110`). *(Avoid `CLE`, `CPE`, `ZCE`.)*
+- **Real AMP MT5 Verified (`Model=1`, `MaxSpread=10t`, `10.4y`):** `BASE_SP10` `GCE` `+373.3% (PF 1.73, DD 22.5%)`, `SIE` `+69.1% (PF 1.37, DD 19.6%)`; `SL15_TRL10` `GCE` `+170.8% (PF 1.73, DD 18.1%)`, `SIE` `+55.3% (PF 1.79, DD 10.4%)`; `SL35_TP6_T2` `GCE` `+313.4% (PF 1.90, DD 15.1%)`.
 
-### 4. `N1` — `H4` Volatility-Squeeze Breakout (`N1_L`)
-- **Idea:** Buy expansion out of quiet compression (`ATR(14) / SMA(ATR(14), 50) <= 0.85`) when `H4` breaks above the prior `20`-bar high with volume `>= 1.2×` 20-bar avg and `Close > SMA200`.
-- **Locked Rules:** `SL = 2.0 × H4 ATR`, `TP = none`, `Trail = 1.5 × H4 ATR` (no BE wait), `Hold = 24` `H4` bars (`4` days), `C15` cap, Long-only.
-- **Best Symbols (`H1-SEL`):** `GCE, SIE, NGE, CPE, PLE` (`\$182,365`).
-- **Short-Side Verdict:** **Keep Long-only** (`N1_S` `ALL8`: `PF 0.67`, `-13.6%` FY).
-- **`2×` All-Cost Stress:** `GCE PF 3.13 → 3.04`, `SIE PF 1.79 → 1.70`.
+#### 3. `S3` — `D1 → H1` Dip Sniper (`S3_NC` / `S3_C15`)
+- **Idea:** Buy pullbacks in daily uptrends (`D1 Close > D1 SMA200` & `D1 Close < lower Keltner(1.5)`) on the first `H1` turn-up (`Close > prev_H & CLV > 0.2`, `07:00–18:00 UTC`).
+- **Locked Rules (Kept P10 — P11 `CLV4` degraded H2 `1.85 → 1.03/1.71`):** `SL = 1.25 × D1 ATR`, `TP = 2.0 × D1 ATR`, `Hold = 96` (`4d`), `NC`, Long-only. *(Never run `NC` on `NGE`/`PLE`; use `2×` margin or Micros instead of `C15` on small fresh Gold accounts.)*
+- **Best Symbols (`H1-SEL`):** `GCE, SIE, CPE, ZSE, ZCE` (`$158,530`).
+- **`2×` All-Cost Stress:** `GCE 2.16 / SIE 3.09`.
 
-### 5. `N3` — `H1` Asian-Range → London/NY Breakout (`N3_L`)
-- **Idea:** Commodities with 24h Asian liquidity accumulate overnight (`00:00–07:59 UTC`). Buy the first `H1` close above the Asian high during `08:00–15:59 UTC` when `D1 Close > D1 SMA50` and `volume >= 1.2×` 20-bar avg (max 1 trade/day).
-- **Locked Rules:** `SL = 1.5 × H1 ATR`, `TP = none`, `Hold = 12` `H1` bars (`12h`), `C15` cap, Long-only.
-- **Best Symbols (`H1-SEL`):** `GCE, SIE, NGE, CPE` (`\$175,105`). *(Fails on grains `ZSE`/`ZCE` `-82%` and `CLE`/`PLE`.)*
-- **Short-Side Verdict:** **Keep Long-only** (`N3_S` `ALL8`: `PF 0.97`, `50.9%` DD, `2/10` grn).
-- **`2×` All-Cost Stress:** `GCE PF 1.40 → 1.36`, `SIE PF 1.40 → 1.35`.
+#### 4. `N1` — `H4` Volatility-Squeeze Breakout (`N1_P11` — HUGE Track 1 Upgrade)
+- **Idea:** Buy expansion out of tight compression (`ATR(14)/SMA(ATR,50) <= 0.85`) when `H4` clears a longer `30`-bar high with surge volume (`>= 1.4×` 20-bar avg) and `Close > SMA200`. *(TTM Squeeze overfit H1 `2.38 → H2 1.03` and was rejected.)*
+- **Upgraded Rules (`N1_P11` vs `N1_P10`):** `D20 → D30`, `VR1.2 → VR1.4`; keep `SL = 2.0`, `TRL = 1.5`, `Hold = 24` (`4d`), `C15`, Long-only.
+- **Best Symbols (`H1-SEL`):** `GCE, SIE, NGE, CPE, PLE` (`$182,365`).
+- **`2×` All-Cost Stress:** **`GCE 5.48 → 5.28 | SIE 2.39 → 2.26`**!
 
-### Standalone Summary: Continuous `10y` vs. Fresh Deposit Every Year (`2017–2026`, `M1` Parity)
-
-| Strategy (`Scope`, `Dep/Yr`) | Cont Gain % (`10.0y`) | Cont Avg/Yr | Cont Max DD (`\$` / %) | FY Total Gain % (`10y`) | FY Avg/Yr % | Med / Wst / Bst Yr | Wst Yr DD (`\$` / %) | Grn / Srv |
-| :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| `S1_L` (`H1-SEL`, `\$176,215`) | +112.0% | +11.2% | \$22,640 / 7.2% | **+104.4%** | +10.5% | +11.0% / -3.8% / +26.3% | \$20,248 / 10.8% | 8/10, **10/10** |
-| `S1_B` (`ALL8`, `\$197,635`) | +154.3% | +15.5% | \$47,492 / 22.6% | **+153.4%** | +15.4% | +12.3% / -20.2% / +79.6% | \$41,541 / 21.0% | **9/10**, **10/10** |
-| `S2_BASE` (`H1-SEL`, `\$137,110`) | +131.6% | +13.2% | \$43,407 / 13.1% | +130.4% | +13.1% | +7.0% / -4.1% / +37.5% | \$32,590 / 20.4% | 7/10, **10/10** |
-| **`S2_TRL` (`H1-SEL`, `\$137,110`)** | +79.6% | +8.0% | \$15,936 / **6.1%** | **+78.1%** | +7.8% | +6.7% / **+0.2%** / +19.4% | \$11,970 / **7.9%** | **10/10, 10/10** |
-| `S3_NC` (`H1-SEL`, `\$158,530`) | +177.4% | +17.8% | \$60,125 / 15.5% | **+179.2%** | +18.0% | +9.3% / -5.5% / +95.9% | \$60,125 / 23.2% | 8/10, **10/10** |
-| `S3_C15` (`GCE`, `\$30,340`) | +74.0% | +7.4% | \$16,908 / 35.7% | **-7.1%** | -0.7% | +0.0% / -24.9% / +32.2% | \$11,656 / 38.4% | 3/10, 10/10 |
-| `N1_L` (`H1-SEL`, `\$182,365`) | +33.2% | +3.3% | \$17,595 / 8.0% | +23.0% | +2.3% | +0.3% / -3.3% / +13.0% | \$7,533 / **4.1%** | 6/10, **10/10** |
-| **`N3_L` (`H1-SEL`, `\$175,105`)** | +164.3% | +16.5% | \$44,698 / 9.5% | **+160.3%** | +16.1% | +11.3% / -5.3% / +62.1% | \$51,711 / 20.9% | **9/10**, **10/10** |
-
-### Why Combining Works: Near-Zero Daily P&L Correlation (`ALL8`)
-
-| Pair | `S1` | `S2` | `S3` | `N1` | `N3` |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `S1_T15B_C15` | 1.000 | 0.020 | -0.002 | 0.187 | 0.156 |
-| `S2_BASE_SP10` | 0.020 | 1.000 | 0.010 | 0.031 | 0.007 |
-| `S3_TP2_H96_NC` | -0.002 | 0.010 | 1.000 | 0.031 | -0.023 |
-| `N1_SQ85_C15` | 0.187 | 0.031 | 0.031 | 1.000 | 0.181 |
-| `N3_ASIA_H1` | 0.156 | 0.007 | -0.023 | 0.181 | 1.000 |
+#### 5. `N3` — `H1` Asian-Range → NY Breakout (`N3_P11` — HUGE Track 1 Upgrade)
+- **Idea:** Wait for the `00:00–07:59 UTC` Asian consolidation range (capped at `<= 2.0 × D1 ATR`), then buy the first `H1` close above the Asian high during `12:00–16:59 UTC` when `D1 SMA20 > D1 SMA50` and `VR >= 1.2` (max 1 trade/day).
+- **Upgraded Rules (`N3_P11` vs `N3_P10`):** Entry window `08–16 → 12–17 UTC`, trend `D1_SMA50 → D1_20GT50`, max range `2.0 × D1 ATR`, stop `0.5 × Asian Range` (`RNG05`), `Hold = 12h`, `C25` cap, Long-only.
+- **Best Symbols (`H1-SEL`):** `GCE, SIE, CLE, NGE, CPE` (`$184,765` — adds `CLE`!).
+- **`2×` All-Cost Stress:** `GCE 1.57 → 1.53 | SIE 1.36 → 1.32`.
 
 ---
 
-## Section B — Combined 5-Strategy Shared-Account Portfolios (`S1+S2+S3+N1+N3`)
+### 4 New Literature-Backed Winners (Phase 11 Track 2)
 
-Every single portfolio survived **`10/10` independent fresh-deposit years (`SO = 0`)** with exact `M1`-bucketed intrabar mark-to-market equity tracking:
+#### 6. `W3a` — `D1` Internal Bar Strength (IBS) Mean Reversion (`W3a_NC` / `W3a_C25`)
+- **Idea:** In daily uptrends (`Close > D1 SMA200`), buy deeply weak closes near the day's low (`IBS = (C-L)/(H-L) <= 0.15`); exit on the first daily close above the prior day's high (`c > prev_h`, causal next-open exit) or `Hold = 10` days.
+- **Locked Rules:** `SL = 1.5 × D1 ATR`, `TP = none`, `exit_sig = (c > prev_h)`, `Hold = 10` `D1` bars, Long-only. `NC` maximizes return (`+244.5% FY`, `9/10` grn) at higher dollar DD; `C25` cuts portfolio dollar DD by more than half.
+- **Best Symbols (`H1-SEL`):** `GCE, SIE, CLE, CPE` (`$162,580`).
+- **Max Corr vs Core 5:** **`0.10`** | **`2×` Stress (`NC`):** `GCE 1.33 / SIE 2.10` (`C25`: `1.09 / 1.73`).
 
-| Portfolio (`Fee`) | Dep/Yr (`\$`) | Cont Gain % (`10y`, PF) | Cont Avg/Yr | Cont DD (`\$` / %) | FY Total Gain % (`10y`) | FY Avg/Yr | Wst / Bst Yr | Wst Yr DD (`\$` / %) | MO / Mg% | Grn / Srv |
+#### 7. `W6` — `D1` 40-Day Donchian + Chandelier Trend (`W6_DON`)
+- **Idea:** Classic turtle-style breakout on `D1` above the prior `40`-day high with volume confirmation (`VR >= 1.2`), managed strictly by a wide `3.0 × D1 ATR` Chandelier trailing stop.
+- **Locked Rules:** `SL = 2.5 × D1 ATR`, `TRL = 3.0 × D1 ATR`, `Hold = 30` `D1` bars, `FIX25`, Long-only (`~2.5` trades/sym/yr). *(Short-only `H4 D20` rejected: `FY -5.2%`, `2× GCE 0.85`.)*
+- **Best Symbols (`H1-SEL`):** `GCE, SIE, NGE, CPE` (`$175,105`).
+- **Max Corr vs Core 5:** **`0.16`** | **`2×` Stress:** **`GCE 1.88 / SIE 2.05`**.
+
+#### 8. `W4` — `H1` NY-Open 2h Session Momentum (`W4_NY`, PMC7480318 / Gao et al.)
+- **Idea:** Strong opening thrust during `12:00–13:59 UTC` (`(C_13 - O_12) / H1 ATR >= 1.75`) aligned with `D1 Close > D1 SMA50` predicts continuation over the next `8` hours.
+- **Locked Rules:** `SL = 2.0 × H1 ATR`, `TP = none`, `Hold = 8h`, `C25`, Long-only.
+- **Best Symbols (`H1-SEL`):** `GCE, NGE, ZSE, ZCE` (`$58,135` — note `ZSE`/`ZCE` have no Micros).
+- **Max Corr vs Core 5:** **`0.19`** (`0.445` vs `W1_NY`) | **`2×` Stress:** `GCE 1.88 / SIE 1.35`.
+
+#### 9. `W1` — `H1` Zarattini (2024) Dynamic Noise-Area Breakout (`W1_NY`)
+- **Idea:** Build causal `14`-day volatility bands anchored to `max(NY Open, Prev Close)` at `12:00–19:59 UTC` (`mult = 1.0`). Buy the first `H1` close crossing above the upper band with `D1 Close > D1 SMA50` (max 1 trade/day).
+- **Locked Rules:** `SL = 1.5 × H1 ATR`, `TP = none`, `Hold = 8h`, `C15`, Long-only.
+- **Best Symbols (`H1-SEL`):** `GCE, NGE, CPE` (`$68,335`).
+- **Max Corr vs Upgraded Core 5:** **`0.072` vs `N3_P11`** (down from `0.39` vs old `N3_P10`!; `0.445` vs `W4_NY`) | **`2×` Stress:** `GCE 1.56 / SIE 1.24`.
+
+*(Watchlist / Rejected Track 2: `W5b` D1 Dual Momentum `N40 K2` borderline at `6/10` grn / `H1 1.27` → `H2 2.17`; `W5a` Cross-Commodity Ratio MR rejected on `22–25 PF 0.67` & `51` trades; `W2` Williams/Crabel NR7 rejected on `H2 0.83–1.08` & `2× SIE 0.43–0.89`; `W6_SHORT_ONLY` rejected on `FY -5.2%`.)*
+
+---
+
+### Standalone Summary: Continuous `10y` vs. Independent Fresh-Deposit Years (`2017–2026`, `H1-SEL`)
+
+| Strategy (`Scope`, `Dep/Yr`) | `SEL` H1 / H2 / 22–25 / Full | Cont Gain % (`10.0y`) | Cont Avg/Yr | Cont DD (`$ / %`) | FY Total Gain % (`10y`) | FY Avg/Yr % | FY Wst Yr / Wst DD (`$ / %`) | Grn / Srv |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `S1_L` (`P10`, `$176,215`) | 1.78 / 1.45 / 1.31 / 1.54 | +112.0% | +11.2% | \$22,640 / 7.2% | +104.4% | +10.5% | -3.8% / \$20,248 / 10.8% | 8/10, 10/10 |
+| **`S1_P11`** (`H1`, `$180,010`) | 2.17 / 1.28 / 1.23 / 1.49 | +115.1% | +11.5% | \$30,204 / 9.4% | **+113.2%** | +11.3% | -3.6% / \$26,514 / 13.8% | **9/10**, 10/10 |
+| **`S2_TRL`** (`P10`, `$137,110`) | 1.98 / 1.54 / 1.86 / 1.68 | +79.6% | +8.0% | \$15,936 / **6.1%** | **+78.1%** | +7.8% | **+0.2%** / \$11,970 / **7.9%** | **10/10, 10/10** |
+| `S3_NC` (`P10`, `$158,530`) | 2.13 / 2.38 / 1.91 / 2.31 | +177.4% | +17.8% | \$60,125 / 15.5% | +179.2% | +18.0% | -5.5% / \$60,125 / 23.2% | 8/10, 10/10 |
+| **`N1_P11`** (`D30`, `$182,365`) | **2.72 / 2.80 / 2.65 / 2.75** | +34.7% | +3.5% | \$5,414 / **2.4%** | **+29.4%** | +2.9% | **-1.2%** / **\$3,834 / 1.9%** | 6/10, 10/10 |
+| **`N3_P11`** (`12–17`, `$184,765`) | **1.45 / 1.38 / 1.35 / 1.39** | +160.5% | +16.1% | \$49,594 / 9.3% | **+161.5%** | +16.2% | -3.1% / \$49,594 / **15.5%** | **9/10**, 10/10 |
+| **`W3a_NC`** (`IBS15`, `$162,580`) | 1.85 / 1.41 / 1.23 / 1.51 | +233.5% | +23.4% | \$90,344 / 16.1% | **+244.5%** | **+24.5%** | -3.6% / \$90,344 / 26.3% | **9/10**, 10/10 |
+| **`W6_DON`** (`D40`, `$175,105`) | **2.06 / 1.78 / 1.92 / 1.86** | +90.8% | +9.1% | \$40,728 / 15.3% | +84.5% | +8.5% | -13.7% / \$28,860 / 16.0% | 7/10, 10/10 |
+| **`W4_NY`** (`2h`, `$58,135`) | 1.62 / 1.39 / 1.17 / 1.48 | +114.1% | +11.4% | \$12,145 / 10.8% | +117.8% | +11.8% | -4.6% / \$10,082 / 16.3% | 8/10, 10/10 |
+| **`W1_NY`** (`Noise`, `$68,335`) | 1.31 / 1.33 / 1.27 / 1.33 | +184.1% | +18.4% | \$23,170 / 13.6% | **+189.9%** | **+19.0%** | -4.2% / \$13,436 / 19.1% | **9/10**, 10/10 |
+
+### 9×9 Daily P&L Correlation Matrix (`H1-SEL`, `2017–2026`)
+
+| Pair | `S1_L` | `S1_P11` | `S2_TRL` | `S3_NC` | `N1_P11` | `N3_P11` | `W1_NY` | `W3a_NC` | `W4_NY` | `W6_DON` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `S1_L` | 1.000 | 0.728 | 0.017 | -0.005 | 0.116 | 0.158 | 0.091 | 0.014 | 0.173 | -0.004 |
+| `S1_P11` | 0.728 | 1.000 | 0.030 | -0.026 | 0.061 | 0.089 | 0.137 | 0.005 | 0.197 | -0.005 |
+| `S2_TRL` | 0.017 | 0.030 | 1.000 | -0.003 | 0.002 | 0.009 | 0.055 | 0.064 | 0.034 | -0.037 |
+| `S3_NC` | -0.005 | -0.026 | -0.003 | 1.000 | 0.042 | -0.019 | -0.011 | 0.100 | -0.007 | 0.003 |
+| `N1_P11` | 0.116 | 0.061 | 0.002 | 0.042 | 1.000 | 0.157 | -0.025 | 0.064 | 0.021 | 0.002 |
+| `N3_P11` | 0.158 | 0.089 | 0.009 | -0.019 | 0.157 | 1.000 | **0.072** | 0.174 | 0.042 | 0.132 |
+| `W1_NY` | 0.091 | 0.137 | 0.055 | -0.011 | -0.025 | **0.072** | 1.000 | 0.045 | **0.445** | 0.016 |
+| `W3a_NC` | 0.014 | 0.005 | 0.064 | 0.100 | 0.064 | 0.174 | 0.045 | 1.000 | 0.028 | -0.052 |
+| `W4_NY` | 0.173 | 0.197 | 0.034 | -0.007 | 0.021 | 0.042 | **0.445** | 0.028 | 1.000 | 0.027 |
+| `W6_DON` | -0.004 | -0.005 | -0.037 | 0.003 | 0.002 | 0.132 | 0.016 | -0.052 | 0.027 | 1.000 |
+
+---
+
+## Section B — Combined Shared-Account `M1` Portfolios (`Phase 10` vs `Phase 11`)
+
+Every single portfolio survived **`10/10` independent fresh-deposit years (`SO = 0`)**:
+
+| Portfolio (`Fee`) | Dep/Yr (`$`) | Cont Gain % (`10y`, PF) | Cont Avg/Yr | Cont DD (`$ / %`) | FY Total Gain % (`10y`) | FY Avg/Yr | Wst / Bst Yr | Wst Yr DD (`$ / %`)* | MO / Mg% | Grn / Srv |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
-| **`P1_FULL_H1SEL`** (`\$4.50`) | \$197,635 | +473.6% (`1.55`) | +47.5% | \$59,532 / 8.1% | **+454.2%** | **+45.5%** | -5.1% / +129.2% | \$60,202 / **17.2%** | 9 / 44.4% | 8/10, **10/10** |
-| **`P2_FULL_LS_MIX`** (`\$4.50`) | \$197,635 | +470.4% (`1.51`) | +47.1% | \$59,402 / 11.2% | **+452.6%** | **+45.3%** | -8.3% / +155.9% | \$60,306 / **16.8%** | 8 / 41.2% | **9/10**, **10/10** |
-| `P3_GCE_SIE` (`\$4.50`) | \$137,110 | +577.3% (`1.68`) | +57.8% | \$55,416 / 10.5% | +554.8% | +55.6% | -7.1% / +174.6% | \$56,683 / 19.8% | 7 / 64.3% | 8/10, **10/10** |
-| `P4b_GCE_2X` (`\$4.50`) | \$60,680 | +600.4% (`1.66`) | +60.2% | \$27,403 / 16.6% | +552.1% | +55.3% | -14.3% / +201.6% | \$24,049 / 28.1% | 4 / 35.6% | **9/10**, **10/10** |
-| **`P5_CME5_MICRO_150`** (`\$1.50`) | \$29,154 | +446.7% (`1.58`) | +44.8% | \$9,766 / 7.4% | **+432.4%** | **+43.3%** | -5.9% / +147.5% | \$9,765 / **18.2%** | 8 / 61.5% | 8/10, **10/10** |
-| `P5b_CME5_MICRO_450` (`\$4.50`) | \$29,154 | +409.1% (`1.51`) | +41.0% | \$9,786 / 11.0% | +397.1% | +39.8% | -9.3% / +144.9% | \$9,801 / 18.3% | 8 / 63.8% | 7/10, **10/10** |
-| **`P6_CME4_MICRO`** (`\$1.50`) | \$7,800 | +581.7% (`1.44`) | +58.3% | \$2,720 / 16.0% | **+532.2%** | **+53.3%** | -12.2% / +158.4% | \$2,665 / 26.1% | 6 / 34.1% | **9/10**, **10/10** |
-| `P7b_MGC_2X` (`\$1.50`) | \$6,068 | +581.6% (`1.63`) | +58.3% | \$2,848 / 18.3% | +533.7% | +53.5% | -15.4% / +198.9% | \$2,407 / 28.2% | 4 / 35.9% | **9/10**, **10/10** |
+| `P10_P1_FULL_5STRAT` (`$4.50`) | \$197,635 | +473.6% (`1.55`) | +47.5% | \$59,532 / 8.1% | +454.2% | +45.5% | -5% / +129% | \$60,202 / 17.2% | 9 / 44% | 8/10, 10/10 |
+| `P10_P2_FULL_LS_MIX` (`$4.50`) | \$197,635 | +470.4% (`1.51`) | +47.1% | \$59,402 / 11.2% | +452.6% | +45.3% | -8% / +156% | \$60,306 / 16.8% | 8 / 41% | 9/10, 10/10 |
+| **`P11_5STRAT_ALL_OPT`** (`$4.50`) | \$197,635 | +484.4% (`1.61`) | +48.5% | \$65,987 / **5.4%** | **+479.1%** | **+48.0%** | **+1%** / +138% | \$58,945 / **13.4%** | 9 / 40% | **10/10, 10/10** |
+| **`P11_6STRAT_PLUS_W3a`** (`$4.50`) | \$197,635 | +671.5% (`1.59`) | +67.3% | \$145,410 / 9.7% | **+670.2%** | **+67.2%** | **+1%** / +229% | \$146,004 / 24.4% | 10 / 53% | **10/10, 10/10** |
+| `P11_8STRAT_W3aC25_W6_W4` (`$4.50`) | \$197,635 | +706.0% (`1.55`) | +70.7% | \$123,326 / 12.2% | +662.9% | +66.4% | -5% / +166% | **\$65,624** / 20.6% | 13 / 53% | 8/10, 10/10 |
+| `P11_9STRAT_ALL_NEW` (`$4.50`) | \$197,635 | +849.2% (`1.56`) | +85.1% | \$145,065 / 13.3% | +845.4% | +84.7% | -7% / +255% | \$145,658 / 22.5% | 16 / 53% | 8/10, 10/10 |
+| **`P11_9STRAT_LS_MIX`** (`$4.50`) | \$197,635 | +846.1% (`1.55`) | +84.8% | \$144,935 / 14.9% | **+843.7%** | **+84.5%** | -10% / +282% | \$144,497 / 22.0% | 14 / 46% | **9/10**, 10/10 |
+| `P10_CME5_MICRO_150` (`$1.50`) | \$29,154 | +446.7% (`1.58`) | +44.8% | \$9,766 / 7.4% | +432.4% | +43.3% | -6% / +147% | \$9,765 / 18.2% | 8 / 62% | 8/10, 10/10 |
+| `P11_CME5_5STRAT_150` (`$1.50`) | \$29,154 | +440.5% (`1.63`) | +44.1% | \$9,608 / **6.4%** | +432.4% | +43.3% | **-2%** / +155% | \$9,593 / **15.2%** | 8 / 56% | **9/10**, 10/10 |
+| **`P11_CME5_9STRAT_150`** (`$1.50`) | \$29,154 | +794.9% (`1.62`) | +79.6% | \$22,526 / 11.9% | **+790.1%** | **+79.2%** | -6% / +273% | \$22,512 / 22.6% | 14 / 67% | 8/10, 10/10 |
+| `P11_CME5_9STRAT_450` (`$4.50`) | \$29,154 | +741.0% (`1.57`) | +74.2% | \$22,403 / 15.4% | +734.6% | +73.6% | -11% / +268% | \$22,550 / 23.1% | 14 / 70% | 8/10, 10/10 |
+| `P10_CME4_MICRO_150` (`$1.50`) | \$7,800 | +581.7% (`1.44`) | +58.3% | \$2,720 / 16.0% | +532.2% | +53.3% | -12% / +158% | \$2,665 / 26.1% | 6 / 34% | 9/10, 10/10 |
+| **`P11_CME4_5STRAT_150`** (`$1.50`) | \$7,800 | +637.0% (`1.55`) | +63.8% | \$2,516 / **10.4%** | **+610.3%** | **+61.2%** | **-5%** / +159% | \$2,516 / **16.8%** | 6 / 29% | **9/10**, 10/10 |
+| **`P11_CME4_9STRAT_150`** (`$1.50`) | \$7,800 | +1,117.5% (`1.43`) | +112.0% | \$8,048 / 22.8% | **+1,106.2%** | **+110.8%** | -15% / +275% | \$8,048 / 33.1% | 12 / 56% | **9/10**, 10/10 |
+
+*(\*Worst-year `$` DD and worst-year `%` DD show each metric's peak across the 10 years.)*
 
 ### Year-by-Year Fresh-Deposit Matrix (`% Gain / Max DD%`)
 
 | Portfolio (`Dep/Yr`) | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `P1_FULL_H1SEL` (`\$198k`) | +3/5% | -5/8% | +27/3% | +79/5% | +42/5% | +26/8% | -2/14% | +35/10% | +120/10% | +129/17% |
-| `P2_FULL_LS_MIX` (`\$198k`) | +6/5% | -8/11% | +20/4% | +66/5% | +40/6% | +37/6% | +10/10% | +25/9% | +101/13% | +156/17% |
-| `P3_GCE_SIE` (`\$137k`) | +6/4% | -7/10% | +40/3% | +106/6% | +15/7% | +13/12% | -4/17% | +50/13% | +162/12% | +175/20% |
-| `P4b_GCE_2X` (`\$61k`) | +12/8% | -14/15% | +53/5% | +87/13% | +30/9% | +7/24% | +16/17% | +49/12% | +202/17% | +110/28% |
-| `P5_CME5_MICRO_150` (`\$29k`) | +2/4% | -4/8% | +25/3% | +82/5% | +24/6% | +15/7% | -6/16% | +37/12% | +111/11% | +147/18% |
-| `P6_CME4_MICRO` (`\$7.8k`) | +7/11% | -12/16% | +34/6% | +70/12% | +83/10% | +23/17% | +19/15% | +40/13% | +158/14% | +109/26% |
-
-### Walk-Forward Check (`2020–2026`, `7` Unseen Fresh Years, `\$197,635` Base)
-- `P_5STRAT` **`WF_3Y1Y`**: `+\$514,896` (`+260.5% / 7y`, `+37.2%/yr`, worst yr `-1.6%`, worst DD `16.5%`, `6/7` grn, `7/7` srv).
-- Fixed `H1-SEL` (`+\$847,991`, `6/7` grn, worst yr `-1.7%`) and `ALL8` (`+\$869,303`, `6/7` grn) beat `WF_3Y1Y` because a 3-year cutoff temporarily drops metals after a flat year.
+| `P10_P1_FULL_5STRAT` (`$198k`) | +3/5% | -5/8% | +27/3% | +79/5% | +42/5% | +26/8% | -2/14% | +35/10% | +120/10% | +129/17% |
+| **`P11_5STRAT_ALL_OPT`** (`$198k`) | **+11%** | **+1%** | **+28%** | **+79%** | **+48%** | **+26%** | **+7%** | **+34%** | **+106%** | **+138%/13%** |
+| **`P11_6STRAT_PLUS_W3a`** (`$198k`) | **+11%** | **+1%** | **+36%** | **+120%** | **+57%** | **+37%** | **+7%** | **+41%** | **+131%** | **+229%/24%** |
+| `P11_9STRAT_LS_MIX` (`$198k`) | +19/9% | -10/18% | +43/5% | +130/11% | +79/8% | +63/18% | +10/20% | +44/16% | +185/15% | +282/22% |
+| `P11_CME5_9STRAT_150` (`$29k`) | +11/7% | -6/13% | +38/4% | +145/8% | +50/9% | +26/19% | -6/22% | +55/16% | +203/15% | +273/23% |
+| `P11_CME4_9STRAT_150` (`$7.8k`) | +37/16% | -15/30% | +93/7% | +155/24% | +156/13% | +107/23% | +9/33% | +62/26% | +227/22% | +275/29% |
 
 ### Live / Demo Deployment Guardrails
-1. **Avoid tight `C15` caps on small fresh Gold deposits during high-vol years:** In `2026`, `15% × \$30,340 = \$4,551` skips wide `H4`/`D1` stops. Use a `2×` margin buffer (`P4b`/`P7b`) or Micro contracts (`P5`/`P6`).
-2. **Direction rule:** Keep **Both L+S** on `S1` & `S2` (genuine chop hedge); keep **Long-only** on `N1` & `N3`.
-3. **Always run with `INP_ExecMaxSpreadPts = 10.0`** to ignore sticky `spread == 0` bar artifacts in AMP historical data.
-4. **Recommended starting blueprint:** `P6_CME4_MICRO` (`\$7,800`: `MGC, MCL, MNG, MHG`) or `P5_CME5_MICRO_150` (`\$29,154` with `SIL`).
+1. **Pick your risk profile:** Smooth `10/10` green → **`P11_5STRAT_ALL_OPT`** (`13.4%` DD, `+479%` FY); balanced `C25` growth → **`P11_8STRAT_W3aC25_W6_W4`** (`$65.6k` DD, `+663%` FY); small-account Micros → **`P11_CME4_5STRAT_150`** (`$7.8k`, `16.8%` DD, `+610%` FY) or **`P11_CME4_9STRAT_150`** (`33.1%` DD, `+1,106%` FY).
+2. **Watch `W3a` / `S3` cap sizing:** Uncapped `NC` delivers max return on `GCE`/`SIE`, while `C25` cuts peak dollar drawdown in half during high-vol years. Avoid tight `C15` caps on small fresh Gold deposits.
+3. **Direction rule:** Keep **Both L+S** on `S1_B` & `S2_TRL`; keep **Long-only** on `N1_P11`, `N3_P11`, `W1`, `W3a`, `W4`, `W6`.
+4. **Always run with `INP_ExecMaxSpreadPts = 10.0`** to ignore sticky `spread == 0` bar artifacts in AMP historical data.

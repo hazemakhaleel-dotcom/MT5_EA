@@ -8,7 +8,7 @@ This folder archives the complete Python & compiled C++20 backtesting suite, his
 research/
 ├── README.md                        # This guide
 ├── Winning_Strategies_Playbook.md   # Clean rules & test results (standalone + combined)
-├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-10+)
+├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-11+)
 ├── scripts/                         # All Python engines, loops & MT5 validation runners
 │   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator
 │   ├── sr_tl_lib.py                 # Causal S/R zones, pivot trendlines & MTF merge
@@ -16,6 +16,9 @@ research/
 │   ├── loop9a_m1_all_sleeves.py     # Phase 9A M1 audit of S1..S5
 │   ├── loop9b_m1_optimize_and_explore.py  # Phase 9B optimization + N1/N2/N3 discovery
 │   ├── loop10_fresh_year_and_portfolio.py # Phase 10 fresh-year resets & shared-account sims
+│   ├── loop11a_deep_opt_winners.py  # Phase 11 Track 1 deep opt of S1/S2/S3/N1/N3
+│   ├── loop11b_new_web_strategies.py # Phase 11 Track 2 web-researched W1..W6 scan
+│   ├── loop11c_combined_upgrade.py  # Phase 11 upgraded combined portfolios & 10x10 corr
 │   └── ...                          # Phases 1-8 scripts & MT5 automation helpers
 └── results/                         # All CSV outputs + experiments_registry.csv
 ```
@@ -44,6 +47,11 @@ python3 research/scripts/loop9b_m1_optimize_and_explore.py
 
 # 4. Run Phase 10 independent fresh-deposit yearly resets + shared-account portfolios:
 python3 research/scripts/loop10_fresh_year_and_portfolio.py
+
+# 5. Run Phase 11 deep optimization, 6 new web-researched families & portfolio upgrades:
+python3 research/scripts/loop11a_deep_opt_winners.py
+python3 research/scripts/loop11b_new_web_strategies.py
+python3 research/scripts/loop11c_combined_upgrade.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.
