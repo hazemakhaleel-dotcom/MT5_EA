@@ -30,16 +30,17 @@ flowchart LR
 | Preset File | Market | Key Defaults |
 | :--- | :--- | :--- |
 | [AMP_CME_MES_Live.set](presets/AMP_CME_MES_Live.set) | CME Futures on AMP (MES) | Distance in **ticks**, whole contracts only, **15:30 CT** entry cutoff / **15:45 CT** flatten, 2027 CME early-close dates, margin cushion on, starts paused |
+| [AMP_Futures_SRBreak_H4.set](presets/AMP_Futures_SRBreak_H4.set) | Metals/Energy/Grains Futures (`H4` swing) | Active strategy **`SR_BREAK`** (`1`), 3+ touch causal breakout, 12-bar hold, whole contracts (`max 1`), AMP intraday flatten **off** (holds overnight), starts paused |
 | [FX_Live_Safe.set](presets/FX_Live_Safe.set) | Forex pairs | Distance in **points**, fractional lots allowed, AMP add-on **off**, max 1 open trade, 0.5% risk per trade, starts paused |
 
-> **Tip:** Both presets are intentionally conservative starting templates (`0.5%` risk/trade, `3%` daily drawdown cap, `8%` total drawdown cap, `2%` max open portfolio risk). Adjust them to match your account and broker rate sheet.
+> **Tip:** Both live starter presets (`AMP_CME_MES_Live.set`, `FX_Live_Safe.set`) use conservative defaults (`0.5%` risk/trade, `3%` daily DD, `8%` total DD, `2%` max open risk). `AMP_Futures_SRBreak_H4.set` keeps the live DD caps and starts paused while setting a `15%` single-contract SL cap matching the Python `H4` swing validation.
 
 ### Choosing a Strategy
 
 SHATrade uses a single compiled bot (`Main.ex5`) with a top **Strategy Selector** dropdown (`INP_StrategyId`):
 
-- Pick **one active strategy** from the dropdown (currently `EMA Cross`).
-- Configure **only that strategy's section** below the dropdown (`Strategy: EMA Cross`).
+- Pick **one active strategy** from the dropdown (`EMA Cross` or `S/R Break`).
+- Configure **only that strategy's section** below the dropdown (`Strategy: EMA Cross` or `Strategy: S/R Break`).
 - Inactive strategies are never registered or called, so they add **zero overhead** in live trading or the Strategy Tester.
 - *Future roadmap:* a parent combiner strategy to blend signals from multiple strategies into one trade decision, and optional standalone `.ex5` binaries for proven winners.
 
@@ -49,6 +50,7 @@ SHATrade uses a single compiled bot (`Main.ex5`) with a top **Strategy Selector*
 | :--- | :--- | :--- |
 | **Strategy Selector** | Which strategy runs on this chart | Pick the active strategy (`INP_StrategyId`) |
 | **Strategy: EMA Cross** | Entry and exit rules for the EMA Cross strategy | Fast/slow EMA periods, ATR stop/target multipliers, min strength, reversal toggle |
+| **Strategy: S/R Break** | Entry and time-exit rules for causal multi-touch S/R breakouts (`H4`) | Pivot left/right bars, ATR/zone width, max age/zones, min touches, break buffer, optional vol filter, direction, SL/TP mult, hold bars |
 | **Kernel & Runtime** | Symbol, timeframe, asset profile, timer, pause/kill flags, chart ID | Asset class (`Auto/Forex/Futures/Stocks`), distance unit (`Points/Ticks`), unique magic base per chart, starts paused |
 | **Market Data & Session** | Bar lookback, trading hours, daily break, Friday close, holidays, expiry | Session start/end, entry cutoff, exchange break, holiday early-close CSV, timezone offset, stale-quote limit |
 | **State & Safety Limits** | Telemetry cadence, daily/total drawdown limits, error storm limit | Daily DD%, peak-equity Total DD%, kill-on-breach switches, consecutive error limit |
@@ -205,6 +207,7 @@ Each block below lists its **main job**, **what goes in**, and **what comes out*
 | Block | Main Functionality | Inputs (Simple) | Outputs (Simple) |
 | :--- | :--- | :--- | :--- |
 | **EMACross** | Example plug-and-play trend strategy using fast/slow EMA crossovers with ATR-based stops and targets (plus optional opposite-cross exit/reversal) | Market snapshot, recent bars, open position (for exit), EMA/ATR parameters | Buy/sell entry idea (with stop, target, strength) or exit/reversal advice |
+| **SRBreak** | Causal multi-touch support/resistance breakout strategy (`H4` swing, `S2`): tracks confirmed pivot zones and enters only after 3+ touches break cleanly | Market snapshot, closed bars (`bars[1..]`), open position, S/R zone & hold parameters | Buy/sell breakout entry with ATR stop (optional TP) and weekend-aware bar-count exit |
 | **Common / MaxHoldExit** | Shared exit helper that closes a trade after a set number of trading bars (ignores weekend gaps) | Open position, trading bars, max-hold bar count, magic ownership | Exit-now advice when holding time expires |
 
 #### Bucket 2 — Platform & Broker Shell (`SHATrade/Platform/MT5/`)

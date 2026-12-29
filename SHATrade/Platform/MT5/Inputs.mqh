@@ -9,13 +9,15 @@
 
 enum ENUM_StrategyId
   {
-   STRAT_EMA_CROSS = 0   // EMA Cross (Trend Crossover)
+   STRAT_EMA_CROSS = 0,  // EMA Cross (Trend Crossover)
+   STRAT_SR_BREAK  = 1   // S/R Multi-Touch Break (H4)
   };
 
 input group "Strategy Selector"
 input ENUM_StrategyId INP_StrategyId              = STRAT_EMA_CROSS; // Active strategy
 
 #include "StrategyInputs/EMACross.inputs.mqh"
+#include "StrategyInputs/SRBreak.inputs.mqh"
 
 input group "Kernel & Runtime"
 input string           INP_KernelSymbol            = "";             // Trade symbol (blank=chart)
