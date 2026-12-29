@@ -641,3 +641,44 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
   2. **`W3a` (`D1 IBS<=0.15`) is the #1 return booster (`+191–201%` FY), with an explicit cap tradeoff:** `NC` stays `10/10` green (`P11_6STRAT_PLUS_W3a` `+670.2%`) at `$146k` worst-year DD (`24.4%`), whereas `C25` cuts dollar DD in half (`$65.6k` / `20.6%` DD) while keeping `+662.9%` FY in `P11_8STRAT_W3aC25_W6_W4`.
   3. **`N3_P11` & `W1_NY` complement each other (`0.072` corr):** Keeping both beat swapping `N3` for `W1` (`+845.4% / 22.5% DD` vs `+694.4% / 27.9% DD`).
   4. **Micros shine:** `P11_CME4_5STRAT_150` (`$7.8k`) improved return (`+532% → +610%`) **and** slashed DD (`26.1% → 16.8%`); `P11_CME4_9STRAT_150` reached **`+1,106.2%` FY (`+110.8%/yr`, `9/10` grn, `SO=0`)**.
+
+---
+
+## 17. Phase 12 — `REAL6` Default Deliverable Universe & All 7 Untried Optimization Ideas
+
+- **Default Universe Lock:** [mt5_parity_engine.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/mt5_parity_engine.py) upgraded with `DEFAULT_UNIVERSE = ["GCE", "SIE", "CLE", "NGE", "ZSE", "ZCE"]`, `REAL6_SPECS` (live AMP Overnight Maintenance Margins totaling `$23,016`; `5× = $115,080` deposit: `MGC $2,428` / `$1.50`, `SIL $4,271` / `$1.50`, `CLE $8,140` / `$4.50`, `NGE $4,437` / `$4.50`, `ZSE $2,530` / `$4.50`, `ZCE $1,210` / `$4.50`), `real6_deposit()`, `sim_default_real6()`, and 5 optional C++20 `SimParams` hooks (`slip_stop_ticks`, `stagn_bars`/`stagn_min_r`, `fri_flatten_hm`, `limit_pb_sl_frac`/`limit_exp_min`, `partial_tp_r`/`partial_frac`/`partial_be`). Legacy `SYMBOLS` / `MT5_SPECS` preserved for backward compatibility; `--selftest` PASS (`err=0.0`, synthetic hook checks PASS).
+- **Scripts & CSVs:** [loop12a_real6_baseline.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop12a_real6_baseline.py) → `loop12a_real6_{standalone,portfolio,yearly}.csv`; [loop12b_untried_opts.py](file:///home/antigravity/hazemakhaleel-dotcom/MT5_EA/research/scripts/loop12b_untried_opts.py) → `loop12b_{untried_opts_summary,montecarlo}.csv`.
+- **Two silent bugs caught & fixed in `loop12b`:** (1) `build_d1_gate_mask` treated `H4` frames without `h_close_time` as `D1`, fixed with causal `merge_asof(direction="backward")` (`d1.close_time <= h4.open_time`); (2) `load_roll_ts` divided `datetime64[us, UTC]` by `10**9` (1970 timestamps), fixed via `astype("datetime64[s, UTC]").astype("int64")` + assertion (now removes `265` roll-window trades); (3) Monte Carlo switched from compounded `10y` trades to disjoint fresh-deposit `$115,080` years (`collect_fy_accepted`).
+
+### 17.1 `REAL6` Baseline Portfolios (`loop12a`, `2017–2026`, `SO = 0` Except Metals-Only)
+
+| Portfolio | Initial Deposit | PF Full (`H1/H2/22–25`) | Cont Gain % (`DD%`) | FY Total Gain % (`10y`) | Avg/Yr % (FY) | Best / Worst Yr | FY Max DD (`$ / %`) | Grn / Srv (`SO`) |
+| :--- | ---: | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
+| `R6_5STRAT_P10` | \$115,080 | 1.41 (`1.65/1.33/1.26`) | +165.2% (`9.1%`) | +165.6% | +16.6% | +42.4% / -9.7% | \$13,323 / 11.6% | 7/10, 10/10 (`0`) |
+| `R6_5STRAT_OPT` | \$115,080 | 1.37 (`1.77/1.26/1.21`) | +169.2% (`6.7%`) | +168.1% | +16.8% | +51.2% / **-0.9%** | \$21,275 / **11.9%** | **9/10**, 10/10 (`0`) |
+| `R6_6STRAT_W3aNC` | \$115,080 | 1.36 (`1.86/1.22/1.22`) | +222.3% (`9.9%`) | +221.7% | +22.2% | +72.0% / -0.5% | \$40,598 / 20.2% | **9/10**, 10/10 (`0`) |
+| `R6_6STRAT_W3aC25` | \$115,080 | 1.33 (`1.86/1.20/1.22`) | +209.4% (`10.3%`) | +198.0% | +19.8% | +72.0% / -0.5% | \$43,895 / 24.8% | **9/10**, 10/10 (`0`) |
+| `R6_8STRAT_W3a_W6_W4` | \$115,080 | 1.39 (`1.83/1.26/1.28`) | +289.3% (`9.7%`) | +287.9% | +28.8% | +93.6% / -9.7% | \$47,173 / 22.5% | 7/10, 10/10 (`0`) |
+| `R6_9STRAT_ALL` | \$115,080 | 1.37 (`1.75/1.26/1.28`) | +314.2% (`11.9%`) | +314.5% | +31.5% | +97.0% / -8.9% | \$46,590 / 22.3% | 6/10, 10/10 (`0`) |
+| **`R6_9STRAT_LS_MIX`** | \$115,080 | **1.40** (`1.66/1.33/1.34`) | +362.6% (`15.8%`) | **+363.3%** | **+36.4%** | +119.2% / -8.4% | \$37,034 / **16.7%** | **9/10**, 10/10 (`0`) |
+| **`R6_NO_CLE_9STRAT`** | \$74,380 | **1.51** (`1.68/1.45/1.42`) | +459.5% (`17.9%`) | **+460.0%** | **+46.1%** | +104.0% / -16.6% | \$23,088 / 18.7% | 7/10, 10/10 (`0`) |
+| `R6_NO_SIL_9STRAT` | \$93,725 | 1.27 (`1.70/1.14/1.22`) | +228.3% (`14.9%`) | +230.0% | +23.0% | +117.7% / -10.2% | \$53,864 / 38.4% | 5/10, 10/10 (`0`) |
+| `R6_METALS_ONLY_9STRAT` | \$33,495 | 1.81 (`1.95/1.77/1.57`) | +675.5% (`14.2%`) | +676.5% | +67.8% | +254.5% / -6.7% | \$21,858 / 34.7% | 7/10, **9/10** (`1`) |
+
+### 17.2 All 7 Untried Optimization Ideas & Synthesis (`loop12b`, `REAL6`, `$115,080` Base, `SO = 0` ALL Rows)
+
+- **Idea #1 (Vol-Targeted Sizing, `MGC<=10`, `SIL<=5`, `full<=3`, `MG<=70%`) — KEEP (Game Changer):** `VOL_5S_1.0pct` **`+437.4%` FY** (`+43.8%/y`, `ex26 +401.4%`, `PF 1.42`, `DD $36,255/19.0%`, **`10/10` grn**); `VOL_5S_1.5pct` **`+536.4%` FY** (`+53.7%/y`, `ex26 +500.1%`, `PF 1.44`, `DD 26.9%`, **`10/10` grn**); `VOL_9S_1.5pct` **`+834.4%` FY** (`+83.6%/y`, `ex26 +765.0%`, `PF 1.42`, `DD 33.3%`, **`8/10` grn**); `VOL_9S_2.5pct` **`+1,058.6%` FY** (`PF 1.46`, `8/10` grn).
+- **Idea #2 (Heat/Overlap/DD Brake) — KEEP `BRAKE8_HALF`, SKIP hard caps:** `9S_VOL15_BRAKE8_HALF` cut worst year `-22.7% → -13.3%` and FY DD `$88,269/33.3% → $63,589/28.9%` keeping **`+760.9%` FY** (`PF 1.41`, `8/10` grn); `9S_BRAKE8_PAUSE_ADDONS` cut `1×` DD `22.3% → 17.3%` (`+270.5%` FY). Hard `MAX1_PER_SYM` (`+206.3%`) & `SEC2_TOT6` (`+198.1%`) cut returns more than DD.
+- **Idea #3 (Partial TP `50%` & Stagnation Exit `50%`) — SKIP `PTP`, MIXED `STAGN`:** Best `PTP` (`2.0R_BE1`) dropped FY `+314.5% → +285.3%` & PF `1.37 → 1.35` (`7/10` grn). `STAGN50_MINR0` lifted green yrs `6/10 → 8/10` (`+304.3%` FY, `PF 1.37`, `DD 23.1%`).
+- **Idea #4 (D1 Vol/Chop Regime Gate) — KEEP `CHOP_618`, SKIP ATR blow-off:** All ATR ratio/percentile gates hurt return & PF (`+173.9%–+291.6%`); only **`9S_DIP_CHOP_618`** beat base (`+320.9%` FY, `PF 1.38`, `DD $38,049/22.3%`, `7/10` grn).
+- **Idea #5 (Sector Sessions / Friday Flatten / NFP) — KEEP `FRI_FLATTEN_2045UTC`, MIXED Grains+EIA, SKIP NFP:** `9S_FRI_FLATTEN_2045UTC` lifted PF `1.37 → 1.38` & cut FY DD `$46,590/22.3% → $34,482/16.6%` (`+307.5%` FY, `7/10` grn); `9S_GRAINS_PIT_AND_EIA_SKIP` lifted green yrs `6/10 → 8/10` (`+304.4%` FY, worst `-6.2%`); NFP skip slightly hurt (`+305.3%`, `6/10`).
+- **Idea #6 (Limit-Order Pullbacks) — KEEP for `W3a_NC`, SKIP for `S3_NC`:** `W3a_NC_LIM_10pct_8h` (`53%` fill) lifted PF `1.30 → 1.45`, green yrs `8/10 → 9/10`, cut DD `$38,494/36.5% → $26,716/26.7%` (`+76.5%` FY vs `+83.1%`); `15%_8h` hit PF `1.50` / DD `22.4%`. `S3_NC` pullbacks hurt severely (PF `2.13 → 1.17–1.87`, FY `+100.6% → +9.8%–+67.2%`).
+- **Idea #7A/7B (Stop Slippage `1/2/3t`, Roll-Week Exclusion, `ex-2026`) — Edge Robust:** `5S` held PF `1.34 / 1.31 / 1.27` (`+155.5% / +142.8% / +130.2%` FY, `9/8/7` grn); `9S` held PF `1.35 / 1.32 / 1.29` (`+297.1% / +279.7% / +262.3%` FY, `6/10` grn). Fixed `9S_ROLL_EXCL_M48_P24H` removed `265` trades and **hurt** results (`+314.5% → +257.6%`, PF `1.37 → 1.32`, DD `22.3% → 25.5%`) — proving profits are NOT roll artifacts.
+- **Synthesis (`CHOP_618` + `FRI2045` + `ROLL_EXCL`):** Because `ROLL_EXCL` dragged down returns, `SYNTH_9S_VOL15_BRK8` (`+534.9%` FY, `PF 1.37`, `DD 28.6%`, `8/10` grn; `2t` slip `+432.9%`, `PF 1.31`, `7/10`) and `SYNTH_5S_VOL15_BRK8` (`+329.9%` FY, `PF 1.39`, `DD 16.5%`, `9/10` grn; `2t` slip `+263.7%`, `PF 1.31`, `8/10`) both passed `2t` slippage stress cleanly, while dropping `ROLL_EXCL` (`VOL_9S_1.5pct_BRK8` / `VOL_5S_1.5pct`) clearly leads.
+- **Idea #7D (Fresh-Deposit `1,000`-Trial Weekly Block-Bootstrap MC, `$115,080`):**
+  - `R6_5STRAT_OPT_BASE` (`2017–2026` / `ex-2026`): `P5/P50/P95 = -2.8/+15.8/+36.2%` / `-2.6/+13.7/+33.0%`, `P95/P99 DD 12.5/17.7%`, `P(neg) 8.0%/8.6%`, **`P(SO) 0.0%/0.0%`**.
+  - `R6_9STRAT_ALL_BASE`: `P5/P50/P95 = -6.4/+29.2/+71.5%` / `-3.5/+27.7/+68.5%`, `P95/P99 DD 23.3/31.8%`, `P(neg) 9.0%/7.0%`, **`P(SO) 0.0%/0.0%`**.
+  - **`VOL_5S_1.5pct`:** `P5/P50/P95 = -2.5/+50.4/+104.4%` (`ex-2026`: `+5.3/+53.1/+108.9%`), `P95/P99 DD 26.7/36.4%`, `P(neg) 5.6%` (`3.9%`), **`P(SO) 0.0%/0.0%`**.
+  - **`VOL_9S_1.5pct_BRK8`:** **`P5/P50/P95 = +5.7/+72.5/+149.3%`** (`ex-2026`: **`+8.1/+71.8/+151.3%`**), `P95/P99 DD 33.7/45.1%`, **`P(neg) 3.8%` (`3.1%`)**, **`P(SO) 0.0%/0.0%`**.
+  - `SYNTH_9S_VOL15_BRK8` (`0t` / `2t`): `P50 +50.6%` / `+40.9%`, `P95 DD 34.2%` / `37.8%`, `P(neg) 8.7%` / `12.6%`, `P(SO) 0.0%` / `0.0%` (`0.1%` `ex-2026` at `2t`).
+

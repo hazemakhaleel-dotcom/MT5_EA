@@ -43,6 +43,18 @@ MT5_SPECS = {
     "ZCE": (50.0,    2, 0.01,   0.25,   12.5,   363.0, 25,  25),
 }
 
+# Default realistic physically-deliverable AMP universe (live AMP Overnight Maintenance Margins, Dec 2026)
+# root -> (amp_live_sym, contract_div, overnight_margin_usd, rt_fee_usd, deliverable)
+DEFAULT_UNIVERSE = ["GCE", "SIE", "CLE", "NGE", "ZSE", "ZCE"]
+REAL6_SPECS = {
+    "GCE": ("MGC", 10.0, 2428.0, 1.50, True),  # Micro Gold (10 oz, COMEX)      -> 5x = $12,140
+    "SIE": ("SIL",  5.0, 4271.0, 1.50, True),  # Micro Silver (1,000 oz, COMEX) -> 5x = $21,355
+    "CLE": ("CLE",  1.0, 8140.0, 4.50, True),  # Full WTI Crude (1,000 bbl)     -> 5x = $40,700
+    "NGE": ("NGE",  1.0, 4437.0, 4.50, True),  # Full Nat Gas (10,000 MMBtu)    -> 5x = $22,185
+    "ZSE": ("ZSE",  1.0, 2530.0, 4.50, True),  # Full Soybeans (5,000 bu)       -> 5x = $12,650
+    "ZCE": ("ZCE",  1.0, 1210.0, 4.50, True),  # Full Corn (5,000 bu)           -> 5x = $6,050
+}
+
 START_CUTOFF = {
     "CLE": "2020-05-01 00:00:00",
     "NGE": "2017-01-05 00:00:00",
@@ -77,6 +89,16 @@ struct SimParams {
     int64_t end_ts;          // 0=off; exclusive upper bound; force-close open trade at last M1 < end_ts
     int    record_trades;
     int    max_trades_out;
+    // Phase 12 optional hooks (all default 0/0.0 for exact backward compatibility)
+    double slip_stop_ticks;  // adverse slippage applied to SL/BE/TRAIL stop exits
+    int    stagn_bars;       // >0 exits on closed TF bar if held>=stagn_bars and profit < stagn_min_r*init_r
+    double stagn_min_r;
+    int    fri_flatten_hm;   // >0 (e.g. 2045) flattens on Friday UTC >= HHMM and blocks new entries
+    double limit_pb_sl_frac; // >0 places pullback limit entry at mkt - d*frac*sl_dist
+    int    limit_exp_min;    // limit order expiry in minutes
+    double partial_tp_r;     // >0 closes partial_frac of position at +partial_tp_r * init_r
+    double partial_frac;
+    int    partial_be;       // 1 moves SL to BE+be_buf_ticks after partial TP hit
 };
 
 struct SimResult {
@@ -204,29 +226,85 @@ extern "C" void run_sim_mt5(
         }
         int64_t entry_k = k;
 
-        double sp_px = static_cast<double>(m1_sp_pts[k]) * P->point;
-        if (P->max_spread_ticks > 0.0 && sp_px > P->max_spread_ticks * P->tick_size + 1e-12) {
-            r.skips_spread++;
-            i++;
-            continue;
+        if (P->fri_flatten_hm > 0) {
+            int64_t ets0 = m1_ts[k];
+            int dow0 = static_cast<int>((ets0 / 86400LL + 4LL) % 7LL);
+            int hm0 = static_cast<int>(((ets0 % 86400LL) / 3600LL) * 100LL + ((ets0 % 3600LL) / 60LL));
+            if (dow0 == 5 && hm0 >= P->fri_flatten_hm) {
+                i++;
+                continue;
+            }
         }
 
+        double sp_px = static_cast<double>(m1_sp_pts[k]) * P->point;
+        bool filled_limit = false;
         double bid_in = m1_o[k];
         double ask_in = bid_in + sp_px;
         double entry_px = (d == 1) ? ask_in : bid_in;
+
+        if (P->limit_pb_sl_frac > 0.0 && P->limit_exp_min > 0) {
+            double lim_px = round_tick(entry_px - d * P->limit_pb_sl_frac * sl_dist, P->tick_size);
+            int64_t lim_end = entry_bar_ts + static_cast<int64_t>(P->limit_exp_min) * 60LL;
+            int64_t lk_scan = k;
+            while (lk_scan < n_m1 && m1_ts[lk_scan] < lim_end && (P->end_ts == 0 || m1_ts[lk_scan] < P->end_ts)) {
+                double lsp = static_cast<double>(m1_sp_pts[lk_scan]) * P->point;
+                if (P->max_spread_ticks > 0.0 && lsp > P->max_spread_ticks * P->tick_size + 1e-12) {
+                    lk_scan++;
+                    continue;
+                }
+                if (d == 1) {
+                    if (m1_l[lk_scan] + lsp <= lim_px + 1e-12) {
+                        entry_px = std::min(m1_o[lk_scan] + lsp, lim_px);
+                        filled_limit = true;
+                        break;
+                    }
+                } else {
+                    if (m1_h[lk_scan] >= lim_px - 1e-12) {
+                        entry_px = std::max(m1_o[lk_scan], lim_px);
+                        filled_limit = true;
+                        break;
+                    }
+                }
+                lk_scan++;
+            }
+            if (!filled_limit) {
+                i++;
+                continue;
+            }
+            k = lk_scan;
+            entry_k = k;
+            sp_px = static_cast<double>(m1_sp_pts[k]) * P->point;
+            bid_in = m1_o[k];
+            ask_in = bid_in + sp_px;
+        } else {
+            if (P->max_spread_ticks > 0.0 && sp_px > P->max_spread_ticks * P->tick_size + 1e-12) {
+                r.skips_spread++;
+                i++;
+                continue;
+            }
+        }
+
         double sl = round_tick(entry_px - d * sl_dist, P->tick_size);
         double tp = (tp_dist > 0.0) ? round_tick(entry_px + d * tp_dist, P->tick_size) : 0.0;
 
-        if ((d == 1 && (sl <= 0.0 || sl >= bid_in - 1e-12)) ||
-            (d == -1 && (sl <= ask_in + 1e-12))) {
-            r.skips_brk++;
-            i++;
-            continue;
-        }
-        if (tp > 0.0 && ((d == 1 && tp <= ask_in + 1e-12) || (d == -1 && tp >= bid_in - 1e-12))) {
-            r.skips_brk++;
-            i++;
-            continue;
+        if (!filled_limit) {
+            if ((d == 1 && (sl <= 0.0 || sl >= bid_in - 1e-12)) ||
+                (d == -1 && (sl <= ask_in + 1e-12))) {
+                r.skips_brk++;
+                i++;
+                continue;
+            }
+            if (tp > 0.0 && ((d == 1 && tp <= ask_in + 1e-12) || (d == -1 && tp >= bid_in - 1e-12))) {
+                r.skips_brk++;
+                i++;
+                continue;
+            }
+        } else {
+            if (sl <= 0.0 || (d == 1 && sl >= entry_px - 1e-12) || (d == -1 && sl <= entry_px + 1e-12)) {
+                r.skips_brk++;
+                i++;
+                continue;
+            }
         }
 
         double risk_usd = std::fabs(entry_px - sl) * P->dpp + P->rt_fee;
@@ -253,23 +331,30 @@ extern "C" void run_sim_mt5(
         double init_r = std::fabs(entry_px - sl_init);
         bool be_applied = false;
         int8_t sl_stage = 0; // 0=SL, 1=BE, 2=TRAIL
+        double rem_w = 1.0;
+        double banked_mt5 = 0.0;
+        bool partial_done = false;
         int64_t entry_ts = m1_ts[k];
         int64_t exit_ts = m1_ts[n_m1 - 1];
         double exit_px = entry_px;
         int8_t reason = 6; // EOD
 
+        int64_t entry_tf_idx = i + 1;
+        if (filled_limit) {
+            while (entry_tf_idx + 1 < n_tf && tf_open_ts[entry_tf_idx + 1] <= entry_ts) entry_tf_idx++;
+        }
         int64_t time_exit_ts = std::numeric_limits<int64_t>::max();
         if (P->hold_bars > 0) {
-            int64_t txi = i + 1 + P->hold_bars;
+            int64_t txi = entry_tf_idx + P->hold_bars;
             if (txi < n_tf) time_exit_ts = tf_open_ts[txi];
             else time_exit_ts = m1_ts[n_m1 - 1] + 1;
         }
 
-        int64_t entry_tf_idx = i + 1;
         int64_t tf_ptr = entry_tf_idx;
         int64_t last_exit_chk_tf = entry_tf_idx;
         bool exited = false;
         double min_move = std::max(0.0, P->min_move_ticks) * P->tick_size;
+        double slip_px = std::max(0.0, P->slip_stop_ticks) * P->tick_size;
 
         while (k < n_m1) {
             int64_t mts = m1_ts[k];
@@ -283,6 +368,18 @@ extern "C" void run_sim_mt5(
                 reason = 6; // EOD year-end close
                 exited = true;
                 break;
+            }
+
+            if (P->fri_flatten_hm > 0) {
+                int dow = static_cast<int>((mts / 86400LL + 4LL) % 7LL);
+                int hm = static_cast<int>(((mts % 86400LL) / 3600LL) * 100LL + ((mts % 3600LL) / 60LL));
+                if (dow == 5 && hm >= P->fri_flatten_hm) {
+                    exit_ts = mts;
+                    exit_px = (d == 1) ? m1_o[k] : (m1_o[k] + msp);
+                    reason = 7; // EX_SIG (Friday flatten)
+                    exited = true;
+                    break;
+                }
             }
 
             if (mts >= time_exit_ts) {
@@ -320,6 +417,19 @@ extern "C" void run_sim_mt5(
                         }
                     }
                 }
+                if (P->stagn_bars > 0 && init_r > 0.0 && closed_bar >= entry_tf_idx) {
+                    int64_t held_tf = closed_bar - entry_tf_idx + 1;
+                    if (held_tf >= P->stagn_bars) {
+                        double est_exit = (d == 1) ? m1_o[k] : (m1_o[k] + msp);
+                        if (d * (est_exit - entry_px) < P->stagn_min_r * init_r) {
+                            exit_ts = mts;
+                            exit_px = est_exit;
+                            reason = 7; // EX_SIG (stagnation exit)
+                            exited = true;
+                            break;
+                        }
+                    }
+                }
             }
             double cur_atr = (trail_atr_arr != nullptr && tf_ptr >= 1) ? trail_atr_arr[tf_ptr - 1] : 0.0;
 
@@ -332,7 +442,7 @@ extern "C" void run_sim_mt5(
                 double ask = bid + msp;
                 double ref = (d == 1) ? bid : ask;
 
-                // 1) SL check FIRST
+                // 1) SL check FIRST (with optional adverse stop slippage)
                 if ((d == 1 && bid <= sl) || (d == -1 && ask >= sl)) {
                     exit_ts = mts;
                     if (q == 0) {
@@ -340,9 +450,36 @@ extern "C" void run_sim_mt5(
                     } else {
                         exit_px = sl;
                     }
+                    if (slip_px > 0.0) {
+                        exit_px -= d * slip_px;
+                    }
                     reason = (sl_stage == 0) ? 1 : ((sl_stage == 1) ? 4 : 5);
                     exited = true;
                     break;
+                }
+
+                // 1b) Optional Partial Profit-Taking (after SL check, before final TP)
+                if (!partial_done && P->partial_tp_r > 0.0 && P->partial_frac > 0.0 && init_r > 0.0) {
+                    if (d * (ref - entry_px) + 1e-12 >= P->partial_tp_r * init_r) {
+                        double ptp_target = round_tick(entry_px + d * P->partial_tp_r * init_r, P->tick_size);
+                        double ptp_px = ptp_target;
+                        if (q == 0) {
+                            ptp_px = (d == 1) ? std::max(bid, ptp_target) : std::min(ask, ptp_target);
+                        }
+                        banked_mt5 += P->partial_frac * d * (ptp_px - entry_px) * P->dpp;
+                        rem_w = 1.0 - P->partial_frac;
+                        partial_done = true;
+                        if (P->partial_be) {
+                            double be_sl = round_tick(entry_px + d * P->be_buf_ticks * P->tick_size, P->tick_size);
+                            bool is_better = (d == 1) ? (be_sl > sl + 1e-12) : (be_sl < sl - 1e-12);
+                            bool valid_side = (d == 1) ? (be_sl < bid - 1e-12) : (be_sl > ask + 1e-12);
+                            if (be_sl > 0.0 && is_better && valid_side) {
+                                sl = be_sl;
+                                be_applied = true;
+                                if (sl_stage < 1) sl_stage = 1;
+                            }
+                        }
+                    }
                 }
 
                 // 2) TP check
@@ -359,7 +496,7 @@ extern "C" void run_sim_mt5(
                 }
 
                 // 3) Intrabar MTM equity tracking
-                double weq = eq + d * (ref - entry_px) * P->dpp - P->rt_fee;
+                double weq = eq + banked_mt5 + rem_w * d * (ref - entry_px) * P->dpp - P->rt_fee;
                 if (weq > peak_eq) peak_eq = weq;
                 if (weq < min_eq) min_eq = weq;
                 if (peak_eq > 0.0) {
@@ -440,7 +577,7 @@ extern "C" void run_sim_mt5(
         }
         k_hint = k;
 
-        double pnl_mt5 = d * (exit_px - entry_px) * P->dpp;
+        double pnl_mt5 = banked_mt5 + rem_w * d * (exit_px - entry_px) * P->dpp;
         double pnl_af = pnl_mt5 - P->rt_fee;
         double err = std::fabs((pnl_mt5 - P->rt_fee) - pnl_af);
         if (err > max_err) max_err = err;
@@ -534,6 +671,15 @@ class SimParams(ctypes.Structure):
         ("end_ts", ctypes.c_int64),
         ("record_trades", ctypes.c_int),
         ("max_trades_out", ctypes.c_int),
+        ("slip_stop_ticks", ctypes.c_double),
+        ("stagn_bars", ctypes.c_int),
+        ("stagn_min_r", ctypes.c_double),
+        ("fri_flatten_hm", ctypes.c_int),
+        ("limit_pb_sl_frac", ctypes.c_double),
+        ("limit_exp_min", ctypes.c_int),
+        ("partial_tp_r", ctypes.c_double),
+        ("partial_frac", ctypes.c_double),
+        ("partial_be", ctypes.c_int),
     ]
 
 
@@ -709,13 +855,23 @@ def sim_mt5_parity(
     contract_div: float = 1.0,
     rt_fee: float = RT_FEE_USD,
     start_bal: float | None = None,
+    margin_override: float | None = None,
+    slip_stop_ticks: float = 0.0,
+    stagn_bars: int = 0,
+    stagn_min_r: float = 0.0,
+    fri_flatten_hm: int = 0,
+    limit_pb_sl_frac: float = 0.0,
+    limit_exp_min: int = 0,
+    partial_tp_r: float = 0.0,
+    partial_frac: float = 0.0,
+    partial_be: int = 0,
     return_trades: bool = False,
 ) -> dict:
     lib = get_lib()
     dpp, digits, point, tick_size, tick_val, margin, med_sp, zero_fb = MT5_SPECS[sym]
     cdiv = float(contract_div)
     dpp_eff = dpp / cdiv
-    margin_eff = margin / cdiv
+    margin_eff = float(margin_override) if margin_override is not None else (margin / cdiv)
     sbal = (5.0 * margin_eff) if start_bal is None else float(start_bal)
     cap_map = {"none": 0, "dynamic_eq": 1, "fixed_start": 2}
     sp_key = {"clean_median": "sp_clean", "raw_mt5_zero": "sp_zero_fb", "raw_ffill": "sp_ffill", "raw_zero": "sp_raw"}[spread_mode]
@@ -762,6 +918,11 @@ def sim_mt5_parity(
         dir_mode=int(dir_mode), first_profit_min_hold=int(first_profit_min_hold),
         start_ts=int(start_ts), end_ts=int(end_ts),
         record_trades=1 if return_trades else 0, max_trades_out=max_tr,
+        slip_stop_ticks=float(slip_stop_ticks),
+        stagn_bars=int(stagn_bars), stagn_min_r=float(stagn_min_r),
+        fri_flatten_hm=int(fri_flatten_hm),
+        limit_pb_sl_frac=float(limit_pb_sl_frac), limit_exp_min=int(limit_exp_min),
+        partial_tp_r=float(partial_tp_r), partial_frac=float(partial_frac), partial_be=int(partial_be),
     )
     res = SimResult()
 
@@ -851,9 +1012,33 @@ def sim_mt5_parity(
     return out
 
 
+def real6_deposit(syms: list[str] | None = None) -> float:
+    use_syms = DEFAULT_UNIVERSE if syms is None else syms
+    return float(sum(5.0 * REAL6_SPECS[s][2] for s in use_syms))
+
+
+def sim_default_real6(
+    tf_meta: dict,
+    m1: dict,
+    sym: str,
+    sig_arr: np.ndarray,
+    sl_dist_arr: np.ndarray,
+    tp_dist_arr: np.ndarray | None = None,
+    **kwargs,
+) -> dict:
+    assert sym in REAL6_SPECS, f"Symbol {sym} not in REAL6_SPECS ({list(REAL6_SPECS)})"
+    live_sym, cdiv, ovn_mg, fee, _ = REAL6_SPECS[sym]
+    kwargs.setdefault("contract_div", cdiv)
+    kwargs.setdefault("margin_override", ovn_mg)
+    kwargs.setdefault("rt_fee", fee)
+    out = sim_mt5_parity(tf_meta, m1, sym, sig_arr, sl_dist_arr, tp_dist_arr, **kwargs)
+    out["live_symbol"] = live_sym
+    return out
+
+
 def selftest():
     # 1) Synthetic causal exit_sig_arr & first_profit_min_hold checks (1 TF bar = 2 M1 bars)
-    base_ts = 1609459200  # 2021-01-01 UTC
+    base_ts = 1609459200  # 2021-01-01 UTC (Friday!)
     tf_ts = np.array([base_ts + i * 120 for i in range(6)], dtype=np.int64)
     tf_meta = {"ts": tf_ts, "yr": np.full(6, 2021, dtype=np.int32), "span_yrs": 1.0}
     m1_ts = np.array([base_ts + k * 60 for k in range(12)], dtype=np.int64)
@@ -920,7 +1105,37 @@ def selftest():
     assert abs(r_mic["start_bal"] - r_full["start_bal"] / 10.0) < 1e-9
     assert abs(r_mic["net_mt5"] - r_full["net_mt5"] / 10.0) < 1e-9
 
-    # 2) Verify GCE clean_median SR_BREAK calibration baseline unchanged
+    # Phase 12: REAL6 defaults & smoke checks on all 5 new C++ hooks
+    assert DEFAULT_UNIVERSE == ["GCE", "SIE", "CLE", "NGE", "ZSE", "ZCE"]
+    assert abs(real6_deposit() - 115080.0) < 1e-9
+    r_r6 = sim_default_real6(tf_meta, m1_syn, "GCE", sig, sl_d, None, hold_bars=5,
+                             sl_cap_mode="none", warmup_bars=1, exit_sig_arr=ex_sig)
+    assert r_r6["live_symbol"] == "MGC" and abs(r_r6["margin_eff"] - 2428.0) < 1e-9
+    assert abs(r_r6["start_bal"] - 12140.0) < 1e-9 and abs(r_r6["dpp_eff"] - 10.0) < 1e-9
+    assert r_r6["max_math_err"] == 0.0
+
+    # Stagnation exit: with stagn_min_r=1.0 (profit < 1R=10.0 at held_tf=1), exits at k=4 (tf_ts[2])
+    r_stg = sim_mt5_parity(tf_meta, m1_syn, "GCE", sig, sl_d, None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, stagn_bars=1, stagn_min_r=1.0, return_trades=True)
+    assert r_stg["trades"] == 1 and r_stg["trades_log"][0]["exit_ts"] == int(tf_ts[2]) and r_stg["max_math_err"] == 0.0
+
+    # Friday flatten: 2021-01-01 is Friday 00:00 UTC -> fri_flatten_hm=6 flattens at k=6 (00:06 UTC)
+    r_fri = sim_mt5_parity(tf_meta, m1_syn, "GCE", sig, sl_d, None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, fri_flatten_hm=6, return_trades=True)
+    assert r_fri["trades"] == 1 and r_fri["trades_log"][0]["exit_ts"] == int(m1_ts[6]) and r_fri["max_math_err"] == 0.0
+
+    # Partial TP + BE: with sl_d=2.0, partial_tp_r=1.5 -> target=103.1 hit at k=6 open (bid=104.0 > 103.1), wait: bar 2 k=5 c=103.2 hits 103.1!
+    r_ptp = sim_mt5_parity(tf_meta, m1_syn, "GCE", sig, np.full(6, 2.0), None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, exit_sig_arr=ex_sig,
+                           partial_tp_r=1.5, partial_frac=0.5, partial_be=1)
+    assert r_ptp["trades"] == 1 and r_ptp["max_math_err"] == 0.0 and abs(r_ptp["net_mt5"] - 345.0) < 1e-6, f"ptp fail: {r_ptp}"
+
+    # Limit pullback entry: m1_l + 0.1 dips to 99.6 at k=2, so frac=0.05*10=0.5 (lim=99.6) fills at k=2
+    r_lim = sim_mt5_parity(tf_meta, m1_syn, "GCE", sig, sl_d, None, hold_bars=5,
+                           sl_cap_mode="none", warmup_bars=1, limit_pb_sl_frac=0.05, limit_exp_min=10, return_trades=True)
+    assert r_lim["trades"] == 1 and abs(r_lim["trades_log"][0]["entry_px"] - 99.6) < 1e-9 and r_lim["max_math_err"] == 0.0
+
+    # 2) Verify GCE clean_median SR_BREAK calibration baseline unchanged (+ stop slippage test)
     sys.path.insert(0, str(SCRATCH))
     import loop1_pvt_discovery as l1
     import loop5_mtf_study as l5
@@ -933,12 +1148,16 @@ def selftest():
     atr_g = h4["atr"].to_numpy(dtype=np.float64)
     rg = sim_mt5_parity(tf_m, m1, "GCE", sig_g, 2.0 * atr_g, None, hold_bars=12,
                         risk_pct=15.0, sl_cap_mode="dynamic_eq", spread_mode="clean_median", warmup_bars=490)
-    print(f"SELFTEST GCE SR_BREAK: tr={rg['trades']} net=${rg['net_af']:,.1f} pf={rg['pf_full']:.3f} dd={rg['eq_dd_pct']:.2f}% span={rg['span_yrs']:.2f}y gain={rg['total_gain_pct']:.1f}% avg_yr={rg['avg_yr_pct']:.1f}% err={rg['max_math_err']}")
+    rg_slp = sim_mt5_parity(tf_m, m1, "GCE", sig_g, 2.0 * atr_g, None, hold_bars=12,
+                            risk_pct=15.0, sl_cap_mode="dynamic_eq", spread_mode="clean_median", warmup_bars=490,
+                            slip_stop_ticks=2.0)
+    print(f"SELFTEST GCE SR_BREAK: tr={rg['trades']} net=${rg['net_af']:,.1f} pf={rg['pf_full']:.3f} dd={rg['eq_dd_pct']:.2f}% span={rg['span_yrs']:.2f}y gain={rg['total_gain_pct']:.1f}% avg_yr={rg['avg_yr_pct']:.1f}% err={rg['max_math_err']} slip2t=${rg_slp['net_af']:,.1f}")
     assert rg["trades"] == 210, f"Expected 210 trades, got {rg['trades']}"
     assert abs(rg["net_af"] - 101665.0) < 1.0, f"Expected 101665.0, got {rg['net_af']}"
     assert abs(rg["pf_full"] - 1.610) < 0.002, f"Expected PF 1.610, got {rg['pf_full']}"
     assert rg["max_math_err"] == 0.0
-    print("SELFTEST OK: exit_sig_arr, first_profit_min_hold, start_ts/end_ts, contract_div, math_err=0, and GCE calibration baseline PASS")
+    assert rg_slp["net_af"] < rg["net_af"] and rg_slp["max_math_err"] == 0.0
+    print("SELFTEST OK: REAL6 defaults, 5 Phase-12 C++ hooks, exit_sig_arr, first_profit_min_hold, start_ts/end_ts, contract_div, math_err=0, and GCE calibration baseline PASS")
 
 
 def calibrate():

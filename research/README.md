@@ -8,9 +8,9 @@ This folder archives the complete Python & compiled C++20 backtesting suite, his
 research/
 ├── README.md                        # This guide
 ├── Winning_Strategies_Playbook.md   # Clean rules & test results (standalone + combined)
-├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-11+)
+├── SHATrade_Research_Ledger.md      # Full chronological log (Phases 1-12+)
 ├── scripts/                         # All Python engines, loops & MT5 validation runners
-│   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator
+│   ├── mt5_parity_engine.py         # C++20 M1 Model=1 Bid/Ask parity simulator (REAL6 default)
 │   ├── sr_tl_lib.py                 # Causal S/R zones, pivot trendlines & MTF merge
 │   ├── loop7a_sleeve_opt.py         # Frame builders & Phase 7 sleeve optimization
 │   ├── loop9a_m1_all_sleeves.py     # Phase 9A M1 audit of S1..S5
@@ -19,9 +19,25 @@ research/
 │   ├── loop11a_deep_opt_winners.py  # Phase 11 Track 1 deep opt of S1/S2/S3/N1/N3
 │   ├── loop11b_new_web_strategies.py # Phase 11 Track 2 web-researched W1..W6 scan
 │   ├── loop11c_combined_upgrade.py  # Phase 11 upgraded combined portfolios & 10x10 corr
+│   ├── loop12a_real6_baseline.py    # Phase 12A REAL6 default universe baseline
+│   ├── loop12b_untried_opts.py      # Phase 12B 7 untried optimization ideas on REAL6
 │   └── ...                          # Phases 1-8 scripts & MT5 automation helpers
 └── results/                         # All CSV outputs + experiments_registry.csv
 ```
+
+## Default Backtest Universe (`REAL6` — Physically Deliverable AMP Futures)
+
+All future Python backtests default to `DEFAULT_UNIVERSE` / `sim_default_real6()` in `research/scripts/mt5_parity_engine.py`, using live **AMP Futures Overnight Maintenance Margins** (`5×` deposit = `$115,080` total) and real round-turn fees (`$1.50` Micros / `$4.50` Full):
+
+| Data Root | Live AMP Symbol | Contract Size | Physical Delivery? | Overnight Margin | `5×` Initial Deposit | RT Fee |
+| :--- | :--- | :--- | :-: | ---: | ---: | ---: |
+| `GCE` | **`MGC`** (Micro Gold) | `10 oz` (`1/10`) | Yes (COMEX) | `$2,428` | `$12,140` | `$1.50` |
+| `SIE` | **`SIL`** (Micro Silver) | `1,000 oz` (`1/5`) | Yes (COMEX) | `$4,271` | `$21,355` | `$1.50` |
+| `CLE` | **`CLE`** (Full WTI Crude) | `1,000 bbl` | Yes (NYMEX) | `$8,140` | `$40,700` | `$4.50` |
+| `NGE` | **`NGE`** (Full Nat Gas) | `10,000 MMBtu` | Yes (NYMEX) | `$4,437` | `$22,185` | `$4.50` |
+| `ZSE` | **`ZSE`** (Full Soybeans) | `5,000 bu` | Yes (CBOT) | `$2,530` | `$12,650` | `$4.50` |
+| `ZCE` | **`ZCE`** (Full Corn) | `5,000 bu` | Yes (CBOT) | `$1,210` | `$6,050` | `$4.50` |
+| **Total** | **`REAL6` (`6` contracts)** | — | **6/6 Physical** | **`$23,016`** | **`$115,080`** | — |
 
 ## Data Prerequisites
 
@@ -36,7 +52,7 @@ Requires Python 3.12+ (`numpy`, `pandas`) and `g++` (C++20).
 export SHATRADE_SCRATCH="$PWD/research/scripts"
 export SHATRADE_M1_CACHE="$PWD/research/scripts/m1_cache"
 
-# 1. Compile C++20 kernel & run unit/parity self-test (passes GCE SR_BREAK baseline):
+# 1. Compile C++20 kernel & run unit/parity self-test (passes REAL6, Phase-12 hooks & GCE baseline):
 python3 research/scripts/mt5_parity_engine.py --selftest
 
 # 2. Audit all 5 Phase-7 sleeves on M1 Bid/Ask parity:
@@ -52,6 +68,10 @@ python3 research/scripts/loop10_fresh_year_and_portfolio.py
 python3 research/scripts/loop11a_deep_opt_winners.py
 python3 research/scripts/loop11b_new_web_strategies.py
 python3 research/scripts/loop11c_combined_upgrade.py
+
+# 6. Run Phase 12 REAL6 default baseline & all 7 untried optimization ideas:
+python3 research/scripts/loop12a_real6_baseline.py
+python3 research/scripts/loop12b_untried_opts.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.
