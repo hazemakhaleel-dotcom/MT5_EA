@@ -100,6 +100,14 @@ python3 research/scripts/loop19b_10k_15k_portfolio.py
 python3 research/scripts/loop20a_rates_fx_and_tight_h1.py
 python3 research/scripts/loop20b_10of10_at_10k_15k.py
 python3 research/scripts/loop20c_consistency_10of10.py
+
+# 12. Run Phase 17 M15 churn audit, PVT/cross-asset/AVWAP/Ridge-WF, & zero-leakage compounding frontier:
+python3 research/scripts/loop21a_intraday_m15_alphas.py
+python3 research/scripts/loop21b_cross_asset_and_pvt_ml.py
+python3 research/scripts/loop21c_high_return_portfolio.py
+python3 research/scripts/loop21d_clean_frontier.py
+python3 research/scripts/loop21e_anchored_vwap_h1.py
+python3 research/scripts/loop21f_zero_leak_frontier.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.

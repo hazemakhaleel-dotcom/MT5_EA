@@ -806,3 +806,39 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
   - **`B5_CORE4 | C_STRICT_550 | M1_1X_SYM1_MG50 | \$15,000` (lowest DD):** `10/10` through `3t` (`2t`: `+161.6%`, `DD 24.8%`, `Wst +0.8%`, `MC P(SO)=0.0%`, `WF 6/7` `+139.3%`). Unbraked `M2_1X_SYM1_NOBRK` at `\$15k`: `10/10` at `0t/1t` (`+159.9%`, `DD 24.8%`), `9/10` at `2t` (`2023 -0%`).
   - **Honest `\$10,000` Boundary:** Best `\$10k` config (`B5_CORE4 | C_STRICT_450 | M3_1X_SYM2_MG55`) hits `9/10` (`0t`, `+268.0%`, `Wst -1.8%`) / `8/10` (`2t`, `+231.8%`, `Wst -13.7%`, `SO=0`, `MC P(SO)=0.0%`). **`\$12,500` is the exact verified floor for `10/10` (`0t` & `2t`, `SO=0`); `\$15,000` is the recommended deposit.**
   - **CSVs:** `loop20a_*.csv` (`3`), `loop20b_*.csv` (`6`), `loop20c_*.csv` (`7`).
+
+---
+
+## 22. Phase 17 — High-Return Frontier, Intraday Day-Margin, Anchored VWAP, Leakage Audits & True 10y Compounding (`loop21a`–`loop21f`)
+
+- **User Mandate:** After rejecting Phase 16's `+25%/yr` fresh-deposit reset return as too low relative to passive investing (`S&P 500 ~+250%`, `Nasdaq 100 ~+410%` over `2017–2026`), explore intraday M15 high-turnover, cross-asset/lead-lag, dynamic risk-parity compounding, and PVT/ML/AVWAP strategies inside the approved `12` liquid roots (`INTRA12`: `PA` & illiquid `J7` excluded) at `\$10,000–\$15,000`, allowing verified live **AMP Day-Trading Margins** (with `2×` step-up above `\$100k` eq) ONLY on intraday-flat sleeves.
+- **Chronological Runs & Engineering Audits Caught:**
+  1. **Phase 17A (`loop21a_intraday_m15_alphas.py`, `156` cells):**
+     - **Bug caught & fixed:** Pandas 4 `datetime64[us, UTC]` `.astype("int64") // 10**9 // 86400` collapsed 10y `day_id` into `17..20`, creating a fake multi-year VWAP. Fixed via `((ot - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1D"))`.
+     - **Clean result:** Retail M15 daily-flat (`I1..I6`) lost to spread/commission churn (`med_H1_all = 0.57–0.80`; `1/156` strict: `ZS:I3_SQZ_BO_L`, `H1 1.53/1.18 → H2 1.04/0.88`, `0/1` OOS `H2_2t >= 1.05`).
+  2. **Phase 17B (`loop21b_cross_asset_and_pvt_ml.py`, `168` cells, `52.3s`):**
+     - `21` strict H1 survivors (`15` NEW, `6` NEW OOS `H2_2t >= 1.05`).
+     - **Clean zero-leakage discovery:** **`ZS:P1_PVT_SWITCH_H1`** (`is_dflat_cfg = 1`, `100.0%` daily-flat `<= 18:15 UTC`, `\$759` AMP day margin, `SL \$192`, `TR1=310`, `H1 1.34/1.22 → OOS H2 1.31/1.23`, `8/10` green, `+\$15,012` at `2t`).
+     - `C1_MACRO` (`0/1`), `C2_LEADLAG` (`0/0`), and `C3_BREADTH` (`0/1`) failed OOS. Daily-flat breakouts: `MGC:N3_L_DFLAT` (`FL 97.1%`, `H1 1.29/1.24 → H2 1.25/1.23`), `SIL:S1_P11_L_DFLAT` (`FL 96.9%`, `H2 1.81/1.74`, `\$4,271` DM).
+  3. **Phase 17C (`loop21c_high_return_portfolio.py`, `88.4s`) — Diagnosed 3 Bugs:**
+     - `0` hits for `10/10 + >=50%/yr`, diagnosing: (a) dropping `MAX_QTY_SMALL` let `MGC:N3_L` (`SL ~\$35`) scale to `6–25×` and lose `-\$7,325` at `2t`; (b) `drop_duplicates(subset=["root","family"])` dropped `ZS:P1_PVT_SWITCH_H1` behind non-flat `ZS:P1_PVT_SWING_H4` (`H2 0.91`); (c) passing Year-10 compounded `qty=25` trades into fresh-deposit `\$12.5k` MC produced bogus `P(SO)=93–99%`.
+  4. **Phase 17D (`loop21d_clean_frontier.py`, `105.2s`) — Plan Review Caught 2 Look-Ahead Bugs:**
+     - Fixed all 3 `loop21c` bugs (causal SL floor `max(risk_1, \$150–\$200)`, equity-stepped caps, separated DF PVT, fresh-year MC). However, plan review caught:
+       - **Margin look-ahead:** `_is_trade_daily_flat` checked `exit_ts` on ALL trades, granting day margin to `~33%` of overnight swing trades that happened to hit SL/TP same day.
+       - **ML in-sample leakage:** Static `P2_RIDGE_D1_B` fit on `<= 2021-12-15` then predicted `2017–2021` in-sample.
+  5. **Phase 17E (`loop21e_anchored_vwap_h1.py`, `168` cells, `49.2s`):**
+     - Fixed `sim_cand13_one` key (`pf_full`), Pandas 4 `dt.day_of_week`, and tested real calendar `MTD/QTD/YTD/Roll20` Anchored VWAP, Carver `VAB_H4/D1_LS`, `PVT_AVWAP_H1_DF`, `TOQ_LS_D1`, Monday gaps, and **strictly causal expanding-window `P2_RIDGE_WF_D1_B`** (flat `2017`, `16d` purge embargo).
+     - **`P2_RIDGE_WF_D1_B` failed `0/12`** (`med_H1_0t=0.74, med_H1_2t=0.73, med_H2_2t=0.84`), proving static Ridge's H1 edge was in-sample leakage!
+     - `8` strict H1 survivors (`1` OOS `H2_2t >= 1.05`: `NG:VAB_H4_LS`, `H1 1.23/1.14 → H2 1.24/1.21`, `+\$45,615` `2t`, `\$4,437` margin — unaffordable at `\$10k–\$15k`). Affordable strict survivors: `ZN:VAB_D1_LS` (`H1 1.58/1.43 → H2 1.11/1.03`, `6/10` grn) and `ZF:VAB_D1_LS` (`H1 1.55/1.39 → H2 0.89/0.85`).
+  6. **Phase 17F (`loop21f_zero_leak_frontier.py`, `102.4s`) — Final Zero-Leakage Broker-Faithful Frontier:**
+     - `sim_portfolio_v7` enforces `use_df = allow_day_margin and is_dflat_cfg==1 and same-day M1 exit <= cutoff` (`2×` day margin `> \$100k` eq), asserting **`dflat_cfg_pct == 0.0%`** on `P17_CORE_OVN` and `P17_B5_CORE_OVN`. Static `P2_RIDGE_D1_B` completely excluded.
+     - **`21` zero-leakage configs hit `10/10` green at BOTH `0t` & `2t` (`SO=0`, `df=0%`)!**
+     - **`P17_CORE_OVN | R5_FL150_RP25_NOBRK | \$12,500` (`MGC, ZT, ZF, E7`, `n=10`, 100% OVN):** `0t`: `10/10`, `FY +425.6% (+42.6%/y)`, `Wst +3.4%`, `DD 36.0%`, **`COMP \$171,799 (+1,274%, 30.0% CAGR, cDD 31.7%, cSO=0)`**, `MC P(SO)=0.3%`, `WF 7/7 (+333.2%)`. **`2t`**: **`10/10`**, `PF 1.21 (1.50/1.17)`, `FY +384.2% (+38.5%/y)`, `Wst +1.1%`, `DD 37.3%`, **`COMP \$133,811 (+970%, 26.8% CAGR, cDD 32.1%, cSO=0)`**, `MC P(SO)=0.7%`, `WF 6/7 (+306.9%)`. `3t`: `9/10`, `+372.7%`, `COMP \$124,477 (+896%)`.
+     - **`P17_CORE_OVN | R4_FL150_LIQ_RP20 | \$15,000` (100% OVN, `10/10` thru `3t`!):** `2t`: `PF 1.26 (1.58/1.19)`, `FY +352.6% (+35.3%/y)`, `Wst +3%`, `DD 30.3%`, **`COMP \$118,254 (+688%, 23.0% CAGR, cDD 19.0%, cSO=0)`**, `MC P(SO)=0.2%`, **`WF 7/7 (+256.9%)`**! `3t`: `10/10`, `+345.2%`, `COMP \$93,703 (+525%)`.
+     - **`P17_CORE_OVN | R0_CAP2_RP20 | \$12,500` (`q<=2`, `10/10` thru `3t`!):** `2t`: `PF 1.36 (1.58/1.29)`, `FY +326.1%`, `Wst +4%`, `COMP \$84,572 (+577%, 21.1% CAGR, cDD 15.9%)`, `MC P(SO)=0.1%`, `WF 7/7 (+265.2%)`.
+     - **`P17_B5_CORE_OVN | R5_FL150_RP25_NOBRK | \$15,000` (`MGC, ZT, E7` no `ZF`, `n=8`, 100% OVN):** `2t`: `10/10`, `FY +310.3%`, `Wst +2.9%`, **`COMP \$155,969 (+940%, 26.4% CAGR, cDD 30.1%)`**.
+     - **`P17_CORE_PLUS_PVT | R5_FL150_RP25_NOBRK | \$15,000` (+ daily-flat `ZS:P1_PVT_SWITCH_H1`, `df=26%`):** `0t`: `9/10` (`2017 -2%`), **`FY +557.3% (+55.8%/y)`**, `DD 31.2%`, **`COMP \$451,421 (+2,909%, 40.7% CAGR, cDD 27.9%)`**, `MC P(SO)=0.2%`, **`WF 7/7 (+412.9%)`**. **`2t`**: `9/10` (`2017 -3%`), **`FY +470.0% (+47.1%/y)`**, `DD 33.9%`, **`COMP \$325,994 (+2,073%, 36.1% CAGR, cDD 30.5%)`**, `MC P(SO)=0.6%`, **`WF 7/7 (+361.2%)`**. `3t`: `9/10` (`2017 -7%`), `+433.0%`, `COMP \$179,713 (+1,098%)`.
+     - **`P17_CORE_PLUS_17E | R5_FL150_RP25_NOBRK | \$15,000` (+ `ZN/ZF:VAB_D1_LS`, `df=25%`):** `0t`: `9/10`, `+647.5% (+64.9%/y)`, `COMP \$559,246`; `2t`: `9/10`, `+516.0% (+51.7%/y)`, `Wst -26%`, `COMP \$228,772 (cDD 42.0%, MC P(SO) 3.4%)`.
+     - **`P17_DFLAT_HYBRID` (MGC intraday-forced-flat swaps):** Rejected — cutting Gold runners intraday dropped `2t` compounded to `\$130,208` (`9/10`, `+376.9%`).
+     - **Sector Daily P&L Corr (`P17_CORE_OVN`):** `Metals–Rates = 0.049`, `Metals–FX = 0.005`, `Rates–FX = 0.007`.
+- **CSVs:** `loop21a_*.csv` (`2`), `loop21b_*.csv` (`2`), `loop21c_*.csv` (`7`), `loop21d_*.csv` (`6`), `loop21e_*.csv` (`2`), `loop21f_*.csv` (`7`).

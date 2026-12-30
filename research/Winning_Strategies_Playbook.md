@@ -510,3 +510,61 @@ Strictly H1-selected (`2017–2021: tr>=8, pf>=1.08`) and verified untouched on 
   Adds `E7:S3_L` (`FX`, `H1 1.99/1.97 → H2 1.26/1.23`), raising `2018` cushion to `+4.1%` (`2t`) and `10/10` green through `3t` stop slippage at `\$15,000`.
 - **Caveat on `B3_RATES_FX_GOLD` (`ZF`):** `ZF:R1_TOM_EOM_L3` (`H2 1.51/1.49`, `8/10`) is genuinely strong, whereas `ZF:X4_CHOP55_RSI2` degraded in H2 (`H1 1.73 → H2 0.63`) and `ZF` is `0.93` correlated with `ZT`; therefore **`B5_CORE4` (`MGC + ZT` ± `E7`)** is cleaner and more resilient than doubling Rates exposure with `ZF`.
 - **Honest `\$10,000` Boundary:** No strictly H1-causal portfolio hit `10/10` at BOTH `0t` and `2t` at `\$10,000` (`0/120` configs; best is `9/10` `0t` / `8/10` `2t` because `55%` margin cap = `\$5,500` starves trades during 2024 overlap). **`\$12,500` is the minimum verified floor for `10/10` (`0t` + `2t`, `SO=0`, `MC P(SO)=0.0%`), and `\$15,000` is the recommended deposit** (`10/10` through `3t`, `DD 24.8–26.9%`).
+
+---
+
+## Section I — Phase 17: Zero-Leakage High-Return Frontier, Day-Margin & True 10y Compounding vs Passive Investing
+
+- **Scripts:** `research/scripts/loop21a_intraday_m15_alphas.py`, `loop21b_cross_asset_and_pvt_ml.py`, `loop21c_high_return_portfolio.py`, `loop21d_clean_frontier.py`, `loop21e_anchored_vwap_h1.py`, `loop21f_zero_leak_frontier.py`
+- **Strict Zero-Leakage Enforcement (`loop21f` / `sim_portfolio_v7`):**
+  1. **No Margin Look-Ahead:** ONLY explicit EOD-flattened sleeves (`is_dflat_cfg == 1`, verified on actual M1 UTC timestamps `entry_ts // 86400 == exit_ts // 86400` and `exit_hm <= 18:15` Grains / `<= 20:45` Globex) may use live **AMP Day-Trading Margins** (with AMP's live **`2×` day-margin step-up above `\$100,000` equity**). ALL swing sleeves (`is_dflat_cfg == 0`) ALWAYS pay full **AMP Overnight Maintenance Margins** (`dflat_cfg_pct == 0.0%` asserted on `P17_CORE_OVN` and `P17_B5_CORE_OVN`).
+  2. **No ML In-Sample Leakage:** Static H1-trained `P2_RIDGE_D1_B` (leaked into `2017–2021` in `loop21b`/`21d`) is excluded. Causal expanding-window `P2_RIDGE_WF_D1_B` failed `0/12` in `loop21e`.
+  3. **Fixed Causal Sizing & Fresh-Year MC:** Applies causal stop floor (`max(risk_1, \$150)`), equity-stepped contract caps (`eq_step_15k` or `MAX_QTY_LIQ = 25 micro / 10 full`), `skip_over_risk_pct = 6.0%`, and 1,000-trial weekly block-bootstrap MC on **fresh-year trades sized at `\$dep`** (not Year-10 compounded quantities).
+- **Passive 10-Year Reference Benchmarks (approx. `2017–2026`):** S&P 500 `~+250%` (`~13.4% CAGR`, max DD `~-34%`); Nasdaq 100 `~+410%` (`~17.7% CAGR`, max DD `~-33%`). *(Fresh-deposit resets throw away compounding, making `+35%/yr` simple sum look modest compared to passive compounded returns!)*
+
+### I.1 Zero-Leakage Champions: Fresh-Deposit vs True 10y Compounded (`SO = 0`, `cSO = 0`)
+
+| Strategy Portfolio \| Sizing \| Deposit | `DF%` | Slip | `PF` (`H1/H2`) | Fresh-Dep 10y (`Avg/Yr`) | Best / Worst Yr | Max DD (`FY`) | Green | **True 10y Compounded (`CAGR`, `cDD`)** | `WF` (`20–26`) | MC `P(SO)` / `P95 DD` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`P17_CORE_OVN` \| `R5_FL150_RP25_NOBRK`** *(`MGC,ZT,ZF,E7`, n=10)* | `0%` | `0t` | `1.22` (`1.64/1.17`) | `+425.6%` (`+42.6%/y`) | `+110%` / **`+3%`** | `36.0%` | **`10/10`** | **`\$171,799` (`+1,274%`, `30.0%`, `cDD 31.7%`)** | **`7/7` (`+333%`)** | `0.3%` / `38.1%` |
+| *(same — top `10/10` total return @ `2t`, `\$12.5k`)* | `0%` | **`2t`** | `1.21` (`1.50/1.17`) | **`+384.2%`** (`+38.5%/y`) | `+105%` / **`+1%`** | `37.3%` | **`10/10`** | **`\$133,811` (`+970%`, `26.8%`, `cDD 32.1%`)** | `6/7` (`+307%`) | `0.7%` / `39.7%` |
+| **`P17_CORE_OVN` \| `R4_FL150_LIQ_RP20`** *(`\$15k` sweet spot)* | `0%` | `0t` | `1.25` (`1.67/1.16`) | `+362.9%` (`+36.4%/y`) | `+109%` / **`+3%`** | **`29.0%`** | **`10/10`** | **`\$126,733` (`+745%`, `23.8%`, `cDD 18.9%`)** | **`7/7` (`+275%`)** | **`0.1%`** / `32.7%` |
+| *(same — `10/10` thru `3t`, `3t`: `+345.2%`, `\$93,703`)* | `0%` | **`2t`** | **`1.26`** (`1.58/1.19`) | **`+352.6%`** (`+35.3%/y`) | `+105%` / **`+3%`** | **`30.3%`** | **`10/10`** | **`\$118,254` (`+688%`, `23.0%`, `cDD 19.0%`)** | **`7/7` (`+257%`)** | **`0.2%`** / `33.3%` |
+| **`P17_CORE_OVN` \| `R0_CAP2_RP20`** *(`\$12.5k`, `q<=2`, `10/10` thru `3t`)* | `0%` | **`2t`** | **`1.36`** (`1.58/1.29`) | `+326.1%` (`+32.7%/y`) | `+85%` / **`+4%`** | `33.2%` | **`10/10`** | `\$84,572` (`+577%`, `21.1%`, **`cDD 15.9%`**) | **`7/7` (`+265%`)** | **`0.1%`** / `34.7%` |
+| **`P17_B5_CORE_OVN` \| `R5_FL150_RP25_NOBRK`** *(`MGC,ZT,E7` no `ZF`, `\$15k`)* | `0%` | **`2t`** | — | `+310.3%` (`+31.1%/y`) | — / **`+2.9%`** | `31.4%` | **`10/10`** | **`\$155,969` (`+940%`, `26.4%`, `cDD 30.1%`)** | — | — |
+| **`P17_CORE_PLUS_PVT` \| `R5_FL150_RP25_NOBRK`** *(+ `ZS` DF PVT, `\$15k`)* | `26%` | `0t` | `1.25` (`1.55/1.22`) | **`+557.3%` (`+55.8%/y`)** | `+141%` / **`-2%`** | `31.2%` | `9/10` | **`\$451,421` (`+2,909%`, `40.7%`, `cDD 27.9%`)** | **`7/7` (`+413%`)** | **`0.2%`** / `36.7%` |
+| *(same — `9/10` thru `3t`! `3t`: `+433.0%`, `\$179,713`)* | `26%` | **`2t`** | `1.20` (`1.48/1.17`) | **`+470.0%` (`+47.1%/y`)** | `+138%` / **`-3%`** | `33.9%` | `9/10` | **`\$325,994` (`+2,073%`, `36.1%`, `cDD 30.5%`)** | **`7/7` (`+361%`)** | **`0.6%`** / `40.8%` |
+| **`P17_CORE_PLUS_17E` \| `R5_FL150_RP25_NOBRK`** *(+ `ZN/ZF VAB_D1_LS`, `\$15k`)* | `25%` | `0t / 2t` | `1.24 / 1.13` | **`+647.5%` / `+516.0%`** (`+64.9` / **`+51.7%/y`**) | `+158%` / `-7% (-26%)` | `31.2% / 33.4%` | `9/10` | `\$559,246` / `\$228,772` (`+3,628%` / `+1,425%`, `cDD 27.9/42.0%`) | `7/7` (`+437/+416%`) | `2.1% / 3.4%` |
+
+*(Even the most conservative `10/10` zero-leakage `P17_CORE_OVN` beats Nasdaq 100 `~+410%` by **`1.7×` to `2.4×`** at `2t` slippage with lower drawdown (`15.9%–32.1%` vs `~33%`), and adding 100% daily-flat `ZS:P1_PVT_SWITCH_H1` lifts `2t` compounded growth to **`\$325,994` (`+2,073%`, `36.1% CAGR`, `cDD 30.5%`, `9/10` green, `2017 -3%`)**!)*
+
+### I.2 Year-by-Year Fresh-Deposit Matrix (`2017–2026`, `SO = 0`)
+
+| Year | `CORE_OVN R5` `\$12.5k` (`2t`) | `CORE_OVN R4` `\$15k` (`2t`) | `CORE_OVN R0` `\$12.5k` (`2t`) | `CORE+PVT R5` `\$15k` (`0t`) | `CORE+PVT R5` `\$15k` (`2t`) | `CORE+17E R5` `\$15k` (`2t`) |
+| :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017 | +19% | +16% | +15% | -2% | -3% | -26% |
+| 2018 | +2% | +3% | +4% | +20% | +15% | +24% |
+| 2019 | +44% | +41% | +38% | +46% | +35% | +65% |
+| 2020 | +105% | +105% | +85% | +141% | +138% | +134% |
+| 2021 | +51% | +45% | +33% | +84% | +79% | +100% |
+| 2022 | +1% | +21% | +10% | +89% | +79% | +137% |
+| 2023 | +11% | +6% | +8% | +39% | +21% | +14% |
+| 2024 | +21% | +15% | +16% | +22% | +7% | +18% |
+| 2025 | +89% | +68% | +69% | +81% | +68% | +23% |
+| 2026 | +42% | +34% | +48% | +37% | +32% | +27% |
+| **10y Total** | **+384.2%** | **+352.6%** | **+326.1%** | **+557.3%** | **+470.0%** | **+516.0%** |
+| **Green Yrs** | **10/10** | **10/10** | **10/10** | **9/10** | **9/10** | **9/10** |
+
+### I.3 Newly Promoted Sleeve Rules & Honest Rejections
+
+- **Newly Promoted Daily-Flat Sleeve — `ZS:P1_PVT_SWITCH_H1`** (`is_dflat_cfg = 1`, `100.0%` same-day exit `<= 18:15 UTC`, live AMP Day Margin `\$759`, `2× > \$100k` eq, `SL \$192`, `601` accepted trades, `+\$15,806` at `2t` inside `P17_CORE_PLUS_PVT`, standalone `H1 1.34/1.22 → OOS H2 1.31/1.23`):
+  - **Plain-English Rule:** On H1 Soybean futures (`07:00–16:00 UTC`, flat by `18:00 UTC` and Fridays), combine 4 z-scored Price+Volume+Time+Macro factors (`0.35` distance to EMA20 + `0.30` CLV × log-RVOL + `0.20` 12-bar range position + `0.15` TUA+EEU macro impulse). When prior-day `CHOP14 < 52` (trending), enter when composite `> +1.3` / `< -1.3`; when `CHOP14 >= 52` (choppy), fade `EMA20` stretch `> ±1.8` confirmed by opposing volume flow `> ±0.3`. Hard `1.5 × ATR` SL, 8-bar max hold, zero overnight exposure.
+- **Why `P17_CORE_PLUS_PVT` Beats `P17_CORE_PLUS_17E`:** Adding `ZN/ZF:VAB_D1_LS` raises `2t` fresh-deposit slightly (`+470% → +516%`), but doubles Rates exposure, worsens `2017` (`-3% → -26%`), raises `cDD` (`30.5% → 42.0%`), raises `MC P(SO)` (`0.6% → 3.4%`), and lowers `2t` compounded equity (`\$325,994 → \$228,772`).
+- **Why `P17_DFLAT_HYBRID` Was Rejected:** Forcing `MGC:N3_L` and `MGC:S1_P11_L` to flatten intraday freed margin (`\$2,428 → \$607`), yet cut off Gold's multi-day breakout runners (`2t` compounded fell to `\$130,208`, `9/10` green, `FY +376.9%`).
+- **Rejected Phase 17 Hypotheses (Documented Honestly):**
+  - M15 high-turnover retail intraday (`I1_ORB_VWAP`, `I2_VWAP_PB`, `I3_SQUEEZE`, `I4_LIQ_SWEEP`, `I5_GAO_MOM`, `I6_VWAP_MR` — `loop21a`): `1/156` strict H1 (`ZS:I3_SQZ_BO_L`), `0/1` OOS `H2_2t >= 1.05` (spread/commission churn).
+  - Cross-asset macro/lead-lag/breadth (`C1_MACRO`, `C2_LEADLAG`, `C3_BREADTH` — `loop21b`): `0/1`, `0/0`, `0/1` OOS.
+  - Static H1 Ridge ML (`P2_RIDGE_D1_B` — `loop21b`/`21d`) leaked into `2017–2021`; strictly causal expanding-window **`P2_RIDGE_WF_D1_B`** (`loop21e`) failed **`0/12`** (`med_H1_2t = 0.73`, `med_H2_2t = 0.84`).
+  - Anchored VWAP (`MTD/QTD/YTD/Roll20`), `PVT_AVWAP_H1_DF`, `TOQ_LS_D1`, and Monday opening gaps (`loop21e`): `0–1` strict survivors each; `NG:VAB_H4_LS` was the only `OOS H2_2t >= 1.05` survivor (`+\$45,615` `2t`, `\$4,437` margin — unaffordable inside `\$10k–\$15k`).
+- **Sector Daily P&L Correlation (`P17_CORE_OVN`):** `Metals–Rates = 0.049`, `Metals–FX = 0.005`, `Rates–FX = 0.007` (virtually zero across all 3 sectors!).
+- **Strict Target Verdict (`>= +50%/yr` fresh-deposit + `10/10` green @ `2t`):** **No zero-leakage portfolio hit BOTH simultaneously inside `\$10k–\$15k`** (`0` configs); the Pareto frontier offers **`10/10` green (`+38.5%/y` FY, `\$133,811` / `+970%` compounded @ `2t`, `df=0%`)** OR **`9/10` green (`+47.1%/y` FY @ `2t`, `+55.8%/y` @ `0t`, `\$325,994` / `+2,073%` compounded @ `2t`, `Wst -3%`)**.
