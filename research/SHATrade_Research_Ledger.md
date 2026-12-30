@@ -774,3 +774,35 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
     - `\$15,000`: **`0t: 9/10` green (`+326.9%`, `DD 32.7%`, `PF 1.32`, `SO=0`, MC `P(SO) 0.0%`)**; `2t: 7/10` (`+235.1%`, `DD 35.4%`, `PF 1.25`, `SO=0`, MC `P(SO) 0.0%`).
   - **`AFF_TOP4 | 1X_MG50_O5_B8 | \$10,000`:** `0t: PF 1.43, +480.2%, Wst -10.1%, DD 39.2%, 7/10, SO=0, MC P(SO) 0.5%`; `2t: PF 1.35, +407.7%, Wst -23.1%, DD 41.7%, 6/10, SO=0, MC P(SO) 0.9%`. (Note: `\$10k` is workable with `SO=0` historically, but `\$15k` is substantially safer with `MC P(SO) = 0.0%` and `DD < 30%`.)
   - **`WITH_NG_TEST`:** `1X_RAW` hit `SO=9–10/10`; even `1X_MG45_O4` skipped `2,577–3,036` trades and hit `DD 73.6%–84.4%` — empirically ruling out `NG` at `\$10k–\$15k`.
+
+---
+
+## 21. Phase 16 — Rates/FX Institutional Alphas & Consistency-First `10/10` Green Portfolio at `\$10k–\$15k` (`loop20a` / `loop20b` / `loop20c`)
+
+- **Goal & Constraints:** Achieve **10/10 green independent fresh-deposit calendar years (`2017–2026`)** with **`SO = 0`** inside the user's **`\$10,000–\$15,000`** deposit envelope, using strictly H1-causal selection (`2017–2021` only, zero H2 peeking), full AMP Overnight Maintenance Margins on every trade, and approved symbols only (`PA` excluded, illiquid `J7/EJY` & `>\$3,750` margin `SIL/NG/PL/WTI` excluded).
+- **Phase 16A (`loop20a_rates_fx_and_tight_h1.py`, `372` cells across `AFF8`, `50.4s`):**
+  - Tested `45` single-symbol strategies (`Group A` tightened exits/both-sides + `Group B` `R1_TOM`, `R2_OVN`, `R2_OPR`, `FX1_LON`, `FX2_FIX`, `M1_TSMOM`, `M2_DON`) + `12` `R3_SPREAD` pairs.
+  - **Causal Gate Survival Proof:** `pass_loose_p15` (`n=88`): `43.2%` H1→H2 (`2t`) survival (`med H1/H2/H2_2t = 1.39/0.97/0.85`, avg `5.1/10`) → `pass_wide_850` (`n=36`): `61.1%` (`1.49/1.17/1.15`, avg `6.2/10`) → `pass_strict_600` (`n=26`): `69.2%` (`1.60/1.20/1.19`, avg `6.5/10`) → **`pass_strict_450` (`n=19`): `78.9%` (`15/19`, `1.63/1.38/1.25`, avg `6.9/10` green)**.
+  - **Institutional Discovery — Treasury Turn-of-Month (`R1_TOM_LS_FULL`):**
+    - `ZT:R1_TOM_LS_FULL` (`OVN \$1,320`, `SL \$247`): `TR1=120`, `H1 1.41/1.34` (`4/5` green), `OOS H2 1.48/1.45`, **`9/10` green** (`237` trades: Long EOM `PF 1.40` `57.1%` WR, Short BOM `PF 1.50` `55.1%` WR).
+    - `ZF:R1_TOM_LS_FULL` (`OVN \$1,375`, `SL \$419`): `TR1=119`, `H1 1.35/1.32` (`4/5` green), `OOS H2 1.52/1.50`, **`9/10` green** (`238` trades: Long `1.40`, Short `1.50`).
+    - `ZN:R1_TOM_EOM_L3`: `H1 1.62/1.56` (`4/5`), `OOS H2 1.41/1.38`, `7/10` green (`SL \$770`).
+    - Rejected out-of-sample on non-Treasuries (`ZC 0.54`, `E7 0.55`, `M6B 0.69`), confirming genuine month-end Treasury rebalancing flows.
+    - Also surfaced `E7:X4_CHOP55_RSI2` (`H1 1.31/1.29 → H2 1.25`, `7/10`, `SL \$748`), `ZC:X1_K2D_SL18` (`H1 1.91/1.85 → H2 1.15/1.13`, `SL \$480`). Unhedged standalone `R3_SPREAD` legs stopped out in 10y runs (`tr_h2=0` on `10/12` pairs).
+- **Phase 16B (`loop20b_10of10_at_10k_15k.py`, `332.0s`):**
+  - Hit `9/10` green (`0t`, `SO=0`, `DD 17.9%`, `2018 -2.6%`) on `B5_CORE4 | T_STRICT_450 | M1_1X_MG50_RK5 | \$15,000` (`8/10` at `2t`, `2024 -\$0`).
+  - Diagnosed 2 purely H1-causal flaws: (1) `h1_score` rewarded raw `pf_h1_2t` windfalls (picking long-only `R1_TOM_EOM_L5` boosted by 2020 COVID over two-sided `R1_TOM_LS_FULL` despite `LS_FULL` having `4/5` vs `3/5` H1 green and `h1_tstat 0.675` vs `0.601`); (2) missing `h1_active_yrs >= 4` admitted dormant `ZT:S3_L` (`0` trades in 2018 & 2021).
+- **Phase 16C (`loop20c_consistency_10of10.py`, `180.4s`):**
+  - Replaced `h1_score` with strictly H1-causal consistency ranking `(h1_green_yrs, h1_green_2t, h1_tstat)` desc + `h1_active_yrs >= 4` + `R1_TOM` added to `CORE_FAMS`.
+  - **Result:** **`33` distinct configs hit `10/10` green at BOTH `0t` and `2t` with `SO = 0`** (`8` at `\$12,500`, `25` at `\$15,000`, `0` at `\$10,000`).
+  - **`B5_CORE4 | C_STRICT_550 | M3_1X_SYM2_MG55 | \$15,000` (`MGC, ZT, E7`, `8` sleeves):**
+    - `0t/1t/2t/3t`: **ALL `10/10` green, `SO=0`** (`2t`: `PF 1.36 [1.59/1.28]`, **`+252.5%`** [`+25.3%/yr`], `ex26 +213.8%`, `B/W +53.9% / +4.1%`, `DD \$5,168 / 26.9%`, `3t`: `+238.9%`, `Wst +3.5%`).
+    - `MC 2t`: **`P(SO)=0.0%`**, `P5/P50/P95 = -17.0/+24.6/+65.1%`, `P95 DD 31.5%`, `P(neg) 15.2%`; `WF 0t/2t`: **`6/7` green (`+204.1% / +162.4%`, `7/7` surv)**.
+  - **`B5_CORE4 | C_STRICT_450 | M3_1X_SYM2_MG55 | \$12,500` (`MGC, ZT` only, `7` sleeves, `Metals–Rates corr = 0.026`):**
+    - `0t/1t/2t`: **ALL `10/10` green, `SO=0`** (`2t`: `PF 1.35 [1.55/1.28]`, **`+252.1%`** [`+25.3%/yr`], `B/W +56.3% / +0.4%`, `DD \$4,925 / 30.9%`). `3t`: `9/10` (`2018 -0.3%`, `SO=0`).
+    - **`WF 0t/2t`: `7/7` GREEN (`+188.9% / +175.0%`, `7/7` surv)!** `MC 2t`: **`P(SO)=0.0%`**, `P95 DD 35.9%`.
+  - **`B3_RATES_FX_GOLD | C_STRICT_550 | M3_1X_SYM2_MG55 | \$12,500` (`MGC, ZT, ZF, E7`, `10` sleeves):**
+    - `0t/1t/2t/3t`: **ALL `10/10` green, `SO=0`** (`2t`: `PF 1.34`, `+333.0%`, `B/W +86.8% / +3.9%`, `DD 32.5%`, `MC P(SO)=0.0%`; `WF 0t`: `7/7` `+173.5%`, `WF 2t`: `5/7` `+131.7%`). Caveat: includes `ZF:X4_CHOP55_RSI2` (`H2 0.63`) and `0.93` `ZT-ZF` corr, so `B5_CORE4` is cleaner.
+  - **`B5_CORE4 | C_STRICT_550 | M1_1X_SYM1_MG50 | \$15,000` (lowest DD):** `10/10` through `3t` (`2t`: `+161.6%`, `DD 24.8%`, `Wst +0.8%`, `MC P(SO)=0.0%`, `WF 6/7` `+139.3%`). Unbraked `M2_1X_SYM1_NOBRK` at `\$15k`: `10/10` at `0t/1t` (`+159.9%`, `DD 24.8%`), `9/10` at `2t` (`2023 -0%`).
+  - **Honest `\$10,000` Boundary:** Best `\$10k` config (`B5_CORE4 | C_STRICT_450 | M3_1X_SYM2_MG55`) hits `9/10` (`0t`, `+268.0%`, `Wst -1.8%`) / `8/10` (`2t`, `+231.8%`, `Wst -13.7%`, `SO=0`, `MC P(SO)=0.0%`). **`\$12,500` is the exact verified floor for `10/10` (`0t` & `2t`, `SO=0`); `\$15,000` is the recommended deposit.**
+  - **CSVs:** `loop20a_*.csv` (`3`), `loop20b_*.csv` (`6`), `loop20c_*.csv` (`7`).

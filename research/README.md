@@ -95,6 +95,11 @@ python3 research/scripts/loop18_MGC_NG_ZC_ZS_deposit_survival.py
 # 10. Run Phase 15 13-symbol (+JY6 ref, PA excluded) strategy audit & $10k-$15k portfolio validation:
 python3 research/scripts/loop19a_14sym_strategy_audit.py
 python3 research/scripts/loop19b_10k_15k_portfolio.py
+
+# 11. Run Phase 16 Rates/FX alphas (R1_TOM) & consistency-first 10/10 green validation ($10k-$15k):
+python3 research/scripts/loop20a_rates_fx_and_tight_h1.py
+python3 research/scripts/loop20b_10of10_at_10k_15k.py
+python3 research/scripts/loop20c_consistency_10of10.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.
