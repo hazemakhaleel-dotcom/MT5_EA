@@ -1,0 +1,10 @@
+sym,label,lane,status,n_h1_pass,picked_mods,h1_combo_tr,h1_combo_pf_2t,h1_combo_net_2t,h1_combo_grn_2t,h1_combo_dd_pct_2t,selected_lane,runner_up_cfg,runner_up_pf_h1_2t,runner_up_grn_h1_2t,runner_up_tr_h1
+GCE,MGC,Fast,NO_H1_SURVIVOR,0,,0,0.0,0.0,0,0.0,0,A_SESS_FS_LON_B,1.016,3,259
+GCE,MGC,Slow,SELECTED,6,B:B_IBS_D1_PHL_L+A:A_NOISE_SL_NY_L+C:C_D1_RSI2_EMA20,225,1.766,7873.5,4,8.08,1,,,0,0
+TUA,ZT,Slow,SELECTED,2,D:D_TOM_LS,123,1.372,3181.27,4,7.16,1,,,0,0
+ZCE,ZC,Slow,NO_H1_SURVIVOR,0,,0,0.0,0.0,0,0.0,0,B_KELT_H1_CHOP_L,4.807,2,5
+EEU,E7,Fast,NO_H1_SURVIVOR,0,,0,0.0,0.0,0,0.0,0,C_PVT_FD_FS_EMA20,1.17,2,39
+EEU,E7,Slow,SELECTED,3,C:C_D1_IBS_FP1+B:B_IBS_D1_FP1_L+A:A_TL_H4_D1_L,204,1.645,12332.0,5,10.82,1,,,0,0
+M6B,M6B,Slow,NO_H1_SURVIVOR,0,,0,0.0,0.0,0,0.0,0,B_KELT_H1_CHOP_L,1.822,2,21
+M6B,M6B,Fast,SELECTED,1,C:C_PVT_FD_FS_EMA20,48,1.711,237.38,5,0.7,1,,,0,0
+ZSE,ZS,Fast,NO_H1_SURVIVOR,0,,0,0.0,0.0,0,0.0,0,B_STR_FS_H4_FP2,1.655,3,23
