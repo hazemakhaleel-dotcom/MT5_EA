@@ -1,0 +1,223 @@
+{
+  "firewall_cutoff": "2022-01-01 00:00:00 UTC (ZERO H2 data loaded or evaluated in Step 1)",
+  "spec_version": "V2.4c (Section 14)",
+  "official_portfolio": "V2_4_OFFICIAL_5SLV",
+  "ablation_portfolio": "V2_4_CORE_4SEC",
+  "zt_d_tom_ls_canonical_h1_pass": true,
+  "zt_d_tom_ls_canonical_h1": {
+    "variant": "CANONICAL_CME_PREFND_SP3_HUR_HOLD7",
+    "tr_h1": 116,
+    "n_l_h1": 61,
+    "n_s_h1": 55,
+    "pf_h1_0t": 1.481,
+    "pf_h1_2t": 1.439,
+    "net_h1_0t": 3806.35,
+    "net_h1_2t": 3571.97,
+    "h1_grn_2t": 5,
+    "h1_ex_best_2t": 1912.41,
+    "h1_tstat_2t": 1.213,
+    "h1_quality": 4.726,
+    "h1_med_sl_usd": 313.88,
+    "h1_p90_sl_usd": 551.38,
+    "so_h1": 0,
+    "h1_pass": 1,
+    "y17_2t": 12.31,
+    "y18_2t": 154.4,
+    "y19_2t": 408.76,
+    "y20_2t": 2732.44,
+    "y21_2t": 268.19,
+    "skips_spread": 0,
+    "skips_brk": 0,
+    "exits_sl": 15,
+    "exits_time": 1,
+    "exits_sig": 100,
+    "max_fill_delay_s": 4200,
+    "fill_delays_gt60": 4
+  },
+  "m6b_excluded_strict": true,
+  "mgc_two_sided_preserved": true,
+  "zme_f3_note": "Inherited locked V2.3 Option 1 (+0.13% C2R tolerance: 12.13% vs 12.00%)",
+  "portfolios": {
+    "V2_4_OFFICIAL_5SLV": [
+      {
+        "sym": "GCE",
+        "label": "MGC",
+        "sector": "Metals",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_TL_H4H1_B",
+        "cfg_id": "MGC_A_TL_H4H1_B",
+        "h1_med_sl_usd": 54.5,
+        "h1_quality": 2.983,
+        "spec": {
+          "cfg_id": "MGC_A_TL_H4H1_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_TL_H4H1_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "TUA",
+        "label": "ZT",
+        "sector": "Rates",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_CTA_DON55_B",
+        "cfg_id": "ZT_A_CTA_DON55_B",
+        "h1_med_sl_usd": 281.86,
+        "h1_quality": 3.112,
+        "spec": {
+          "cfg_id": "ZT_A_CTA_DON55_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_CTA_DON55_B"
+        },
+        "mod_rank": 2
+      },
+      {
+        "sym": "M6E",
+        "label": "M6E",
+        "sector": "FX",
+        "lane": "Slow",
+        "module": "B",
+        "sub_edge": "B_DKELT15_B",
+        "cfg_id": "M6E_B_DKELT15_B",
+        "h1_med_sl_usd": 85.25,
+        "h1_quality": 4.266,
+        "spec": {
+          "cfg_id": "M6E_B_DKELT15_B",
+          "lane": "Slow",
+          "module": "B",
+          "sub_edge": "B_DKELT15_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "ZME",
+        "label": "ZM",
+        "sector": "Grains",
+        "lane": "Fast",
+        "module": "F3",
+        "sub_edge": "F3_CBOT_RTH_OPEN",
+        "cfg_id": "ZME_F3_CBOT_RTH_K10",
+        "h1_med_sl_usd": 284.5,
+        "h1_quality": 3.305,
+        "spec": {
+          "cfg_id": "ZME_F3_CBOT_RTH_K10",
+          "hold_bars": 4,
+          "k_imp": 1.0,
+          "lane": "Fast",
+          "module": "F3",
+          "sl_m": 1.5,
+          "sub_edge": "F3_CBOT_RTH_OPEN"
+        },
+        "mod_rank": 1,
+        "pre_h2_note": "Option 1 approved 0.13% C2R tolerance (12.13% vs 12.00%); strict h1_pass stays 0 in CSV"
+      },
+      {
+        "sym": "TUA",
+        "label": "ZT",
+        "sector": "Rates",
+        "lane": "Slow",
+        "module": "D",
+        "sub_edge": "D_TOM_LS",
+        "cfg_id": "ZT_D_TOM_LS",
+        "source": "canonical_cme_prefnd",
+        "h1_med_sl_usd": 313.88,
+        "h1_quality": 4.726,
+        "mod_rank": 1,
+        "spec": {
+          "cfg_id": "ZT_D_TOM_LS",
+          "lane": "Slow",
+          "module": "D",
+          "sub_edge": "D_TOM_LS",
+          "sl_m": 2.0,
+          "l_rem": 5,
+          "s_in": 1,
+          "s_out": 5,
+          "hold_bars": 7,
+          "max_spread_ticks": 3.0
+        }
+      }
+    ],
+    "V2_4_CORE_4SEC": [
+      {
+        "sym": "GCE",
+        "label": "MGC",
+        "sector": "Metals",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_TL_H4H1_B",
+        "cfg_id": "MGC_A_TL_H4H1_B",
+        "h1_med_sl_usd": 54.5,
+        "h1_quality": 2.983,
+        "spec": {
+          "cfg_id": "MGC_A_TL_H4H1_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_TL_H4H1_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "TUA",
+        "label": "ZT",
+        "sector": "Rates",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_CTA_DON55_B",
+        "cfg_id": "ZT_A_CTA_DON55_B",
+        "h1_med_sl_usd": 281.86,
+        "h1_quality": 3.112,
+        "spec": {
+          "cfg_id": "ZT_A_CTA_DON55_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_CTA_DON55_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "M6E",
+        "label": "M6E",
+        "sector": "FX",
+        "lane": "Slow",
+        "module": "B",
+        "sub_edge": "B_DKELT15_B",
+        "cfg_id": "M6E_B_DKELT15_B",
+        "h1_med_sl_usd": 85.25,
+        "h1_quality": 4.266,
+        "spec": {
+          "cfg_id": "M6E_B_DKELT15_B",
+          "lane": "Slow",
+          "module": "B",
+          "sub_edge": "B_DKELT15_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "ZME",
+        "label": "ZM",
+        "sector": "Grains",
+        "lane": "Fast",
+        "module": "F3",
+        "sub_edge": "F3_CBOT_RTH_OPEN",
+        "cfg_id": "ZME_F3_CBOT_RTH_K10",
+        "h1_med_sl_usd": 284.5,
+        "h1_quality": 3.305,
+        "spec": {
+          "cfg_id": "ZME_F3_CBOT_RTH_K10",
+          "hold_bars": 4,
+          "k_imp": 1.0,
+          "lane": "Fast",
+          "module": "F3",
+          "sl_m": 1.5,
+          "sub_edge": "F3_CBOT_RTH_OPEN"
+        },
+        "mod_rank": 1,
+        "pre_h2_note": "Option 1 approved 0.13% C2R tolerance (12.13% vs 12.00%); strict h1_pass stays 0 in CSV"
+      }
+    ]
+  }
+}
