@@ -84,6 +84,17 @@ python3 research/scripts/loop13b_clean6_portfolio_validation.py
 # 8. Run Phase 14 all-weather bear/chop/cross-sectional alphas & 10/10 portfolio validation:
 python3 research/scripts/loop14a_allweather_alphas.py
 python3 research/scripts/loop14b_allweather_10of10.py
+
+# 9. Run REAL6 deposit-survival stress tests ($10k-$115k, ex-WTI, ex-NG, 4-symbol subset):
+python3 research/scripts/loop15_deposit_survival.py
+python3 research/scripts/loop16_noWTI_deposit_survival.py
+python3 research/scripts/loop17_noWTI_noNGE_deposit_survival.py
+python3 research/scripts/loop17b_noNGE_only_deposit_survival.py
+python3 research/scripts/loop18_MGC_NG_ZC_ZS_deposit_survival.py
+
+# 10. Run Phase 15 13-symbol (+JY6 ref, PA excluded) strategy audit & $10k-$15k portfolio validation:
+python3 research/scripts/loop19a_14sym_strategy_audit.py
+python3 research/scripts/loop19b_10k_15k_portfolio.py
 ```
 
 Note: Compiled `*.so`, `*.npz`, `m1_cache/`, and generated `mt5_parity_core.cpp` artifacts are excluded via `.gitignore`.

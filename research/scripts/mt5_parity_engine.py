@@ -41,6 +41,14 @@ MT5_SPECS = {
     "PLE": (50.0,    1, 0.1,    0.1,     5.0,  1452.0,  2,   2),
     "ZSE": (50.0,    2, 0.01,   0.25,   12.5,   759.0, 25, 375),
     "ZCE": (50.0,    2, 0.01,   0.25,   12.5,   363.0, 25,  25),
+    # Phase 15 financial (Rates & FX) roots verified via ProbeSpecs13.mq5 (AMPGlobalUSA-Demo, Dec 2026)
+    "TUA": (2000.0,     8, 1e-8, 0.00390625, 7.8125, 1320.0, 390625, 390625),  # ZT 2Y Note (med 1t=$7.81)
+    "FVA": (1000.0,     7, 1e-7, 0.0078125,  7.8125, 1375.0,  78125,  78125),  # ZF 5Y Note (med 1t=$7.81)
+    "TYA": (1000.0,     6, 1e-6, 0.015625,  15.625,  2062.0,  15625,  15625),  # ZN 10Y Note (med 1t=$15.625)
+    "EEU": (62500.0,    4, 1e-4, 0.0001,     6.25,   1155.0,      1,      1),  # E7 E-mini EUR (med 1t=$6.25)
+    "EJY": (6250000.0,  6, 1e-6, 0.000001,   6.25,   1540.0,      1,      2),  # J7 E-mini JPY (med 1-2t=$6.25)
+    "M6B": (6250.0,     4, 1e-4, 0.0001,     0.625,   187.0,      1,      1),  # M6B Micro GBP (med 1t=$0.625)
+    "JY6": (12500000.0, 7, 1e-7, 0.0000005,  6.25,   3080.0,     10,     10),  # 6J proxy (10pts = 1 J7 tick = $6.25 @ div=2)
 }
 
 # Default realistic physically-deliverable AMP universe (live AMP Overnight Maintenance Margins, Dec 2026)
@@ -53,6 +61,29 @@ REAL6_SPECS = {
     "NGE": ("NGE",  1.0, 4437.0, 4.50, True),  # Full Nat Gas (10,000 MMBtu)    -> 5x = $22,185
     "ZSE": ("ZSE",  1.0, 2530.0, 4.50, True),  # Full Soybeans (5,000 bu)       -> 5x = $12,650
     "ZCE": ("ZCE",  1.0, 1210.0, 4.50, True),  # Full Corn (5,000 bu)           -> 5x = $6,050
+}
+
+# Phase 15 candidate universe (13 active symbols; PA excluded per user & AMP unavailability)
+# root -> (user_label, amp_live_sym, contract_div, ovn_margin_usd, rt_fee_usd, sector)
+CAND13_UNIVERSE = [
+    "GCE", "SIE", "PLE", "CLE", "NGE", "ZCE", "ZSE",
+    "TUA", "FVA", "TYA", "EEU", "EJY", "M6B",
+]
+CAND13_SPECS = {
+    "GCE": ("MGC",      "MGC", 10.0, 2428.0, 1.50, "Metals"),
+    "SIE": ("SIL",      "SIL",  5.0, 4271.0, 1.50, "Metals"),
+    "PLE": ("PL",       "PLE",  1.0, 6085.0, 4.50, "Metals"),
+    "CLE": ("WTI",      "CLE",  1.0, 8140.0, 4.50, "Energy"),
+    "NGE": ("NG",       "NGE",  1.0, 4437.0, 4.50, "Energy"),
+    "ZCE": ("ZC",       "ZCE",  1.0, 1210.0, 4.50, "Grains"),
+    "ZSE": ("ZS",       "ZSE",  1.0, 2530.0, 4.50, "Grains"),
+    "TUA": ("ZT",       "TUA",  1.0, 1320.0, 4.50, "Rates"),
+    "FVA": ("ZF",       "FVA",  1.0, 1375.0, 4.50, "Rates"),
+    "TYA": ("ZN",       "TYA",  1.0, 2062.0, 4.50, "Rates"),
+    "EEU": ("E7",       "EEU",  1.0, 1155.0, 4.50, "FX"),
+    "EJY": ("J7",       "EJY",  1.0, 1540.0, 4.50, "FX"),
+    "M6B": ("M6B",      "M6B",  1.0,  187.0, 1.50, "FX"),
+    "JY6": ("J7_6JREF", "EJY",  2.0, 1540.0, 4.50, "FX"),  # Liquid 6J proxy reference for thin EJY
 }
 
 START_CUTOFF = {
@@ -866,7 +897,7 @@ def load_m1(sym: str, force_rebuild: bool = False) -> dict:
     df = df.loc[ok]
     o, h, l, c = o[ok], h[ok], l[ok], c[ok]
     ts = ((pd.to_datetime(df["time"], utc=True) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
-    sp_raw = np.maximum(df["spread"].to_numpy(dtype=np.int32), 0)
+    sp_raw = np.clip(df["spread"].to_numpy(dtype=np.int64), 0, 2_000_000_000).astype(np.int32)
 
     # Precompute both clean_median and MT5-style forward-filled nonzero spread arrays
     _, _, _, _, _, _, med_sp, zero_fb = MT5_SPECS[sym]
@@ -1123,6 +1154,35 @@ def sim_default_real6(
     kwargs.setdefault("rt_fee", fee)
     out = sim_mt5_parity(tf_meta, m1, sym, sig_arr, sl_dist_arr, tp_dist_arr, **kwargs)
     out["live_symbol"] = live_sym
+    return out
+
+
+def cand13_deposit(syms: list[str] | None = None) -> float:
+    use_syms = CAND13_UNIVERSE if syms is None else syms
+    return float(sum(5.0 * CAND13_SPECS[s][3] for s in use_syms))
+
+
+def sim_cand13(
+    tf_meta: dict,
+    m1: dict,
+    sym: str,
+    sig_arr: np.ndarray,
+    sl_dist_arr: np.ndarray,
+    tp_dist_arr: np.ndarray | None = None,
+    start_bal_override: float | None = None,
+    **kwargs,
+) -> dict:
+    assert sym in CAND13_SPECS, f"Symbol {sym} not in CAND13_SPECS ({list(CAND13_SPECS)})"
+    user_lbl, live_sym, cdiv, ovn_mg, fee, sector = CAND13_SPECS[sym]
+    kwargs.setdefault("contract_div", cdiv)
+    kwargs.setdefault("margin_override", ovn_mg)
+    kwargs.setdefault("rt_fee", fee)
+    if start_bal_override is not None:
+        kwargs["start_bal"] = float(start_bal_override)
+    out = sim_mt5_parity(tf_meta, m1, sym, sig_arr, sl_dist_arr, tp_dist_arr, **kwargs)
+    out["user_label"] = user_lbl
+    out["live_symbol"] = live_sym
+    out["sector"] = sector
     return out
 
 

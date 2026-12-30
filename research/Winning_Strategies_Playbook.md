@@ -386,3 +386,69 @@ Using [loop14a_allweather_alphas.py](file:///home/antigravity/hazemakhaleel-dotc
 | **Min Yr** | -5.2% | **+0.7%** | **+10.4%** | **+5.9%** | **+2.2%** | **+2.4%** | **+1.1%** |
 | **Green Yrs** | 8/10 | **10/10** | **10/10** | **10/10** | **10/10** | **10/10** | **10/10** |
 
+
+---
+
+## Section G — Phase 15: 14-Symbol Audit (`PA` Excluded) & `\$10k–\$15k` Multi-Asset Champions
+
+### G.1 User Constraint & Dataset Expansion
+- **Target Deposit:** `\$10,000` (max `\$15,000`).
+- **Universe Evaluated:** All **14** requested futures (`MGC, SIL, PA, PL, WTI, NG, ZC, ZS, ZT, ZF, ZN, E7, J7, M6B`), with **`PA` excluded** per user confirmation (AMP only carries expired `PAEH21` through March 2021).
+- **New AMP MT5 10-Year Exports (`2016-08` .. `2026-12`, 8-decimal precision, `<= 0` placeholder bars dropped, pure `real_volume` 2-day-streak rollover, `TUAH19` `< 80.0` weekend glitch dropped):** `TUA` (`ZT`, `2.72M` M1), `FVA` (`ZF`, `3.27M` M1), `TYA` (`ZN`, `3.34M` M1), `EEU` (`E7`, `2.17M` M1), `EJY` (`J7`, `643k` M1 — thin `2020–21/26`), `M6B` (`1.51M` M1), plus `JY6` (`6J`, `3.47M` M1 liquid reference for `J7`).
+- **Note on `loop15..loop18`:** Original `REAL6` `AW_9S_FULL` breaks below `\$50k` (`SO=3–10` at `\$40k–\$10k`); dropping `WTI` lowers `5×` to `\$74,380` (`SO=0` at `\$50k+`, `10/10` at `0t`); dropping `NG` breaks `10/10` (`8/10`, `-11%` worst year); `MGC+NG+ZC+ZS` (`\$53,025`) hits `10/10` on `V1.5+B8` at `0t` (`9/10` at `2t`).
+
+### G.2 Objective 13-Symbol (+ `PA` Excluded & `JY6` Ref) Rating Table (`\$10k–\$15k` Fit)
+
+Strictly H1-selected (`2017–2021: tr>=8, pf>=1.08`) and verified untouched on OOS H2 (`2022–2026`) + `2t` stop slippage (`Edge 40 + CapFit 35 + Div/Cost 25 - LiqPen`):
+
+| Symbol | Root | Sector | OVN Margin | `5×` Deposit | Avg SL `$` | H1/Pass Fams | H2 PF | `2t` PF | Score | Tier / Verdict | Best H1→H2 Passing Sleeves |
+| :--- | :--- | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | :--- | :--- |
+| **`MGC`** | `GCE/10` | Metals | \$2,428 | \$12,140 | \$229 | 7/7 | 1.70 | 1.71 | **80.4** | **A — Include** | `S1_P11_L(1.44)`, `S3_L(2.66)`, `S2_TRL(1.63)`, `N3_L(1.52)`, `W1_L(1.18)`, `W3a_L(1.18)`, `X1_K2LS(2.25)` |
+| **`M6B`** | `M6B` | FX | \$187 | \$935 | \$64 | 1/1 | 1.70 | 1.51 | **69.1** | **A — Include** | `S3_L(1.70)` |
+| **`ZT`** | `TUA` | Rates | \$1,320 | \$6,600 | \$389 | 5/3 | 1.34 | 1.50 | **67.4** | **B — Include** | `X4_CHOP(3.89)`, `S3_S(1.45)`, `X1_K1D(1.81)` |
+| **`ZC`** | `ZCE` | Grains | \$1,210 | \$6,050 | \$678 | 5/2 | 1.31 | 1.47 | **61.3** | **B — Include** | `X1_K1D(5.02)`, `X4_CHOP(1.58)` |
+| **`E7`** | `EEU` | FX | \$1,155 | \$5,775 | \$331 | 2/1 | 1.11 | 1.20 | **58.3** | **B — Optional #5** | `S3_L(1.26)` |
+| `ZS` | `ZSE` | Grains | \$2,530 | \$12,650 | \$1,145 | 7/3 | 1.04 | 1.19 | 59.3 | B — Skip (`\$10k–\$15k` SL big) | `S3_L(1.53)`, `W1_L(1.49)`, `S1_P11_L(1.38)` |
+| `ZF` | `FVA` | Rates | \$1,375 | \$6,875 | \$573 | 3/1 | 0.89 | 1.05 | 49.2 | C — Skip (`0.93` corr w/ `ZT`) | `S3_L(1.30)` |
+| `ZN` | `TYA` | Rates | \$2,062 | \$10,310 | \$786 | 6/2 | 0.85 | 0.95 | 45.6 | C — Skip (`0.86–0.97` corr w/ `ZT`) | `W3a_L(1.47)`, `S3_L(1.21)` |
+| `J7` | `EJY` | FX | \$1,540 | \$7,700 | \$437 | 0/0 | 0.00 | 0.00 | 18.3 | C — Exclude (Thin + no edge) | None *(even liquid `JY6÷2` scored `45.2`, `0/2` H2 pass)* |
+| `SIL` | `SIE/5` | Metals | \$4,271 | \$21,355 | \$431 | 6/6 | 1.83 | 1.85 | 70.6 | Exclude (Margin `>25%`) | Strongest upgrade at `\$25k+` |
+| `NG` | `NGE` | Energy | \$4,437 | \$22,185 | \$956 | 6/6 | 1.49 | 1.50 | 66.9 | Exclude (Margin `>25%`) | Best bear/chop defender (`\$25k+`) |
+| `PL` | `PLE` | Metals | \$6,085 | \$30,425 | \$884 | 2/1 | 1.08 | 1.18 | 38.2 | Exclude (Margin + weak) | `S3_S(1.17)` |
+| `WTI` | `CLE` | Energy | \$8,140 | \$40,700 | \$1,559 | 6/1 | 0.96 | 1.04 | 25.7 | Exclude (Margin + weak H2) | `W3a_L(1.10)` |
+| `PA` | `PAE` | Metals | — | — | — | — | — | — | — | Exclude (User & AMP delisted) | Ended `PAEH21` (Mar 2021) |
+
+### G.3 Recommended `\$10k / \$12.5k / \$15k` Champions (`1X_MG50_O5_B8`)
+
+**Risk Controls (`1X_MG50_O5_B8`):** Fixed 1 contract per signal, `max_margin=50%`, `max_per_sym=1`, `max_total_open=5`, sector caps (`Rates:1, FX:2, Metals:1, Grains:1, Energy:1`), drawdown brake `8%/4%` (`pause_addons` pauses non-core sleeves during drawdown).
+
+| Portfolio (Basket) | Deposit | Slip | Trades | PF (`H1/H2`) | Total Gain (`10y`) | Avg/Yr | Best / Worst Yr | Max DD (`$` / `%`) | Green (`SO`) | MC `P5 / P50 / P95 DD / P(SO)` | WF `2020–26` |
+| :--- | ---: | :---: | ---: | :---: | ---: | ---: | :---: | :---: | :---: | :---: | :---: |
+| **`AFF_TOP4`** (`MGC, M6B, ZT, ZC`) | **\$15,000** | `0t` | 1,486 | **1.41** (`1.82/1.23`) | **+373.8%** | +37.5% | +107% / **-5.6%** | **\$5,647 / 27.2%** | 7/10 (**0**) | `-18.6% / +31.8% / 38.1% / 0.0%` | `+254.9%` (`5/7`, `SO=0`) |
+| **`AFF_TOP4`** (`MGC, M6B, ZT, ZC`) | **\$15,000** | `2t` | 1,410 | **1.38** (`1.75/1.21`) | **+320.5%** | +32.1% | +103% / **-15.4%** | **\$5,539 / 29.3%** | 7/10 (**0**) | `-21.3% / +27.5% / 38.2% / 0.0%` | `+238.0%` (`5/7`, `SO=0`) |
+| **`AFF_TOP5_LOWMG`** (`+E7`) | **\$15,000** | `0t` | 1,778 | **1.32** (`1.60/1.17`) | **+326.9%** | +32.8% | +115% / -19.1% | \$5,626 / 32.7% | **9/10** (**0**) | `-24.7% / +31.3% / 41.1% / 0.0%` | `+148.6%` (`5/7`, `SO=0`) |
+| **`AFF_TOP5_LOWMG`** (`+E7`) | **\$15,000** | `2t` | 1,701 | 1.25 (`1.53/1.10`) | +235.1% | +23.6% | +109% / -19.8% | \$6,073 / 35.4% | 7/10 (**0**) | `-29.5% / +23.1% / 45.8% / 0.0%` | `+132.4%` (`4/7`, `SO=0`) |
+| **`AFF_TOP5_LOWMG`** (`+E7`) | **\$12,500** | `0t` | 1,758 | 1.31 (`1.57/1.18`) | +363.1% | +36.4% | +138% / -28.0% | \$5,920 / 40.3% | **9/10** (**0**) | `-28.7% / +36.5% / 48.5% / 0.1%` | `+173.1%` (`5/7`, `SO=0`) |
+| **`AFF_TOP5_LOWMG`** (`+E7`) | **\$12,500** | `2t` | 1,674 | 1.22 (`1.45/1.09`) | +275.1% | +27.6% | +131% / -23.0% | \$6,409 / 43.7% | **9/10** (**0**) | `-39.9% / +22.8% / 55.9% / 0.5%` | `+172.4%` (`5/7`, `SO=0`) |
+| **`AFF_TOP4`** (`MGC, M6B, ZT, ZC`) | **\$10,000** | `0t` | 1,466 | **1.43** (`1.88/1.23`) | **+480.2%** | +48.1% | +133% / -10.1% | \$5,344 / 39.2% | 7/10 (**0**) | `-26.2% / +48.6% / 53.8% / 0.5%` | `+302.9%` (`5/7`, `SO=0`) |
+| **`AFF_TOP4`** (`MGC, M6B, ZT, ZC`) | **\$10,000** | `2t` | 1,401 | 1.35 (`1.79/1.15`) | +407.7% | +40.8% | +126% / -23.1% | \$5,539 / 41.7% | 6/10 (**0**) | `-39.0% / +37.4% / 58.2% / 0.9%` | `+327.3%` (`5/7`, `SO=0`) |
+
+- **`3t` Stop-Slippage Survival:** ALL 4 champions stay **`SO = 0`** at `3t` (`AFF_TOP4 \$15k`: PF **`1.42`**, `+296.3%`, DD `30.1%`, `7/10`; `AFF_TOP5_LOWMG \$12.5k`: PF `1.23`, `+233.8%`, `7/10`).
+- **Why `NG` was empirically rejected at `\$10k–\$15k` (`WITH_NG_TEST`):** Raw `1×` hit `SO=9–10/10`; even with `1X_MG45_O4`, it skipped `2,577–3,036` trades and hit `DD 73.6%–84.4%`.
+
+### G.4 `2017–2026` Year-by-Year Fresh-Deposit Matrix (`1X_MG50_O5_B8`)
+
+| Year | `AFF_TOP4` `\$10k` (`0t`) | `AFF_TOP4` `\$10k` (`2t`) | `AFF_TOP4` `\$15k` (`0t`) | `AFF_TOP4` `\$15k` (`2t`) | `TOP5_LOWMG` `\$12.5k` (`2t`) | `TOP5_LOWMG` `\$15k` (`0t`) |
+| :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017 | -6% | -13% | -6% | -9% | **+7%** | +13% |
+| 2018 | +1% | -6% | -3% | -4% | **+4%** | +11% |
+| 2019 | +48% | +43% | +24% | +27% | **+14%** | +14% |
+| 2020 | +133% | +126% | +88% | +84% | **+16%** | +50% |
+| 2021 | +99% | +88% | +107% | +103% | **+131%** | +115% |
+| 2022 | +106% | +99% | +90% | +64% | **+57%** | +67% |
+| 2023 | -4% | -5% | +2% | +2% | **+0%** | +1% |
+| 2024 | -10% | -23% | -0% | -15% | **-23%** | -19% |
+| 2025 | +24% | +8% | +16% | +13% | **+5%** | +17% |
+| 2026 | +90% | +91% | +55% | +56% | **+63%** | +58% |
+| **Total** | +480.2% | +407.7% | **+373.8%** | **+320.5%** | **+275.1%** | **+326.9%** |
+| **Green Yrs** | 7/10 | 6/10 | 7/10 | 7/10 | **9/10** | **9/10** |

@@ -745,3 +745,32 @@ We built [opt_engine.py](file:///home/antigravity/.gemini/jetski/brain/v1/defaul
   - **`AW_10S_DUALX1_1X`** (`1×` fixed contracts, adding `X1_K2LS` & `W1_4S`): **`10/10` green across `0t / 1t / 2t / 3t` slippage** (`+446.7% / +428.9% / +411.0% / +393.1%`, Worst Yr **`+4.9% / +3.6% / +2.4% / +1.1%`**, `DD 21.1–21.3%`, `SO = 0`, WF `6/7` green `7/7` survived `+442.7%` on `V1.5+B8`).
 - **Standalone Consistency Reality:** 7 standalone sleeves hit **`9/10` green** (5 stay **`9/10` at `2t`**), confirming that honest `10/10` consistency comes from combining uncorrelated regime specialists (Bull + Bear + Market-Neutral + Chop) rather than curve-fitting one strategy to every regime.
 
+
+---
+
+## 20. Phase 15 — 14-Symbol Multi-Asset Audit (`PA` Excluded) & `\$10k–\$15k` Portfolios
+
+- **Deposit-Survival Precursor (`loop15..loop18`):** Stress-tested `AW_9S_FULL` (`REAL6`) from `\$115,080` down to `\$10,000`:
+  - Full `REAL6`: safe at `\$50k+` (`1× 0t` `SO=0`), breaks at `\$40k–\$10k` (`SO=3–10` on `1×`; `VOL1.5+B8` skips `368–2,303` trades with `SO=2–5`).
+  - Drop `WTI` (`\$74,380` `5×`): `10/10` green at `0t` (`SO=0` at `\$50k+`), `9/10` at `2t`; breaks at `\$40k–\$10k`.
+  - Drop `WTI+NG` (`\$52,195` `5×`): `SO=0` down to `\$30k`, but drops to `8/10` green (`-11%` worst year).
+  - `MGC+NG+ZC+ZS` (`\$53,025` `5×`): `10/10` green on `V1.5+B8` at `0t` (`9/10` at `2t`), `8/10` on `1×`.
+- **AMP MT5 Financial Futures Export (`ProbeSpecs13`, `ExportNew6`, `ExportJY6`, `build_dataset_ext.cpp`):**
+  - Verified exact live AMP specs (`trade_mode=4`): `TUA`/`ZT` (`dpp=2000, tick=0.00390625, tv=\$7.8125, OVN=\$1,320`), `FVA`/`ZF` (`dpp=1000, tick=0.0078125, tv=\$7.8125, OVN=\$1,375`), `TYA`/`ZN` (`dpp=1000, tick=0.015625, tv=\$15.625, OVN=\$2,062`), `EEU`/`E7` (`dpp=62500, tick=1e-4, tv=\$6.25, OVN=\$1,155`), `EJY`/`J7` (`dpp=6.25e6, tick=1e-6, tv=\$6.25, OVN=\$1,540`), `M6B` (`dpp=6250, tick=1e-4, tv=\$0.625, OVN=\$187`), `JY6`/`6J` (`dpp=12.5e6, tick=5e-7, tv=\$6.25, OVN=\$3,080`).
+  - **Data-Quality Fixes Caught & Resolved:** (1) Dropped 2016–2017 `<= 0` placeholder bars (`85k–88k` rows/contract); (2) switched rollover from `rv||tv` to pure `real_volume` 2-day-streak crossover (fixed `FVA` premature 9-month jump caused by single `tv=1,rv=0` settlement prints); (3) dropped 3 corrupt `TUAH19` `2019-01-12/13` weekend prints (`< 80.0`); (4) exported full `JY6` (`3.47M` M1 bars, `293k–349k/yr`) as liquid reference because real `EJY` has thin liquidity (`643k` M1, `rv_med=1`, `2020:35k, 2021:30k, 2022:49k, 2026:25k`).
+  - Extended `mt5_parity_engine.py` backward-compatibly (`CAND13_UNIVERSE`, `CAND13_SPECS`, `sim_cand13`, overflow-safe `int64→int32` spread clip); `--selftest` PASS (`err=0.0`, `GCE SR_BREAK: tr=210 net=\$101,665.0 pf=1.610`).
+- **Phase 15A (`loop19a_14sym_strategy_audit.py`, `227` `(symbol, strat)` cells, `66.3s`):**
+  - **Tier A (`>= 68`):** `MGC` (**`80.4`**, `7/7` H1→H2→2t passing, `H2 PF 1.70`, `SL \$229`), `M6B` (**`69.1`**, `\$187` OVN, `1/1` passing `S3_L 1.70`, `SL \$64`).
+  - **Tier B (`54–67`):** `ZT` (**`67.4`**, `3/5` passing: `X4_CHOP 3.89`, `S3_S 1.45`, `X1_K1D 1.81`, `SL \$389`), `ZC` (**`61.3`**, `2/5`: `X1_K1D 5.02`, `X4_CHOP 1.58`), `ZS` (`59.3`, `3/7`, `SL \$1,145` too big for `\$10k–\$15k`), `E7` (**`58.3`**, `1/2`: `S3_L 1.26`, `SL \$331`).
+  - **Tier C / Excluded:** `ZF` (`49.2`, `0.93` corr w/ `ZT`), `ZN` (`45.6`, `0.86–0.97` corr w/ `ZT`), `J7` (`18.3`, `0/0`; even liquid `JY6÷2` scored `45.2` with `0/2` H2 passing!), margin-excluded `SIL` (`70.6`, `\$4,271` OVN), `NG` (`66.9`, `\$4,437` OVN), `PL` (`38.2`, `\$6,085`), `WTI` (`25.7`, `\$8,140`), and `PA` (excluded per user & AMP delisting).
+- **Phase 15B (`loop19b_10k_15k_portfolio.py`, `352` configs across `7` baskets × `8` risk modes × `\$10k/\$12.5k/\$15k` + `0t–3t` + MC + WF, `120.7s`):**
+  - **Key Finding:** Adding `8%/4%` DD brake (`pause_addons`) + `50%` margin cap + `5` max open + sector caps (**`1X_MG50_O5_B8`**) slashed `AFF_TOP4` `\$15k` DD from `60.7%` → **`29.3%`** (`Wst -50.9% → -15.4%`) and raised PF `1.30 → 1.38`!
+  - **`AFF_TOP4 | 1X_MG50_O5_B8 | \$15,000` (`MGC, M6B, ZT, ZC`, 17 H1 sleeves):**
+    - `0t`: PF **`1.41`** (`1.82/1.23`), FY **`+373.8%`**, `ex26 +318.6%`, Wst **`-5.6%`**, DD **`\$5,647 / 27.2%`**, `7/10` green, **`SO=0`**, MC `P(SO) 0.0%` (`P95 DD 38.1%`, `P50 +31.8%`), WF `+254.9%` (`5/7`, `7/7` srv).
+    - `2t`: PF **`1.38`** (`1.75/1.21`), FY **`+320.5%`**, Wst **`-15.4%`**, DD **`\$5,539 / 29.3%`**, `7/10` green, **`SO=0`**, MC **`P(SO) 0.0%`** (`ex26 0.0%`, `P95 DD 38.2%`), WF `+238.0%` (`5/7`, `7/7` srv).
+    - `3t`: PF **`1.42`**, FY **`+296.3%`**, Wst `-18%`, DD `30.1%`, `7/10`, **`SO=0`**.
+  - **`AFF_TOP5_LOWMG | 1X_MG50_O5_B8` (`MGC, M6B, ZT, ZC, E7`, 19 H1 sleeves):**
+    - `\$12,500`: **`9/10` green at `0t` (`+363.1%`), `1t` (`+337.6%`), AND `2t` (`+275.1%`, `PF 1.22`, `DD 43.7%`, `SO=0`, MC `P(SO) 0.5%`, WF `+172.4%` `5/7`)**; `7/10` at `3t` (`SO=0`).
+    - `\$15,000`: **`0t: 9/10` green (`+326.9%`, `DD 32.7%`, `PF 1.32`, `SO=0`, MC `P(SO) 0.0%`)**; `2t: 7/10` (`+235.1%`, `DD 35.4%`, `PF 1.25`, `SO=0`, MC `P(SO) 0.0%`).
+  - **`AFF_TOP4 | 1X_MG50_O5_B8 | \$10,000`:** `0t: PF 1.43, +480.2%, Wst -10.1%, DD 39.2%, 7/10, SO=0, MC P(SO) 0.5%`; `2t: PF 1.35, +407.7%, Wst -23.1%, DD 41.7%, 6/10, SO=0, MC P(SO) 0.9%`. (Note: `\$10k` is workable with `SO=0` historically, but `\$15k` is substantially safer with `MC P(SO) = 0.0%` and `DD < 30%`.)
+  - **`WITH_NG_TEST`:** `1X_RAW` hit `SO=9–10/10`; even `1X_MG45_O4` skipped `2,577–3,036` trades and hit `DD 73.6%–84.4%` — empirically ruling out `NG` at `\$10k–\$15k`.
