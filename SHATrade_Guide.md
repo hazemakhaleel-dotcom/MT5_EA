@@ -34,7 +34,7 @@ flowchart LR
 | [AMP_6B_Slow_ZT_Composite.set](presets/AMP_6B_Slow_ZT_Composite.set) | 2-Year Note (`ZT`), Slow Lane | 6-Block composite (`Calendar TOM` priority over `Donchian 55`), 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator & 5-cap clamp on |
 | [AMP_6B_Slow_MGC_Trendline.set](presets/AMP_6B_Slow_MGC_Trendline.set) | Micro Gold (`MGC`), Slow Lane | 6-Block causal `H4 -> H1` pivot trendline breakout, ATR trailing, 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator on |
 | [AMP_6B_Slow_M6E_Keltner.set](presets/AMP_6B_Slow_M6E_Keltner.set) | Micro EUR/USD (`M6E`), Slow Lane | 6-Block `D1 Keltner -> H1` snapback, 24-bar dead-trade cut, max 12 contracts, `4%` same-direction USD FX risk cap, coordinator on |
-| [AMP_6B_Fast_ZME_RTHOpen.set](presets/AMP_6B_Fast_ZME_RTHOpen.set) | Soybean Meal (`ZME`), Fast Lane | 6-Block CBOT RTH open continuation (`08:30 CT`), hard daily flat `12:55 CT`, `4%` Ag & single-trade cap, max 1 Ag trade, coordinator on |
+| [AMP_6B_Fast_ZME_RTHOpen.set](presets/AMP_6B_Fast_ZME_RTHOpen.set) | Soybean Meal (`ZME`), Fast Lane | 6-Block CBOT RTH open continuation (`M30` chart synthesizing the `08:30–09:30 CT` opening bar), hard daily flat `12:55 CT`, `4%` Ag & single-trade cap, max 1 Ag trade, coordinator on |
 
 > **Tip:** `FX_Live_Safe.set` and `AMP_CME_MES_Live.set` are conservative starting templates (`0.5%` risk/trade, `3%` daily DD, `8%` total DD, `2%` open risk). The four `AMP_6B_*.set` presets carry the V2.4c Block 6 portfolio defaults (starting paused for safety). Always verify margins, fees, and timezone offset against your live AMP rate sheet before unpausing.
 

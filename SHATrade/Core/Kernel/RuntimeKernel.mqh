@@ -34,6 +34,15 @@ static datetime      g_kernel_retry_bar           = 0;
 static int           g_kernel_retry_count         = 0;
 static datetime      g_kernel_retry_not_before    = 0;
 static bool          g_kernel_state_corrupt       = false;
+static bool          g_kernel_coord_pub_valid     = false;
+static datetime      g_kernel_coord_pub_time      = 0;
+static string        g_kernel_coord_pub_key       = "";
+static double        g_kernel_coord_pub_risk      = 0.0;
+static double        g_kernel_coord_pub_margin    = 0.0;
+static int           g_kernel_coord_pub_cnt       = -1;
+static int           g_kernel_coord_pub_fxdir     = 0;
+static int           g_kernel_coord_pub_ex        = -1;
+static int           g_kernel_coord_pub_pd        = -1;
 
 inline bool Kernel_HasSeenDeal(const ulong deal_ticket)
   {
@@ -220,6 +229,15 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    g_kernel_retry_count         = 0;
    g_kernel_retry_not_before    = 0;
    g_kernel_state_corrupt       = false;
+   g_kernel_coord_pub_valid     = false;
+   g_kernel_coord_pub_time      = 0;
+   g_kernel_coord_pub_key       = "";
+   g_kernel_coord_pub_risk      = 0.0;
+   g_kernel_coord_pub_margin    = 0.0;
+   g_kernel_coord_pub_cnt       = -1;
+   g_kernel_coord_pub_fxdir     = 0;
+   g_kernel_coord_pub_ex        = -1;
+   g_kernel_coord_pub_pd        = -1;
 
    Market_Configure(g_kernel_cfg.market_cfg);
    Market_ClearCache();
@@ -288,23 +306,56 @@ inline void Kernel_PublishCoordinatorSlot(const string sym,
                                           const int open_count,
                                           const double margin_usd,
                                           const datetime now,
-                                          const int fx_dir_override = 0)
+                                          const int fx_dir_override = 0,
+                                          const bool force = false,
+                                          const int ex_count = -1,
+                                          const int pd_count = -1)
   {
    if(!g_kernel_cfg.coord_enable || !Coord_HasCoordinator())
       return;
+   const string slot_key    = Kernel_StateKey(sym, Kernel_MagicBase());
+   const double clean_risk  = MathMax(0.0, open_risk_usd);
+   const double clean_mg    = MathMax(0.0, margin_usd);
+   const int    clean_cnt   = MathMax(0, open_count);
+   const int    refresh_sec = MathMax(5, g_kernel_cfg.coord_ttl_sec / 4);
+   const bool   same_vals   = (g_kernel_coord_pub_valid &&
+                               g_kernel_coord_pub_key == slot_key &&
+                               MathAbs(clean_risk - g_kernel_coord_pub_risk) <= 1e-6 &&
+                               MathAbs(clean_mg - g_kernel_coord_pub_margin) <= 1e-6 &&
+                               clean_cnt == g_kernel_coord_pub_cnt &&
+                               fx_dir_override == g_kernel_coord_pub_fxdir);
+   const bool   within_ttl  = (now > 0 && g_kernel_coord_pub_time > 0 &&
+                               now >= g_kernel_coord_pub_time &&
+                               (now - g_kernel_coord_pub_time) < refresh_sec);
+   if(!force && same_vals && within_ttl)
+      return;
+
    CoordExposure slot;
-   slot.slot_key      = Kernel_StateKey(sym, Kernel_MagicBase());
+   slot.slot_key      = slot_key;
    slot.symbol        = sym;
    slot.sector        = g_kernel_cfg.sector;
    slot.usd_fx_dir    = fx_dir_override;
-   slot.margin_usd    = MathMax(0.0, margin_usd);
-   slot.open_risk_usd = MathMax(0.0, open_risk_usd);
-   slot.open_count    = MathMax(0, open_count);
+   slot.margin_usd    = clean_mg;
+   slot.open_risk_usd = clean_risk;
+   slot.open_count    = clean_cnt;
    slot.updated_at    = now;
-   Coord_Publish(Platform_GetAccountIdentity(), slot);
+   if(Coord_Publish(Platform_GetAccountIdentity(), slot))
+     {
+      g_kernel_coord_pub_valid  = true;
+      g_kernel_coord_pub_time   = now;
+      g_kernel_coord_pub_key    = slot_key;
+      g_kernel_coord_pub_risk   = clean_risk;
+      g_kernel_coord_pub_margin = clean_mg;
+      g_kernel_coord_pub_cnt    = clean_cnt;
+      g_kernel_coord_pub_fxdir  = fx_dir_override;
+      if(ex_count >= 0) g_kernel_coord_pub_ex = ex_count;
+      if(pd_count >= 0) g_kernel_coord_pub_pd = pd_count;
+     }
   }
 
-inline void Kernel_RefreshCoordinatorHeartbeat(const string sym, const datetime now)
+inline void Kernel_RefreshCoordinatorHeartbeat(const string sym,
+                                               const datetime now,
+                                               const bool force = false)
   {
    if(!g_kernel_cfg.coord_enable || !Coord_HasCoordinator())
       return;
@@ -313,8 +364,9 @@ inline void Kernel_RefreshCoordinatorHeartbeat(const string sym, const datetime 
    OrderInfo hb_pd[];
    Exec_GetCachedOrders("", hb_pd);
 
-   double hb_risk   = 0.0;
-   double hb_margin = 0.0;
+   double hb_risk             = 0.0;
+   double local_fx_long_risk  = 0.0;
+   double local_fx_short_risk = 0.0;
    const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
    const int n_ex = ArraySize(hb_ex);
    for(int i = 0; i < n_ex; ++i)
@@ -324,11 +376,15 @@ inline void Kernel_RefreshCoordinatorHeartbeat(const string sym, const datetime 
         {
          const double r_amt = Risk_CalcPositionRiskAmount(hb_ex[i], emeta, rt_cost);
          if(TSB::IsFinite(r_amt) && r_amt > 0.0)
+           {
             hb_risk += r_amt;
-         double emg = 0.0;
-         if(Platform_CheckMargin(hb_ex[i].symbol, (hb_ex[i].is_long ? ES_Long : ES_Short), hb_ex[i].volume, hb_ex[i].open_price, emg) &&
-            TSB::IsFinite(emg) && emg > 0.0)
-            hb_margin += emg;
+            if(g_kernel_cfg.usd_fx_dir != 0)
+              {
+               const int d = (hb_ex[i].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+               if(d > 0) local_fx_long_risk += r_amt;
+               else if(d < 0) local_fx_short_risk += r_amt;
+              }
+           }
         }
      }
    const int n_pd = ArraySize(hb_pd);
@@ -339,13 +395,57 @@ inline void Kernel_RefreshCoordinatorHeartbeat(const string sym, const datetime 
         {
          const double r_amt = Risk_CalcOrderRiskAmount(hb_pd[i], pmeta, rt_cost);
          if(TSB::IsFinite(r_amt) && r_amt > 0.0)
+           {
             hb_risk += r_amt;
+            if(g_kernel_cfg.usd_fx_dir != 0)
+              {
+               const int d = (hb_pd[i].side == ES_Long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+               if(d > 0) local_fx_long_risk += r_amt;
+               else if(d < 0) local_fx_short_risk += r_amt;
+              }
+           }
         }
      }
    int signed_fx_dir = 0;
-   if(n_ex > 0 && g_kernel_cfg.usd_fx_dir != 0)
-      signed_fx_dir = (hb_ex[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
-   Kernel_PublishCoordinatorSlot(sym, hb_risk, n_ex + n_pd, hb_margin, now, signed_fx_dir);
+   if(g_kernel_cfg.usd_fx_dir != 0)
+     {
+      if(local_fx_long_risk > 0.0 && local_fx_short_risk <= 0.0)
+         signed_fx_dir = 1;
+      else if(local_fx_short_risk > 0.0 && local_fx_long_risk <= 0.0)
+         signed_fx_dir = -1;
+      else if(n_ex > 0)
+         signed_fx_dir = (hb_ex[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+      else if(n_pd > 0)
+         signed_fx_dir = (hb_pd[0].side == ES_Long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+     }
+
+   const string slot_key    = Kernel_StateKey(sym, Kernel_MagicBase());
+   const int    refresh_sec = MathMax(5, g_kernel_cfg.coord_ttl_sec / 4);
+   const bool   within_ttl  = (now > 0 && g_kernel_coord_pub_time > 0 &&
+                               now >= g_kernel_coord_pub_time &&
+                               (now - g_kernel_coord_pub_time) < refresh_sec);
+   if(!force && g_kernel_coord_pub_valid && g_kernel_coord_pub_key == slot_key &&
+      n_ex == g_kernel_coord_pub_ex && n_pd == g_kernel_coord_pub_pd &&
+      MathAbs(hb_risk - g_kernel_coord_pub_risk) <= 1e-6 &&
+      signed_fx_dir == g_kernel_coord_pub_fxdir && within_ttl)
+      return;
+
+   double hb_margin = 0.0;
+   for(int i = 0; i < n_ex; ++i)
+     {
+      double emg = 0.0;
+      if(Platform_CheckMargin(hb_ex[i].symbol, (hb_ex[i].is_long ? ES_Long : ES_Short), hb_ex[i].volume, hb_ex[i].open_price, emg) &&
+         TSB::IsFinite(emg) && emg > 0.0)
+         hb_margin += emg;
+     }
+   for(int i = 0; i < n_pd; ++i)
+     {
+      double pmg = 0.0;
+      if(Platform_CheckMargin(hb_pd[i].symbol, hb_pd[i].side, hb_pd[i].volume, hb_pd[i].price_open, pmg) &&
+         TSB::IsFinite(pmg) && pmg > 0.0)
+         hb_margin += pmg;
+     }
+   Kernel_PublishCoordinatorSlot(sym, hb_risk, n_ex + n_pd, hb_margin, now, signed_fx_dir, force, n_ex, n_pd);
   }
 
 inline bool Kernel_Deinit(const int reason = 0)
@@ -364,7 +464,12 @@ inline bool Kernel_Deinit(const int reason = 0)
      }
    g_kernel_ctx.initialized = false;
    ArrayResize(g_kernel_retry_signals, 0);
-   g_kernel_retry_bar = 0;
+   g_kernel_retry_bar       = 0;
+   g_kernel_coord_pub_valid = false;
+   g_kernel_coord_pub_time  = 0;
+   g_kernel_coord_pub_key   = "";
+   g_kernel_coord_pub_ex    = -1;
+   g_kernel_coord_pub_pd    = -1;
    Logger_Deinit();
    return(true);
   }
@@ -669,9 +774,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    OrderInfo pending[];
    Exec_GetCachedOrders("", pending);
 
-   double open_risk_amount = 0.0;
-   double local_margin_est = 0.0;
-   bool   risk_meta_missing = false;
+   double open_risk_amount    = 0.0;
+   double local_margin_est    = 0.0;
+   double local_fx_long_risk  = 0.0;
+   double local_fx_short_risk = 0.0;
+   bool   risk_meta_missing   = false;
+   const bool   need_local_margin = (g_kernel_cfg.coord_enable || g_kernel_cfg.portfolio_max_total_margin_pct > 0.0);
    const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
    const int n_ex = ArraySize(existing);
    for(int i = 0; i < n_ex; ++i)
@@ -683,9 +791,17 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          if(!TSB::IsFinite(r_amt) || r_amt < 0.0)
             risk_meta_missing = true;
          else
+           {
             open_risk_amount += r_amt;
+            if(g_kernel_cfg.usd_fx_dir != 0 && r_amt > 0.0)
+              {
+               const int d = (existing[i].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+               if(d > 0) local_fx_long_risk += r_amt;
+               else if(d < 0) local_fx_short_risk += r_amt;
+              }
+           }
          double emg = 0.0;
-         if(g_kernel_cfg.coord_enable &&
+         if(need_local_margin &&
             Platform_CheckMargin(existing[i].symbol, (existing[i].is_long ? ES_Long : ES_Short), existing[i].volume, existing[i].open_price, emg) &&
             TSB::IsFinite(emg) && emg > 0.0)
             local_margin_est += emg;
@@ -703,7 +819,20 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          if(!TSB::IsFinite(r_amt) || r_amt < 0.0)
             risk_meta_missing = true;
          else
+           {
             open_risk_amount += r_amt;
+            if(g_kernel_cfg.usd_fx_dir != 0 && r_amt > 0.0)
+              {
+               const int d = (pending[i].side == ES_Long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+               if(d > 0) local_fx_long_risk += r_amt;
+               else if(d < 0) local_fx_short_risk += r_amt;
+              }
+           }
+         double pmg = 0.0;
+         if(need_local_margin &&
+            Platform_CheckMargin(pending[i].symbol, pending[i].side, pending[i].volume, pending[i].price_open, pmg) &&
+            TSB::IsFinite(pmg) && pmg > 0.0)
+            local_margin_est += pmg;
         }
       else
          risk_meta_missing = true;
@@ -714,10 +843,22 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       return(true);
      }
 
+   const double local_ag_risk = (g_kernel_cfg.sector == SEC_Grains ? open_risk_amount : 0.0);
+   const int    local_ag_cnt  = (g_kernel_cfg.sector == SEC_Grains ? (n_ex + n_pd) : 0);
+
    int signed_fx_dir = 0;
-   if(n_ex > 0 && g_kernel_cfg.usd_fx_dir != 0)
-      signed_fx_dir = (existing[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
-   Kernel_PublishCoordinatorSlot(sym, open_risk_amount, n_ex + n_pd, local_margin_est, server_now, signed_fx_dir);
+   if(g_kernel_cfg.usd_fx_dir != 0)
+     {
+      if(local_fx_long_risk > 0.0 && local_fx_short_risk <= 0.0)
+         signed_fx_dir = 1;
+      else if(local_fx_short_risk > 0.0 && local_fx_long_risk <= 0.0)
+         signed_fx_dir = -1;
+      else if(n_ex > 0)
+         signed_fx_dir = (existing[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+      else if(n_pd > 0)
+         signed_fx_dir = (pending[0].side == ES_Long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+     }
+   Kernel_PublishCoordinatorSlot(sym, open_risk_amount, n_ex + n_pd, local_margin_est, server_now, signed_fx_dir, false, n_ex, n_pd);
 
    CoordTotals ct;
    if(g_kernel_cfg.coord_enable && Coord_HasCoordinator())
@@ -748,10 +889,10 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    ps.max_ag_open_count               = g_kernel_cfg.portfolio_max_ag_open_count;
    ps.coord_margin_usd                = ct.total_margin_usd + local_margin_est;
    ps.coord_open_risk_usd             = ct.total_open_risk_usd;
-   ps.coord_usd_fx_long_risk_usd      = ct.usd_fx_long_risk_usd;
-   ps.coord_usd_fx_short_risk_usd     = ct.usd_fx_short_risk_usd;
-   ps.coord_ag_open_risk_usd          = ct.ag_open_risk_usd;
-   ps.coord_ag_open_count             = ct.ag_open_count;
+   ps.coord_usd_fx_long_risk_usd      = ct.usd_fx_long_risk_usd + local_fx_long_risk;
+   ps.coord_usd_fx_short_risk_usd     = ct.usd_fx_short_risk_usd + local_fx_short_risk;
+   ps.coord_ag_open_risk_usd          = ct.ag_open_risk_usd + local_ag_risk;
+   ps.coord_ag_open_count             = ct.ag_open_count + local_ag_cnt;
    ps.lot_step                        = ps_step;
    ps.min_lot                         = ps_min_lot;
 

@@ -164,6 +164,16 @@ inline void S6B_ToLocalParts(const datetime ts,
    out_hhmm  = (int)((sod / 3600) * 100 + ((sod % 3600) / 60));
   }
 
+// Checks HHMM membership inside [start_hm, end_hm), supporting overnight wrap-around.
+inline bool S6B_InSessionHM(const int hm, const int start_hm, const int end_hm)
+  {
+   if(start_hm == end_hm)
+      return(true);
+   if(start_hm < end_hm)
+      return(hm >= start_hm && hm < end_hm);
+   return(hm >= start_hm || hm < end_hm);
+  }
+
 inline bool S6B_IsLeapYear(const int y)
   {
    return(((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0));

@@ -116,6 +116,8 @@ def run_validation_suite(
         r = pr.run(sub, profiles, base_cfg, span_yrs=syrs, med_stop_map=med_h1)
         stagger_rows.append({"start": f"{y:04d}-{m:02d}-{d:02d}", "cagr_pct": round(r.cagr_pct, 2), "max_dd_pct": round(r.max_dd_pct, 2), "stopout": r.stopout})
 
+    crisis_cond_cfg = replace(base_cfg, crisis_mode="cond_highvol")
+    crisis_cond_res: PortfolioResult = pr.run([t for t in t2 if int(t["entry_ts"]) >= full_start], profiles, crisis_cond_cfg, span_yrs=span_full, med_stop_map=med_h1)
     crisis_cfg = replace(base_cfg, crisis_mode="full_10y")
     crisis_res: PortfolioResult = pr.run([t for t in t2 if int(t["entry_ts"]) >= full_start], profiles, crisis_cfg, span_yrs=span_full, med_stop_map=med_h1)
 
@@ -130,6 +132,7 @@ def run_validation_suite(
     return {
         "slippage_ladder": slip_rows,
         "staggered": stagger_rows,
+        "crisis_cond_highvol": {"net_pnl": round(crisis_cond_res.net_pnl, 2), "max_dd_pct": round(crisis_cond_res.max_dd_pct, 2), "peak_margin_pct": round(crisis_cond_res.peak_margin_pct, 2), "stopout": crisis_cond_res.stopout},
         "crisis_full_10y": {"net_pnl": round(crisis_res.net_pnl, 2), "max_dd_pct": round(crisis_res.max_dd_pct, 2), "peak_margin_pct": round(crisis_res.peak_margin_pct, 2), "stopout": crisis_res.stopout},
         "fresh_year": fy_rows,
         "mc_full": mc_full,

@@ -191,13 +191,31 @@ bool ValidateEMACrossInputs()
    return(true);
   }
 
+bool IsValidS6BHHMM(const int hm, const bool allow_2400 = false)
+  {
+   if(hm < 0)
+      return(false);
+   if(allow_2400 && hm == 2400)
+      return(true);
+   return((hm / 100) <= 23 && (hm % 100) <= 59);
+  }
+
 bool ValidateSixBlockInputs()
   {
-   if(INP_S6BAnchorSMAPeriod <= 0 || INP_S6BDonchianLB <= 0 ||
+   if((int)INP_S6BEdgeId < 0 || (int)INP_S6BEdgeId > (int)S6B_EDGE_TEMPLATE ||
+      INP_S6BAnchorSMAPeriod <= 0 || INP_S6BDonchianLB <= 0 ||
       !(INP_S6BSLATRMult > 0.0) || !(INP_S6BTPATRMult >= 0.0) ||
       !(INP_S6BChopTrendMax > 0.0 && INP_S6BChopTrendMax <= 100.0) ||
       !(INP_S6BChopSideMin >= INP_S6BChopTrendMax && INP_S6BChopSideMin <= 100.0) ||
       !(INP_S6BStormATRMult > 0.0) || !(INP_S6BStormBarMult > 0.0) ||
+      !(INP_S6BMinRelVol >= 0.0) || !(INP_S6BBreakBufATR >= 0.0) ||
+      !(INP_S6BKeltnerMult > 0.0) || !(INP_S6BRTHImpulseK > 0.0) ||
+      !TSB::IsFinite(INP_S6BCLVThreshold) || INP_S6BCLVThreshold < -1.0 || INP_S6BCLVThreshold > 1.0 ||
+      !TSB::IsFinite(INP_S6BEarlyCutR) ||
+      INP_S6BTOMLongRemWD < 0 || INP_S6BTOMShortInWD < 1 || INP_S6BTOMShortOutWD < 1 ||
+      !IsValidS6BHHMM(INP_S6BSessionStartHM, false) ||
+      !IsValidS6BHHMM(INP_S6BSessionEndHM, true) ||
+      !IsValidS6BHHMM(INP_S6BFastFlattenHM, false) ||
       INP_S6BSecondaryEdgeId < -1 || INP_S6BSecondaryEdgeId > (int)S6B_EDGE_TEMPLATE ||
       INP_S6BMinStrength < 0 || INP_S6BMinStrength > 100 ||
       INP_S6BEarlyCutBars < 0 || INP_S6BLimitTTLSec < 0 ||
@@ -289,12 +307,14 @@ bool ValidateInputs()
       return(false);
    if(!(INP_StateSoftBrakeDDPct >= 0.0 && INP_StateSoftBrakeDDPct <= 100.0) ||
       !(INP_StateSoftBrakeResetPct >= 0.0 && INP_StateSoftBrakeResetPct <= 100.0) ||
+      (INP_StateSoftBrakeDDPct > 0.0 && INP_StateSoftBrakeResetPct >= INP_StateSoftBrakeDDPct) ||
       !(INP_RiskMaxSingleTradePct >= 0.0 && INP_RiskMaxSingleTradePct <= 100.0) ||
       !(INP_RiskQuietFloorUSD >= 0.0) ||
       !(INP_RiskMaxPosMarginPct >= 0.0 && INP_RiskMaxPosMarginPct <= 100.0) ||
       !(INP_PortfolioMaxTotalMarginPct >= 0.0 && INP_PortfolioMaxTotalMarginPct <= 100.0) ||
       !(INP_PortfolioMaxUsdFxRiskPct >= 0.0 && INP_PortfolioMaxUsdFxRiskPct <= 100.0) ||
       !(INP_PortfolioMaxAgRiskPct >= 0.0 && INP_PortfolioMaxAgRiskPct <= 100.0) ||
+      INP_PortfolioUsdFxDir < -1 || INP_PortfolioUsdFxDir > 1 ||
       INP_PortfolioMaxAgOpenCount < 0 || INP_PortfolioCoordTTLSec < 0)
       return(false);
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)

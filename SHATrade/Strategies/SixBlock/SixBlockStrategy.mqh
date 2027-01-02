@@ -51,7 +51,13 @@ public:
    int RequiredBars()
      {
       int req = 60;
-      if(m_weather != NULL) req = MathMax(req, m_weather.RequiredBars());
+      if(m_weather != NULL)
+        {
+         if(m_profile.use_anchor_fetch)
+            req = MathMax(req, 20);
+         else
+            req = MathMax(req, MathMax(m_weather.RequiredBars(), m_profile.anchor_sma_period + 10));
+        }
       if(m_edge != NULL)    req = MathMax(req, m_edge.RequiredBars());
       return(req);
      }

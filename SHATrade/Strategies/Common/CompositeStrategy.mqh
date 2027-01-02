@@ -196,9 +196,12 @@ private:
    CCompositeEntryBlock *m_entry_ref;
    AggExitMode           m_mode;
    string                m_name;
+   ulong                 m_bound_pos_key;
+   int                   m_bound_child;
 
 public:
-   CCompositeExitBlock() : m_entry_ref(NULL), m_mode(EXIT_ACTIVE_CHILD), m_name("COMPOSITE_EXIT") {}
+   CCompositeExitBlock() : m_entry_ref(NULL), m_mode(EXIT_ACTIVE_CHILD), m_name("COMPOSITE_EXIT"),
+                           m_bound_pos_key(0), m_bound_child(-1) {}
 
    void Bind(CCompositeEntryBlock *entry_ref, const string name, const AggExitMode mode)
      {
@@ -207,6 +210,7 @@ public:
       m_mode      = mode;
      }
 
+   int BoundChild() const { return(m_bound_child); }
    string Name() { return(m_name); }
 
    int RequiredBars()
@@ -228,7 +232,11 @@ public:
       return(req);
      }
 
-   void Reset() {}
+   void Reset()
+     {
+      m_bound_pos_key = 0;
+      m_bound_child   = -1;
+     }
 
    bool Evaluate(const PositionInfo &pos,
                  const Timeframe tf,
@@ -242,18 +250,33 @@ public:
       const int n = m_entry_ref.ChildCount();
       if(m_mode == EXIT_ACTIVE_CHILD)
         {
-         const int act = m_entry_ref.ActiveChild();
-         if(act >= 0 && act < n)
+         const ulong pk = TSB::PositionKey(pos);
+         int eff_child = -1;
+         if(pk > 0)
            {
-            IStrategy *child = m_entry_ref.ChildAt(act);
+            if(pk != m_bound_pos_key)
+              {
+               m_bound_pos_key = pk;
+               m_bound_child   = m_entry_ref.ActiveChild();
+              }
+            eff_child = m_bound_child;
+           }
+         else
+           {
+            eff_child = m_entry_ref.ActiveChild();
+           }
+         if(eff_child >= 0 && eff_child < n)
+           {
+            IStrategy *child = m_entry_ref.ChildAt(eff_child);
             if(child != NULL)
               {
                IExitSignalBlock *exit_blk = child.ExitBlock();
                if(exit_blk != NULL && exit_blk.Evaluate(pos, tf, mkt, bars, out_adv))
                   return(true);
               }
+            return(false);
            }
-         return(false);
+         // Restart fail-safe: when active/bound child is unknown (-1), fall through to EXIT_ANY.
         }
       for(int i = 0; i < n; ++i)
         {
@@ -293,14 +316,15 @@ public:
      }
 
    bool AddChild(IStrategy *child) { return(m_entry.AddChild(child)); }
-   void ClearChildren() { m_entry.ClearChildren(); }
+   void ClearChildren() { m_entry.ClearChildren(); m_exit.Reset(); }
    int  ChildCount() const { return(m_entry.ChildCount()); }
    int  ActiveChild() const { return(m_entry.ActiveChild()); }
+   int  BoundChild() const { return(m_exit.BoundChild()); }
    void SetActiveChild(const int idx) { m_entry.SetActiveChild(idx); }
 
    string             Name() { return(m_name); }
    void               BindMagicBase(const ulong magic_base) { m_entry.SetMagicBase(magic_base); }
-   void               Reset() { m_entry.Reset(); }
+   void               Reset() { m_entry.Reset(); m_exit.Reset(); }
    IEntrySignalBlock *EntryBlock() { return(GetPointer(m_entry)); }
    IExitSignalBlock  *ExitBlock() { return(GetPointer(m_exit)); }
   };

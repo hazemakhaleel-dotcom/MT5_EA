@@ -33,8 +33,7 @@ public:
 
       int y = 0, m = 0, d = 0, dow = 0, hm = 0;
       S6B_ToLocalParts(bars[1].time, profile.tz_offset_min, y, m, d, dow, hm);
-      if(profile.session_start_hm < profile.session_end_hm &&
-         (hm < profile.session_start_hm || hm >= profile.session_end_hm))
+      if(!S6B_InSessionHM(hm, profile.session_start_hm, profile.session_end_hm))
          return(false);
 
       double d1_c = 0.0, d1_s20 = 0.0, d1_atr = 0.0;

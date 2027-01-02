@@ -436,7 +436,7 @@ def mql5_to_cpp(code):
                 "g_platform_adapter", "g_log_sink", "g_state_store", "g_acct_coordinator", "m_inner",
                 "m_entry_ref", "m_weather", "m_edge", "m_trigger", "m_exit_engine",
                 "strategy", "entry_blk", "exit_blk", "block", "child", "edge_blk",
-                "e_don", "e_tmpl", "e_tom", "e_o", "sw_en", "sw_ex", "ce"):
+                "e_don", "e_tmpl", "e_tom", "e_o", "sw_en", "sw_ex", "ce", "ce_ac", "cx_ac"):
         code = re.sub(rf"\b({ptr})\.", r"\1->", code)
 
     code = re.sub(

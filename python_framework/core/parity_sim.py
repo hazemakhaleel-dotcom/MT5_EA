@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -101,10 +102,17 @@ def _ensure_compiled() -> Path:
     if not CPP_PATH.exists():
         raise FileNotFoundError(f"Missing C++20 parity source: {CPP_PATH}")
     if (not SO_PATH.exists()) or (SO_PATH.stat().st_mtime < CPP_PATH.stat().st_mtime):
-        subprocess.run(
-            ["g++", "-std=c++20", "-O3", "-shared", "-fPIC", str(CPP_PATH), "-o", str(SO_PATH)],
-            check=True,
-        )
+        tmp_so = SO_PATH.with_name(f".{SO_PATH.name}.{os.getpid()}.tmp")
+        try:
+            subprocess.run(
+                ["g++", "-std=c++20", "-O3", "-shared", "-fPIC", str(CPP_PATH), "-o", str(tmp_so)],
+                check=True,
+            )
+            os.replace(tmp_so, SO_PATH)
+        except Exception:
+            if tmp_so.exists():
+                tmp_so.unlink(missing_ok=True)
+            raise
     return SO_PATH
 
 

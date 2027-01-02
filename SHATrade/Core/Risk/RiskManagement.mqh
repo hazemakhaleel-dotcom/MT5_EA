@@ -193,7 +193,12 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
 
    if(!TSB::IsFinite(rc.min_stop_pts) || rc.min_stop_pts < 0.0 ||
       !TSB::IsFinite(rc.min_rr) || rc.min_rr < 0.0 ||
-      !TSB::IsFinite(rc.max_volume_cap) || rc.max_volume_cap < 0.0)
+      !TSB::IsFinite(rc.max_volume_cap) || rc.max_volume_cap < 0.0 ||
+      !TSB::IsFinite(rc.max_single_trade_risk_pct) || rc.max_single_trade_risk_pct < 0.0 ||
+      rc.max_single_trade_risk_pct > 100.0 ||
+      !TSB::IsFinite(rc.quiet_bar_risk_floor_usd) || rc.quiet_bar_risk_floor_usd < 0.0 ||
+      !TSB::IsFinite(rc.max_pos_margin_pct) || rc.max_pos_margin_pct < 0.0 ||
+      rc.max_pos_margin_pct > 100.0)
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
       return(decision);

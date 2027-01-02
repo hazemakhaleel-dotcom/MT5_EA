@@ -6,6 +6,7 @@ import numpy as np
 from .contracts import (
     BaseTrigger,
     EdgeOutput,
+    OrderKind,
     SymbolProfile,
     TriggerConfig,
     WeatherFrame,
@@ -64,10 +65,11 @@ class StandardTrigger(BaseTrigger):
             day_ids = edge_out.df["ct_day_id"].to_numpy(dtype=np.int64)
             sig = _one_shot_per_day(sig, day_ids, per_dir=cfg.one_shot_per_dir_per_day)
 
+        is_lim = (cfg.order_kind == OrderKind.PULLBACK_LIMIT)
         meta = dict(edge_out.metadata)
         meta["order_kind"] = cfg.order_kind.value
-        meta["limit_pb_sl_frac"] = float(cfg.limit_pb_sl_frac)
-        meta["limit_exp_min"] = int(cfg.limit_exp_min)
+        meta["limit_pb_sl_frac"] = float(cfg.limit_pb_sl_frac) if is_lim else 0.0
+        meta["limit_exp_min"] = int(cfg.limit_exp_min) if is_lim else 0
 
         return EdgeOutput(
             name=edge_out.name,

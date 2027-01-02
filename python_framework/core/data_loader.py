@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt_mod
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -168,8 +169,14 @@ def load_tf_frame(sym: str, tf: str, data_dir: Path | None = None) -> pd.DataFra
     if not p.exists():
         raise FileNotFoundError(f"Missing {tf} data for {sym}: {p}")
     df = pd.read_csv(p)
-    df = df.rename(columns={"open": "o", "high": "h", "low": "l", "close": "c", "real_volume": "vol"})
-    if "vol" not in df.columns and "tick_volume" in df.columns:
+    df = df.rename(columns={"open": "o", "high": "h", "low": "l", "close": "c"})
+    if "real_volume" in df.columns and "tick_volume" in df.columns:
+        rv = df["real_volume"].to_numpy(dtype=np.float64)
+        tv = df["tick_volume"].to_numpy(dtype=np.float64)
+        df["vol"] = np.where(np.isfinite(rv) & (rv > 0.0), rv, tv)
+    elif "real_volume" in df.columns:
+        df["vol"] = df["real_volume"]
+    elif "tick_volume" in df.columns:
         df["vol"] = df["tick_volume"]
     dt = pd.to_datetime(df["time"], utc=True)
     sec_map = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
@@ -182,15 +189,33 @@ def load_tf_frame(sym: str, tf: str, data_dir: Path | None = None) -> pd.DataFra
 
 
 def load_m1(sym: str, pts_per_tick: float = 1.0, data_dir: Path | None = None, use_cache: bool = True) -> dict[str, np.ndarray]:
-    cache_dir = resolve_cache_dir()
-    cache_path = cache_dir / f"{sym}_m1.npz"
-    if use_cache and cache_path.exists():
-        z = np.load(cache_path)
-        return {k: z[k] for k in z.files}
-
     root = data_dir or resolve_data_dir()
     p = root / "continuous_backadjusted" / sym / "M1.csv"
-    if not p.exists():
+    src_resolved = str(p.resolve())
+    src_hash = hashlib.sha1(src_resolved.encode("utf-8")).hexdigest()[:10]
+    cache_dir = resolve_cache_dir()
+    cache_path = cache_dir / f"{sym}_{src_hash}_m1.npz"
+    p_stat = p.stat() if p.exists() else None
+
+    if use_cache and cache_path.exists():
+        try:
+            with np.load(cache_path) as z:
+                cache_valid = True
+                if p_stat is not None:
+                    has_meta = ("_meta_mtime_ns" in z.files) and ("_meta_size" in z.files)
+                    if has_meta:
+                        cache_valid = (
+                            int(z["_meta_mtime_ns"][0]) == int(p_stat.st_mtime_ns)
+                            and int(z["_meta_size"][0]) == int(p_stat.st_size)
+                        )
+                    else:
+                        cache_valid = cache_path.stat().st_mtime_ns >= p_stat.st_mtime_ns
+                if cache_valid:
+                    return {k: z[k] for k in z.files if not k.startswith("_meta_")}
+        except Exception:
+            pass
+
+    if p_stat is None:
         raise FileNotFoundError(f"Missing M1 data for {sym}: {p}")
     df = pd.read_csv(p, usecols=["time", "open", "high", "low", "close", "spread"])
     o = df["open"].to_numpy(dtype=np.float64)
@@ -226,7 +251,19 @@ def load_m1(sym: str, pts_per_tick: float = 1.0, data_dir: Path | None = None, u
     }
     if use_cache:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        np.savez(cache_path, **out)
+        tmp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp_path, "wb") as fh:
+                np.savez(
+                    fh,
+                    **out,
+                    _meta_mtime_ns=np.array([int(p_stat.st_mtime_ns)], dtype=np.int64),
+                    _meta_size=np.array([int(p_stat.st_size)], dtype=np.int64),
+                )
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
     return out
 
 

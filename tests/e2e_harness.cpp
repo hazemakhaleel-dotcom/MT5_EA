@@ -5608,6 +5608,175 @@ static void RunScenarios() {
                sb_hold_ok && sb_clear_ok && s6b_comp_ok && bad_sec_ok && bad_sl_ok,
                "E2E-118: Six-Block single/composite dispatch, invalid input checks & Soft Brake persistence");
     }
+
+    // 119. PR #15 review regressions: SoftBrake/UsdFxDir/SixBlock HHMM validation,
+    //      single-chart local exposure caps (coord_enable=false), and coordinator heartbeat throttling.
+    {
+        INP_StrategyId = STRAT_SIX_BLOCK;
+        INP_S6BEdgeId = S6B_EDGE_DONCHIAN;
+        INP_S6BSecondaryEdgeId = -1;
+        INP_StateSoftBrakeDDPct = 8.0;
+        INP_StateSoftBrakeResetPct = 8.0;
+        bool bad_sb_eq = !ValidateInputs();
+        INP_StateSoftBrakeResetPct = 9.0;
+        bool bad_sb_gt = !ValidateInputs();
+        INP_StateSoftBrakeResetPct = 4.0;
+        INP_PortfolioUsdFxDir = 2;
+        bool bad_fx_dir = !ValidateInputs();
+        INP_PortfolioUsdFxDir = 0;
+        INP_S6BMinRelVol = -0.1;
+        bool bad_rv = !ValidateInputs();
+        INP_S6BMinRelVol = 1.2;
+        INP_S6BSessionStartHM = 2599;
+        bool bad_hm1 = !ValidateInputs();
+        INP_S6BSessionStartHM = 100;
+        INP_S6BSessionEndHM = 2401;
+        bool bad_hm2 = !ValidateInputs();
+        INP_S6BSessionEndHM = 1400;
+        INP_S6BCLVThreshold = 1.5;
+        bool bad_clv = !ValidateInputs();
+        INP_S6BCLVThreshold = 0.2;
+        INP_S6BTOMShortInWD = 0;
+        bool bad_tom = !ValidateInputs();
+        INP_S6BTOMShortInWD = 1;
+        bool val_ok = (bad_sb_eq && bad_sb_gt && bad_fx_dir && bad_rv && bad_hm1 && bad_hm2 && bad_clv && bad_tom && ValidateInputs());
+
+        // Coordinator heartbeat throttling via spy IAccountCoordinator
+        struct CCoordSpy119 : public IAccountCoordinator {
+            int pub_calls = 0;
+            double last_margin = 0.0;
+            int last_fx = 0;
+            bool PublishSlot(const string account_id, const CoordExposure &slot) override {
+                pub_calls++; last_margin = slot.margin_usd; last_fx = slot.usd_fx_dir; return true;
+            }
+            bool RemoveSlot(const string account_id, const string slot_key) override { return true; }
+            bool ReadAccountTotals(const string account_id, const string exclude_slot_key,
+                                   const datetime now, const int ttl_sec, CoordTotals &out_totals) override {
+                out_totals.Reset(); return true;
+            }
+        };
+        ResetEnv("M6E", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.0001;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 12.0;
+        g_env().margin_per_lot = 231.0;
+        g_env().equity = 15000.0; g_env().balance = 15000.0; g_env().margin_free = 15000.0;
+        g_env().bid = 1.1000; g_env().ask = 1.1001;
+        CCoordSpy119 spy;
+        Coord_Set(&spy);
+        INP_KernelSymbol = "M6E"; INP_KernelTimeframe = PERIOD_D1;
+        INP_KernelPersistState = false; INP_KernelUseTimer = false; INP_KernelStartPaused = false;
+        INP_PortfolioCoordEnable = true; INP_PortfolioCoordTTLSec = 120;
+        INP_PortfolioSector = SEC_FX; INP_PortfolioUsdFxDir = 1;
+        KernelConfig k119; BuildKernelConfig(k119);
+        Signals_ClearAll();
+        Kernel_Init(k119);
+        datetime t_hb = g_env().server_time;
+        MockOrd po119; po119.ticket = 11901; po119.symbol = "M6E"; po119.type = ORDER_TYPE_BUY_LIMIT;
+        po119.volume = 2.0; po119.price_open = 1.0900; po119.sl = 1.0800; po119.magic = 900001;
+        g_env().orders.push_back(po119);
+        ReconcileReport rep119; Exec_Reconcile(rep119);
+        Kernel_RefreshCoordinatorHeartbeat("M6E", t_hb);
+        int c1 = spy.pub_calls; double m1 = spy.last_margin; int fx1 = spy.last_fx;
+        Kernel_RefreshCoordinatorHeartbeat("M6E", t_hb + 2);
+        int c2 = spy.pub_calls;
+        Kernel_RefreshCoordinatorHeartbeat("M6E", t_hb + 35); // > max(5, 120/4)=30
+        int c3 = spy.pub_calls;
+        Kernel_RefreshCoordinatorHeartbeat("M6E", t_hb + 36, true);
+        int c4 = spy.pub_calls;
+        bool hb_ok = (c1 == 1 && c2 == 1 && c3 == 2 && c4 == 3 &&
+                      MathAbs(m1 - 462.0) < 1e-6 && fx1 == 1);
+        Kernel_Deinit(0);
+        Coord_Clear();
+
+        // Single-chart (coord_enable=false) local FX & margin caps block new signal via RuntimeKernel
+        ResetEnv("M6E", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 1;
+        g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.0001;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 12.0;
+        g_env().margin_per_lot = 2500.0;
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().margin_free = 10000.0;
+        g_env().bid = 1.1000; g_env().ask = 1.1001;
+        g_env().bars.clear();
+        datetime bt119 = g_env().server_time;
+        for (int i = 0; i < 10; ++i) {
+            MqlRates r; r.time = bt119 - i * 86400; r.open = 1.1000; r.high = 1.1010; r.low = 1.0990; r.close = 1.1000; r.tick_volume = 100; r.real_volume = 100; r.spread = 1;
+            g_env().bars.push_back(r);
+        }
+        struct CLongOnce119 : public IEntrySignalBlock {
+            string Name() override { return "LONG_ONCE_119"; }
+            int RequiredBars() override { return 5; }
+            void Reset() override {}
+            bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &mkt, const MqlArray<Bar> &b, EntrySignal &out) override {
+                out.Reset(); out.symbol = s; out.strategy_tag = "LONG_ONCE_119"; out.side = ES_Long; out.order_kind = OK_Market;
+                out.entry_price = mkt.ask; out.sl_price = mkt.ask - 0.0080; out.strength_0_100 = 80; return true;
+            }
+        };
+        CLongOnce119 sig119;
+        MockPos ex119; ex119.ticket = 11910; ex119.position_id = 11910; ex119.symbol = "M6E";
+        ex119.type = POSITION_TYPE_BUY; ex119.volume = 2.0; ex119.open_price = 1.1000; ex119.sl = 1.0920;
+        ex119.magic = 900001; // 2 * $100 = $200 risk, 2 * $2500 = $5000 margin (50% of $10k)
+        g_env().positions.push_back(ex119);
+        INP_StrategyId = STRAT_SIX_BLOCK;
+        INP_KernelSymbol = "M6E"; INP_KernelTimeframe = PERIOD_D1; INP_KernelStartPaused = false;
+        INP_PortfolioCoordEnable = false; INP_PortfolioMaxConcurrent = 5; INP_PortfolioMaxPerSymbol = 5;
+        INP_PortfolioMaxOpenRiskPct = 12.0; INP_PortfolioMaxTotalMarginPct = 50.0;
+        INP_PortfolioSector = SEC_FX; INP_PortfolioUsdFxDir = 1; INP_PortfolioMaxUsdFxRiskPct = 4.0;
+        INP_PortfolioClampToFit = false; INP_RiskSizingMode = SM_ThreeZone;
+        INP_RiskPerTradePct = 2.25; INP_RiskMaxSingleTradePct = 6.0; INP_RiskQuietFloorUSD = 50.0;
+        INP_RiskRequireIntVol = true; INP_MinRiskReward = 0.0; INP_RiskMinStopPts = 0.0;
+        INP_RiskRoundTurnCost = 1.50; INP_ExecMaxSpreadPts = 10.0;
+        BuildKernelConfig(k119);
+        Signals_ClearAll();
+        Signals_RegisterEntry(GetPointer(sig119));
+        Kernel_Init(k119);
+        int sends_before119 = g_env().send_calls;
+        Kernel_Tick();
+        bool local_cap_ok = (g_env().send_calls == sends_before119 && g_env().positions.size() == 1);
+        Kernel_Deinit(0);
+        Signals_ClearAll();
+
+        // Restore ALL modified globals back to exact v4.5 defaults
+        INP_StrategyId                 = STRAT_EMA_CROSS;
+        INP_S6BEdgeId                  = S6B_EDGE_DONCHIAN;
+        INP_S6BSecondaryEdgeId         = -1;
+        INP_S6BMinRelVol               = 1.2;
+        INP_S6BSessionStartHM          = 100;
+        INP_S6BSessionEndHM            = 1400;
+        INP_S6BCLVThreshold            = 0.2;
+        INP_S6BTOMShortInWD            = 1;
+        INP_KernelSymbol               = "";
+        INP_KernelTimeframe            = PERIOD_CURRENT;
+        INP_KernelUseTimer             = true;
+        INP_KernelPersistState         = true;
+        INP_KernelStartPaused          = true;
+        INP_StateSoftBrakeDDPct        = 0.0;
+        INP_StateSoftBrakeResetPct     = 4.0;
+        INP_RiskPerTradePct            = 0.5;
+        INP_MinRiskReward              = 1.5;
+        INP_RiskMinStopPts             = 10.0;
+        INP_RiskRequireIntVol          = false;
+        INP_RiskRoundTurnCost          = 0.0;
+        INP_RiskSizingMode             = SM_Floor;
+        INP_RiskMaxSingleTradePct      = 0.0;
+        INP_RiskQuietFloorUSD          = 0.0;
+        INP_PortfolioMaxConcurrent     = 1;
+        INP_PortfolioMaxPerSymbol      = 1;
+        INP_PortfolioMaxOpenRiskPct    = 2.0;
+        INP_PortfolioSector            = SEC_Other;
+        INP_PortfolioUsdFxDir          = 0;
+        INP_PortfolioClampToFit        = false;
+        INP_PortfolioMaxTotalMarginPct = 0.0;
+        INP_PortfolioMaxUsdFxRiskPct   = 0.0;
+        INP_PortfolioCoordEnable       = false;
+        INP_PortfolioCoordTTLSec       = 120;
+        INP_ExecMaxSpreadPts           = 30.0;
+        g_env().is_tester              = 1;
+
+        ECheck(val_ok && hb_ok && local_cap_ok,
+               "E2E-119: Validation hardening, coordinator heartbeat throttle & single-chart local caps");
+    }
 }
 
 

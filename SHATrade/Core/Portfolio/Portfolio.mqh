@@ -201,16 +201,29 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
 
    const int    total_existing = ArraySize(existing) + ArraySize(pending);
    const int    base_open      = MathMax(ps.open_positions, total_existing);
-   if(!TSB::IsFinite(ps.max_total_open_risk_pct) || ps.max_total_open_risk_pct < 0.0)
+   if(!TSB::IsFinite(ps.max_total_open_risk_pct) || ps.max_total_open_risk_pct < 0.0 ||
+      !TSB::IsFinite(ps.max_total_margin_pct) || ps.max_total_margin_pct < 0.0 ||
+      !TSB::IsFinite(ps.max_single_trade_risk_pct) || ps.max_single_trade_risk_pct < 0.0 ||
+      !TSB::IsFinite(ps.max_usd_fx_risk_pct) || ps.max_usd_fx_risk_pct < 0.0 ||
+      !TSB::IsFinite(ps.max_ag_risk_pct) || ps.max_ag_risk_pct < 0.0)
      {
       Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=RISK_CAP_NON_FINITE", n, n));
       return(0);
      }
-   const bool   risk_cap_on    = (ps.max_total_open_risk_pct > 0.0);
+   const bool risk_cap_on   = (ps.max_total_open_risk_pct > 0.0);
+   const bool any_eq_cap_on = (risk_cap_on ||
+                               ps.max_total_margin_pct > 0.0 ||
+                               ps.max_single_trade_risk_pct > 0.0 ||
+                               ps.max_usd_fx_risk_pct > 0.0 ||
+                               ps.max_ag_risk_pct > 0.0);
+   if(any_eq_cap_on && (!TSB::IsFinite(ps.account_equity) || ps.account_equity <= 0.0))
+     {
+      Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=NO_EQUITY_FOR_RISK_CAP", n, n));
+      return(0);
+     }
    if(risk_cap_on)
      {
-      if(!TSB::IsFinite(ps.account_equity) || ps.account_equity <= 0.0 ||
-         !TSB::IsFinite(ps.open_risk_amount) || ps.open_risk_amount < 0.0)
+      if(!TSB::IsFinite(ps.open_risk_amount) || ps.open_risk_amount < 0.0)
         {
          Kernel_Log("PORT_APPROVE", StringFormat("total=%d selected=0 pruned=%d reason=NO_EQUITY_FOR_RISK_CAP", n, n));
          return(0);
@@ -326,17 +339,17 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
         }
 
+      const double rpl     = (cand.sizing.risk_per_lot > 0.0
+                              ? cand.sizing.risk_per_lot
+                              : (cand.sizing.lots > 0.0 ? cand.sizing.risk_amount / cand.sizing.lots : 0.0));
+      const double umg     = MathMax(0.0, cand.sizing.unit_margin_usd);
+      const int    fx_sign = (ps.usd_fx_dir != 0
+                              ? (cand.sig.side == ES_Long ? ps.usd_fx_dir : -ps.usd_fx_dir)
+                              : 0);
       if(ps.clamp_to_fit)
         {
-         const double step    = (ps.lot_step > 0.0 ? ps.lot_step : 1.0);
-         const double min_l   = (ps.min_lot > 0.0 ? ps.min_lot : step);
-         const double rpl     = (cand.sizing.risk_per_lot > 0.0
-                                 ? cand.sizing.risk_per_lot
-                                 : (cand.sizing.lots > 0.0 ? cand.sizing.risk_amount / cand.sizing.lots : 0.0));
-         const double umg     = MathMax(0.0, cand.sizing.unit_margin_usd);
-         const int    fx_sign = (ps.usd_fx_dir != 0
-                                 ? (cand.sig.side == ES_Long ? ps.usd_fx_dir : -ps.usd_fx_dir)
-                                 : 0);
+         const double step  = (ps.lot_step > 0.0 ? ps.lot_step : 1.0);
+         const double min_l = (ps.min_lot > 0.0 ? ps.min_lot : step);
          double q = cand.sizing.lots;
          while(q + 1e-12 >= min_l)
            {
@@ -360,25 +373,37 @@ inline int Portfolio_SelectIntents(const OrderIntent &intents[],
            }
          cand.sizing.lots        = NormalizeDouble(q, TSB::StepDigits(step));
          cand.sizing.risk_amount = cand.sizing.lots * rpl;
-         running_margin         += cand.sizing.lots * umg;
-         if(fx_sign > 0) running_fx_long += cand.sizing.risk_amount;
-         else if(fx_sign < 0) running_fx_short += cand.sizing.risk_amount;
-         if(ps.sector == SEC_Grains)
-           {
-            running_ag_risk += cand.sizing.risk_amount;
-            running_ag_cnt++;
-           }
         }
-      else if(risk_cap_on)
+      else
         {
-         if((running_risk + cand.sizing.risk_amount) > (max_risk_usd + 1e-6))
+         const double q_rk = cand.sizing.risk_amount;
+         const double q_mg = cand.sizing.lots * umg;
+         bool ok_fit = true;
+         if(max_single_usd > 0.0 && q_rk > max_single_usd + 1e-9) ok_fit = false;
+         if(ok_fit && max_margin_usd > 0.0 && umg > 0.0 && (running_margin + q_mg) > max_margin_usd + 1e-9) ok_fit = false;
+         if(ok_fit && risk_cap_on && (running_risk + q_rk) > max_risk_usd + 1e-6) ok_fit = false;
+         if(ok_fit && fx_sign > 0 && max_fx_usd > 0.0 && (running_fx_long + q_rk) > max_fx_usd + 1e-9) ok_fit = false;
+         if(ok_fit && fx_sign < 0 && max_fx_usd > 0.0 && (running_fx_short + q_rk) > max_fx_usd + 1e-9) ok_fit = false;
+         if(ok_fit && ps.sector == SEC_Grains && max_ag_usd > 0.0 && (running_ag_risk + q_rk) > max_ag_usd + 1e-9) ok_fit = false;
+         if(!ok_fit)
            {
             pruned_count++;
             continue;
            }
         }
 
-      running_risk += MathMax(0.0, cand.sizing.risk_amount);
+      const double acc_risk = MathMax(0.0, cand.sizing.risk_amount);
+      running_risk   += acc_risk;
+      running_margin += cand.sizing.lots * umg;
+      if(fx_sign > 0)
+         running_fx_long += acc_risk;
+      else if(fx_sign < 0)
+         running_fx_short += acc_risk;
+      if(ps.sector == SEC_Grains)
+        {
+         running_ag_risk += acc_risk;
+         running_ag_cnt++;
+        }
       approved[approved_count] = cand;
       approved_count++;
      }

@@ -4,9 +4,11 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
+from ..core.data_loader import EPOCH_UTC
 from ..core.parity_sim import SimParams, run_m1_parity_sim
-from .contracts import BaseExitEngine, EdgeOutput, ExitConfig, SymbolProfile
+from .contracts import BaseExitEngine, EdgeOutput, ExitConfig, OrderKind, SymbolProfile
 
 
 class StandardExitEngine(BaseExitEngine):
@@ -27,6 +29,7 @@ class StandardExitEngine(BaseExitEngine):
         tf_open_ts = df["open_ts"].to_numpy(dtype=np.int64)
         tf_year = df["year"].to_numpy(dtype=np.int32)
         m1_flat = m1.get("m1_flat_ct") if exit_cfg.use_m1_ct_flatten else None
+        is_lim = (triggered.metadata.get("order_kind", OrderKind.MARKET.value) == OrderKind.PULLBACK_LIMIT.value)
 
         params = SimParams(
             dpp=float(profile.dpp_eff),
@@ -55,8 +58,8 @@ class StandardExitEngine(BaseExitEngine):
             stagn_bars=int(exit_cfg.stagn_bars),
             stagn_min_r=float(exit_cfg.stagn_min_r),
             fri_flatten_hm=int(exit_cfg.fri_flatten_hm),
-            limit_pb_sl_frac=float(triggered.metadata.get("limit_pb_sl_frac", 0.0)),
-            limit_exp_min=int(triggered.metadata.get("limit_exp_min", 0)),
+            limit_pb_sl_frac=float(triggered.metadata.get("limit_pb_sl_frac", 0.0)) if is_lim else 0.0,
+            limit_exp_min=int(triggered.metadata.get("limit_exp_min", 0)) if is_lim else 0,
             partial_tp_r=0.0,
             partial_frac=0.0,
             partial_be=0,
@@ -83,11 +86,35 @@ class StandardExitEngine(BaseExitEngine):
             return_trades=return_trades,
         )
         if return_trades:
+            hv_ts = None
+            hv_flag = None
+            has_close_time = "close_time" in df.columns
+            if "d1_atr" in df.columns and "d1_atr_ma50" in df.columns:
+                a_col = df["d1_atr"].to_numpy(dtype=np.float64)
+                m_col = df["d1_atr_ma50"].to_numpy(dtype=np.float64)
+                hv_flag = np.isfinite(a_col) & np.isfinite(m_col) & (m_col > 0.0) & (a_col > 1.5 * m_col)
+            elif "atr" in df.columns and "atr_ma50" in df.columns:
+                a_col = df["atr"].to_numpy(dtype=np.float64)
+                m_col = df["atr_ma50"].to_numpy(dtype=np.float64)
+                hv_flag = np.isfinite(a_col) & np.isfinite(m_col) & (m_col > 0.0) & (a_col > 1.5 * m_col)
+            if hv_flag is not None and len(df) > 0:
+                if has_close_time:
+                    hv_ts = ((df["close_time"] - EPOCH_UTC) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
+                else:
+                    hv_ts = tf_open_ts
             for t in res["trades_log"]:
+                is_hv = False
+                if hv_ts is not None and hv_flag is not None:
+                    ets = int(t["entry_ts"])
+                    side = "right" if has_close_time else "left"
+                    idx = int(np.searchsorted(hv_ts, ets, side=side)) - 1
+                    if 0 <= idx < len(hv_flag):
+                        is_hv = bool(hv_flag[idx])
                 t["symbol"] = profile.symbol
                 t["label"] = profile.label
                 t["sector"] = profile.sector.value
                 t["sub_edge"] = triggered.name
                 t["cfg_id"] = triggered.metadata.get("cfg_id", triggered.name)
                 t["is_dflat_cfg"] = 1 if profile.is_day_flat else 0
+                t["high_vol"] = is_hv
         return res

@@ -91,9 +91,15 @@ public:
       if(profile.use_anchor_fetch && profile.anchor_tf != tf)
         {
          Bar anchor_bars[];
-         const int need = MathMax(profile.anchor_sma_period + 10, 120);
-         if(Market_GetBars(symbol, profile.anchor_tf, need, anchor_bars) && ArraySize(anchor_bars) >= 66)
-            return(EvaluateBars(anchor_bars, bars, profile, out_weather));
+         const int min_need = MathMax(profile.anchor_sma_period + 1, 66);
+         const int req_bars = MathMax(profile.anchor_sma_period + 10, 160);
+         if(!Market_GetBars(symbol, profile.anchor_tf, req_bars, anchor_bars) ||
+            ArraySize(anchor_bars) < min_need)
+           {
+            out_weather.Reset();
+            return(false);
+           }
+         return(EvaluateBars(anchor_bars, bars, profile, out_weather));
         }
       return(EvaluateBars(bars, bars, profile, out_weather));
      }

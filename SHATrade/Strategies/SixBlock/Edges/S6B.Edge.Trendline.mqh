@@ -11,12 +11,40 @@
 
 class CS6BEdgeTrendline : public IS6BEdge
   {
+private:
+   string   m_cached_sym;
+   bool     m_cached_use_h4;
+   datetime m_cached_bar_time;
+   double   m_cached_bb;
+   bool     m_cached_valid;
+   bool     m_cached_ok;
+   double   m_cached_sup;
+   double   m_cached_res;
+   double   m_cached_h4_c;
+   double   m_cached_h4_atr;
+   double   m_cached_h4_sma;
+
+   void ClearCache()
+     {
+      m_cached_sym      = "";
+      m_cached_use_h4   = false;
+      m_cached_bar_time = 0;
+      m_cached_bb       = 0.0;
+      m_cached_valid    = false;
+      m_cached_ok       = false;
+      m_cached_sup      = 0.0;
+      m_cached_res      = 0.0;
+      m_cached_h4_c     = 0.0;
+      m_cached_h4_atr   = 0.0;
+      m_cached_h4_sma   = 0.0;
+     }
+
 public:
-   CS6BEdgeTrendline() {}
+   CS6BEdgeTrendline() { ClearCache(); }
 
    string         Name()        { return("A_TL_H4H1_B"); }
    int            RequiredBars(){ return(180); }
-   void           Reset()       {}
+   void           Reset()       { ClearCache(); }
    S6BWeatherMode WeatherMode() { return(S6B_WM_HURRICANE_ONLY); }
 
    bool EvaluateSetup(const string symbol,
@@ -33,8 +61,7 @@ public:
 
       int y = 0, m = 0, d = 0, dow = 0, hm = 0;
       S6B_ToLocalParts(bars[1].time, profile.tz_offset_min, y, m, d, dow, hm);
-      if(profile.session_start_hm < profile.session_end_hm &&
-         (hm < profile.session_start_hm || hm >= profile.session_end_hm))
+      if(!S6B_InSessionHM(hm, profile.session_start_hm, profile.session_end_hm))
          return(false);
 
       const double rv = S6B_CalcRelVol(bars, 20, 1);
@@ -42,21 +69,94 @@ public:
          return(false);
 
       double sup_next = 0.0, res_next = 0.0, h4_c = 0.0, h4_atr = 0.0, h4_sma = 0.0;
-      if(profile.use_anchor_fetch && tf != TF_H4)
+      const bool use_h4 = (profile.use_anchor_fetch && tf != TF_H4);
+      if(use_h4)
         {
-         Bar h4_bars[];
-         if(!Market_GetBars(symbol, TF_H4, 220, h4_bars) || ArraySize(h4_bars) < 60)
-            return(false);
-         if(!S6B_CalcCausalTrendlines(h4_bars, 1, 200, 2, 2, 5, 150, 0.25, profile.break_buf_atr, sup_next, res_next))
-            return(false);
-         h4_c   = h4_bars[1].close;
-         h4_atr = TSB::CalcATR(h4_bars, 14, 1);
-         h4_sma = S6B_CalcSMA(h4_bars, 200, 1);
+         const datetime h4_t1 = Market_BarTime(symbol, TF_H4, 1);
+         if(h4_t1 > 0 && m_cached_valid && m_cached_use_h4 &&
+            m_cached_sym == symbol && m_cached_bar_time == h4_t1 &&
+            MathAbs(profile.break_buf_atr - m_cached_bb) <= 1e-12)
+           {
+            if(!m_cached_ok)
+               return(false);
+            sup_next = m_cached_sup;
+            res_next = m_cached_res;
+            h4_c     = m_cached_h4_c;
+            h4_atr   = m_cached_h4_atr;
+            h4_sma   = m_cached_h4_sma;
+           }
+         else
+           {
+            Bar h4_bars[];
+            if(!Market_GetBars(symbol, TF_H4, 220, h4_bars) || ArraySize(h4_bars) < 60)
+               return(false);
+            const datetime key_t = h4_bars[1].time;
+            if(key_t > 0 && m_cached_valid && m_cached_use_h4 &&
+               m_cached_sym == symbol && m_cached_bar_time == key_t &&
+               MathAbs(profile.break_buf_atr - m_cached_bb) <= 1e-12)
+              {
+               if(!m_cached_ok)
+                  return(false);
+               sup_next = m_cached_sup;
+               res_next = m_cached_res;
+               h4_c     = m_cached_h4_c;
+               h4_atr   = m_cached_h4_atr;
+               h4_sma   = m_cached_h4_sma;
+              }
+            else
+              {
+               const bool ok = S6B_CalcCausalTrendlines(h4_bars, 1, 200, 2, 2, 5, 150, 0.25, profile.break_buf_atr, sup_next, res_next);
+               h4_c   = h4_bars[1].close;
+               h4_atr = TSB::CalcATR(h4_bars, 14, 1);
+               h4_sma = S6B_CalcSMA(h4_bars, 200, 1);
+               if(key_t > 0 && (ok || ArraySize(h4_bars) >= 200))
+                 {
+                  m_cached_sym      = symbol;
+                  m_cached_use_h4   = true;
+                  m_cached_bar_time = key_t;
+                  m_cached_bb       = profile.break_buf_atr;
+                  m_cached_valid    = true;
+                  m_cached_ok       = ok;
+                  m_cached_sup      = sup_next;
+                  m_cached_res      = res_next;
+                  m_cached_h4_c     = h4_c;
+                  m_cached_h4_atr   = h4_atr;
+                  m_cached_h4_sma   = h4_sma;
+                 }
+               if(!ok)
+                  return(false);
+              }
+           }
         }
       else
         {
-         if(!S6B_CalcCausalTrendlines(bars, 2, 180, 2, 2, 5, 150, 0.25, profile.break_buf_atr, sup_next, res_next))
-            return(false);
+         const datetime key_t = bars[2].time;
+         if(key_t > 0 && m_cached_valid && !m_cached_use_h4 &&
+            m_cached_sym == symbol && m_cached_bar_time == key_t &&
+            MathAbs(profile.break_buf_atr - m_cached_bb) <= 1e-12)
+           {
+            if(!m_cached_ok)
+               return(false);
+            sup_next = m_cached_sup;
+            res_next = m_cached_res;
+           }
+         else
+           {
+            const bool ok = S6B_CalcCausalTrendlines(bars, 2, 180, 2, 2, 5, 150, 0.25, profile.break_buf_atr, sup_next, res_next);
+            if(key_t > 0 && (ok || ArraySize(bars) >= 182))
+              {
+               m_cached_sym      = symbol;
+               m_cached_use_h4   = false;
+               m_cached_bar_time = key_t;
+               m_cached_bb       = profile.break_buf_atr;
+               m_cached_valid    = true;
+               m_cached_ok       = ok;
+               m_cached_sup      = sup_next;
+               m_cached_res      = res_next;
+              }
+            if(!ok)
+               return(false);
+           }
          h4_c   = bars[1].close;
          h4_atr = TSB::CalcATR(bars, 14, 1);
          const int sma_p = (ArraySize(bars) - 2 < 200 ? ArraySize(bars) - 2 : 200);

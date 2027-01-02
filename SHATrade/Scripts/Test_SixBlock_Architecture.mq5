@@ -100,6 +100,20 @@ public:
      }
   };
 
+class CFailD1BarsAdapter : public CPlatformAdapterDecorator
+  {
+public:
+   int CopyBars(const string symbol, const Timeframe tf, const int count, Bar &bars[])
+     {
+      if(tf == TF_D1)
+        {
+         ArrayResize(bars, 0);
+         return(-1);
+        }
+      return(CPlatformAdapterDecorator::CopyBars(symbol, tf, count, bars));
+     }
+  };
+
 void FillSyntheticTrendBars(Bar &bars[], const int n, const bool up)
   {
    ArrayResize(bars, n);
@@ -339,6 +353,151 @@ void OnStart()
    OrderIntent app[];
    const int acnt = Portfolio_SelectIntents(intents, ps, ex_p, pd_o, app);
    Check(acnt == 1 && MathAbs(app[0].sizing.lots - 1.0) < 1e-6, "Portfolio clamp-to-fit steps 4 -> 1 under USD FX cap");
+
+   // 10. PR #15 review regressions
+   // 10a. Portfolio clamp_to_fit=false enforces all 5 caps and updates running totals across intents
+   PortfolioState ps_nc;
+   ps_nc.Reset();
+   ps_nc.account_equity = 15000.0;
+   ps_nc.max_concurrent = 5;
+   ps_nc.max_per_symbol = 5;
+   ps_nc.clamp_to_fit = false;
+   ps_nc.sector = SEC_FX;
+   ps_nc.usd_fx_dir = 1;
+   ps_nc.max_total_open_risk_pct = 12.0;
+   ps_nc.max_usd_fx_risk_pct = 4.0;   // $600 cap
+   ps_nc.max_single_trade_risk_pct = 6.0;
+   ps_nc.max_total_margin_pct = 50.0; // $7500 cap
+   OrderIntent nc_in[2];
+   nc_in[0].sig = rsig; nc_in[0].sizing = z3; nc_in[0].sizing.lots = 4.0; nc_in[0].sizing.risk_per_lot = 90.0; nc_in[0].sizing.risk_amount = 360.0; nc_in[0].sizing.unit_margin_usd = 231.0; nc_in[0].magic = 922000;
+   nc_in[1].sig = rsig; nc_in[1].sizing = z3; nc_in[1].sizing.lots = 4.0; nc_in[1].sizing.risk_per_lot = 90.0; nc_in[1].sizing.risk_amount = 360.0; nc_in[1].sizing.unit_margin_usd = 231.0; nc_in[1].magic = 922001;
+   OrderIntent nc_out[];
+   const int nc_cnt = Portfolio_SelectIntents(nc_in, ps_nc, ex_p, pd_o, nc_out);
+   Check(nc_cnt == 1, "Portfolio clamp_to_fit=false enforces USD FX cap across sequential intents");
+
+   ps_nc.max_usd_fx_risk_pct = 0.0;
+   ps_nc.max_total_margin_pct = 10.0; // $1500 cap
+   ps_nc.coord_margin_usd = 1000.0;
+   nc_in[0].sizing.lots = 3.0; nc_in[0].sizing.unit_margin_usd = 231.0; // 1000 + 693 > 1500 -> reject
+   Check(Portfolio_SelectIntents(nc_in, ps_nc, ex_p, pd_o, nc_out) == 0,
+         "Portfolio clamp_to_fit=false rejects intent breaching total margin cap");
+
+   // 10b. Risk_BuildOrderWithMeta rejects invalid negative/out-of-range ThreeZone parameters
+   RiskContext rc_bad = rc;
+   rc_bad.max_single_trade_risk_pct = -1.0;
+   Check(Risk_BuildOrderWithMeta(rc_bad, rsig, sm).ret.code == RC_SKIPPED,
+         "Risk rejects negative max_single_trade_risk_pct");
+   rc_bad = rc;
+   rc_bad.quiet_bar_risk_floor_usd = -10.0;
+   Check(Risk_BuildOrderWithMeta(rc_bad, rsig, sm).ret.code == RC_SKIPPED,
+         "Risk rejects negative quiet_bar_risk_floor_usd");
+   rc_bad = rc;
+   rc_bad.max_pos_margin_pct = 101.0;
+   Check(Risk_BuildOrderWithMeta(rc_bad, rsig, sm).ret.code == RC_SKIPPED,
+         "Risk rejects max_pos_margin_pct > 100");
+
+   // 10c. CCompositeStrategy anti-clobbering & post-restart EXIT_ANY fallback
+   CCompositeStrategy comp_ac;
+   comp_ac.Configure("AC_COMP", AGG_PRIORITY, EXIT_ACTIVE_CHILD);
+   comp_ac.AddChild(GetPointer(swapped)); // Exit always returns MOCK_CUSTOM_EXIT
+   comp_ac.AddChild(GetPointer(s6b_don));
+   IEntrySignalBlock *ce_ac = comp_ac.EntryBlock();
+   IExitSignalBlock  *cx_ac = comp_ac.ExitBlock();
+   EntrySignal ac_sig;
+   ce_ac.Evaluate("TUA", TF_D1, mkt, bars, ac_sig); // sets active_child=0
+   PositionInfo pos_ac;
+   pos_ac.position_id = 777;
+   ExitAdvice ac_adv;
+   bool ac_bind_ok = (cx_ac.Evaluate(pos_ac, TF_D1, mkt, bars, ac_adv) && comp_ac.BoundChild() == 0);
+   comp_ac.SetActiveChild(1); // simulate rival rejected entry overwriting m_active_child
+   bool ac_no_clobber = (cx_ac.Evaluate(pos_ac, TF_D1, mkt, bars, ac_adv) && ac_adv.strategy_tag == "MOCK_CUSTOM_EXIT");
+   comp_ac.ClearChildren();
+   comp_ac.AddChild(GetPointer(s6b_don));
+   comp_ac.AddChild(GetPointer(swapped)); // Reset leaves active_child=-1, bound_child=-1
+   bool ac_restart_fb = (comp_ac.ActiveChild() == -1 &&
+                         cx_ac.Evaluate(pos_ac, TF_D1, mkt, bars, ac_adv) &&
+                         ac_adv.strategy_tag == "MOCK_CUSTOM_EXIT");
+   Check(ac_bind_ok && ac_no_clobber && ac_restart_fb,
+         "CCompositeStrategy prevents clobbering and falls back to EXIT_ANY on restart");
+
+   // 10d. S6B.Weather fails closed when anchor TF fetch fails/lacks bars
+   S6BProfile w_prof = prof;
+   w_prof.use_anchor_fetch = true;
+   w_prof.anchor_tf = TF_D1;
+   S6BWeatherInfo wi_fail;
+   IPlatformAdapter *orig_ad = g_platform_adapter;
+   CFailD1BarsAdapter fail_d1_ad;
+   fail_d1_ad.SetInner(orig_ad);
+   Platform_SetAdapter(GetPointer(fail_d1_ad));
+   Market_ClearCache();
+   const bool w_fail_closed = !wdef.Classify("__MISSING_ANCHOR_SYM__", TF_H1, mkt, bars, w_prof, wi_fail);
+   Platform_SetAdapter(orig_ad);
+   Market_ClearCache();
+   Check(w_fail_closed, "S6B.Weather fails closed when anchor TF fetch fails");
+
+   // 10e. S6B.Edge.RTHOpen synthesizes 08:30-09:30 CT opening bar on TF_M30
+   Bar m30_bars[];
+   const int rth_days = 10;
+   const int bars_per_day = 10; // 08:30..13:00 CT in 30m steps
+   const int tot_m30 = 1 + 2 + (rth_days - 1) * bars_per_day;
+   ArrayResize(m30_bars, tot_m30);
+   // Use UTC timestamps shifted by -360 min (CST = UTC-6): 08:30 CST = 14:30 UTC
+   const datetime d0_open_utc = (datetime)1704205800; // 2024-01-02 14:30 UTC (08:30 CST)
+   int pos_i = 0;
+   m30_bars[pos_i].time = d0_open_utc + (datetime)((long)(rth_days - 1) * 86400 + 3600);
+   m30_bars[pos_i].open = 304.0; m30_bars[pos_i].high = 304.2; m30_bars[pos_i].low = 303.8; m30_bars[pos_i].close = 304.0;
+   pos_i++;
+   // bars[1] = 09:00-09:30 CST, bars[2] = 08:30-09:00 CST (impulse = +4.0 vs ATR ~1.0)
+   m30_bars[pos_i].time = d0_open_utc + (datetime)((long)(rth_days - 1) * 86400 + 1800);
+   m30_bars[pos_i].open = 302.0; m30_bars[pos_i].high = 304.2; m30_bars[pos_i].low = 301.8; m30_bars[pos_i].close = 304.0;
+   pos_i++;
+   m30_bars[pos_i].time = d0_open_utc + (datetime)((long)(rth_days - 1) * 86400);
+   m30_bars[pos_i].open = 300.0; m30_bars[pos_i].high = 302.2; m30_bars[pos_i].low = 299.9; m30_bars[pos_i].close = 302.0;
+   pos_i++;
+   for(int d = rth_days - 2; d >= 0; --d)
+     {
+      for(int b = bars_per_day - 1; b >= 0; --b)
+        {
+         m30_bars[pos_i].time   = d0_open_utc + (datetime)((long)d * 86400 + (long)b * 1800);
+         m30_bars[pos_i].open   = 300.0;
+         m30_bars[pos_i].high   = 300.5;
+         m30_bars[pos_i].low    = 299.5;
+         m30_bars[pos_i].close  = 300.1;
+         m30_bars[pos_i].volume = 500;
+         pos_i++;
+        }
+     }
+   S6BProfile rth_prof;
+   rth_prof.Reset();
+   rth_prof.tz_offset_min    = -360;
+   rth_prof.session_start_hm = 830;
+   rth_prof.rth_impulse_k    = 1.0;
+   rth_prof.sl_atr_mult      = 1.5;
+   CS6BEdgeRTHOpen rth_edge;
+   S6BSetup rth_setup;
+   Check(rth_edge.EvaluateSetup("ZME", TF_M30, mkt, m30_bars, rth_prof, wi, rth_setup) &&
+         rth_setup.valid && rth_setup.side == ES_Long && rth_setup.sl_dist > 0.0,
+         "S6B.Edge.RTHOpen synthesizes 08:30-09:30 CT opening bar on TF_M30");
+
+   // 10f. CalendarTOM 7-bar safety cap & S6B_InSessionHM overnight wrap-around
+   Bar tom_hold[];
+   ArrayResize(tom_hold, 10);
+   // bars[1] = 2024-01-19 (mid-month Friday -> rem_wd=8, wd_in=15, no calendar exit)
+   for(int i = 0; i < 10; ++i)
+     {
+      tom_hold[i].time = (datetime)1705622400 - (datetime)((long)(i - 1) * 86400);
+      tom_hold[i].open = 100.0; tom_hold[i].high = 100.5; tom_hold[i].low = 99.5; tom_hold[i].close = 100.1;
+     }
+   PositionInfo pos_tom;
+   pos_tom.is_long   = true;
+   pos_tom.open_time = tom_hold[7].time;
+   CS6BEdgeCalendarTOM tom_edge;
+   ExitAdvice tom_adv;
+   Check(tom_edge.EvaluateEdgeExit(pos_tom, TF_D1, mkt, tom_hold, prof, tom_adv) &&
+         tom_adv.exit_now && tom_adv.reason == XR_Time && tom_adv.strategy_tag == "D_TOM_MAXHOLD",
+         "S6B.Edge.CalendarTOM enforces 7-bar safety max-hold cap");
+   Check(S6B_InSessionHM(2200, 1800, 1400) && S6B_InSessionHM(900, 1800, 1400) && !S6B_InSessionHM(1500, 1800, 1400),
+         "S6B_InSessionHM handles overnight wrap-around sessions");
 
    PlatformMT5_Unbind();
    PrintFormat("SUMMARY: passed=%d failed=%d -> %s", g_passed, g_failed, (g_failed == 0 ? "PASS" : "FAIL"));

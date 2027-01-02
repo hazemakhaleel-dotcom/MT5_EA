@@ -200,6 +200,85 @@ def main() -> None:
 
     print("PYTHON_FRAMEWORK SELFTEST PASS (all 6 blocks + swappability + V2.4c AccountBrain verified)")
 
+    # 8. PR #15 review regressions
+    import os
+    import tempfile
+    from dataclasses import replace
+    from python_framework.blocks.block4_trigger import StandardTrigger
+    from python_framework.core.data_loader import load_m1, load_tf_frame
+
+    # 8a. pos_margin_cap_pct=0.0 disables cap; invalid equity/risk rejected
+    cfg_nopm = replace(cfg, pos_margin_cap_pct=0.0)
+    q_nopm, _ = compute_three_zone_qty(15000.0, 50.0, 10000.0, 50.0, False, False, 100, cfg_nopm)
+    assert q_nopm == 7, f"Expected 7 when pos_margin_cap_pct=0.0, got {q_nopm}"
+    q_bad_eq, r_bad_eq = compute_three_zone_qty(0.0, 50.0, 231.0, 50.0, False, False, 12, cfg)
+    q_bad_rk, r_bad_rk = compute_three_zone_qty(15000.0, -5.0, 231.0, 50.0, False, False, 12, cfg)
+    assert q_bad_eq == 0 and r_bad_eq == "invalid_risk"
+    assert q_bad_rk == 0 and r_bad_rk == "invalid_risk"
+
+    # 8b. crisis_mode='cond_highvol' scales margin only on high_vol=True; invalid crisis_mode raises
+    cfg_hv = replace(cfg, crisis_mode="cond_highvol", max_margin_pct=20.0)  # $3000 max margin
+    hv_trades = [
+        {"entry_ts": t_base, "exit_ts": t_base + 86400 * 3, "entry_px": 100.0, "exit_px": 100.1,
+         "sl_init": 99.8, "pnl_af": 100.0, "dir": 1, "symbol": "TUA", "sub_edge": "A_CTA_DON55_B",
+         "cfg_id": "ZT_DON", "is_dflat_cfg": 0, "high_vol": False},
+        {"entry_ts": t_base + 86400 * 5, "exit_ts": t_base + 86400 * 8, "entry_px": 100.0, "exit_px": 100.1,
+         "sl_init": 99.8, "pnl_af": 100.0, "dir": 1, "symbol": "TUA", "sub_edge": "A_CTA_DON55_B",
+         "cfg_id": "ZT_DON", "is_dflat_cfg": 0, "high_vol": True},
+    ]
+    pr_hv = V24cAccountBrain().simulate_portfolio(hv_trades, profiles, cfg_hv, span_yrs=1.0)
+    # Normal TUA ovn margin = $1320 (<= $3000); cond_highvol scales 1.25x = $1650 -> qty=1 still fits
+    # Verify exact margin scaled only on trade 2!
+    assert abs(pr_hv.accepted_trades[0]["mg_scaled"] - 1320.0) < 1e-6
+    assert abs(pr_hv.accepted_trades[1]["mg_scaled"] - 1650.0) < 1e-6
+    try:
+        V24cAccountBrain().simulate_portfolio([], profiles, replace(cfg, crisis_mode="bogus"), span_yrs=1.0)
+        raise AssertionError("Expected ValueError for invalid crisis_mode")
+    except ValueError:
+        pass
+
+    # 8c. OrderKind.MARKET strips limit_pb_sl_frac / limit_exp_min
+    trig_out = StandardTrigger().apply(
+        EdgeOutput("E", "D1", WeatherMode.NONE, d1, np.zeros(len(d1), dtype=np.int8), np.full(len(d1), 1.0)),
+        prof,
+        w,
+        TriggerConfig(order_kind=OrderKind.MARKET, limit_pb_sl_frac=0.5, limit_exp_min=60),
+    )
+    assert trig_out.metadata["limit_pb_sl_frac"] == 0.0 and trig_out.metadata["limit_exp_min"] == 0
+
+    # 8d. load_m1 cache invalidation on modified source + load_tf_frame real_volume==0 fallback
+    with tempfile.TemporaryDirectory(prefix="shat_dl_") as td:
+        tmp_data = Path(td) / "data"
+        sym_dir = tmp_data / "continuous_backadjusted" / "TESTSYM"
+        sym_dir.mkdir(parents=True)
+        m1_csv = sym_dir / "M1.csv"
+        m1_csv.write_text("time,open,high,low,close,spread\n2024-01-02 00:00:00,10,11,9,10.5,1\n", encoding="utf-8")
+        d1_csv = sym_dir / "D1.csv"
+        d1_csv.write_text(
+            "time,open,high,low,close,tick_volume,real_volume\n"
+            "2024-01-02 00:00:00,10,11,9,10.5,42,0\n"
+            "2024-01-03 00:00:00,10.5,11.5,9.5,11,50,123\n",
+            encoding="utf-8",
+        )
+        old_cache = os.environ.get("SHATRADE_M1_CACHE")
+        os.environ["SHATRADE_M1_CACHE"] = str(Path(td) / "cache")
+        try:
+            a1 = load_m1("TESTSYM", data_dir=tmp_data, use_cache=True)
+            assert abs(float(a1["c"][0]) - 10.5) < 1e-9
+            m1_csv.write_text("time,open,high,low,close,spread\n2024-01-02 00:00:00,10,11,9,12.25,1\n", encoding="utf-8")
+            a2 = load_m1("TESTSYM", data_dir=tmp_data, use_cache=True)
+            assert abs(float(a2["c"][0]) - 12.25) < 1e-9
+            tf_df = load_tf_frame("TESTSYM", "D1", data_dir=tmp_data)
+            assert abs(float(tf_df["vol"].iloc[0]) - 42.0) < 1e-9
+            assert abs(float(tf_df["vol"].iloc[1]) - 123.0) < 1e-9
+        finally:
+            if old_cache is None:
+                os.environ.pop("SHATRADE_M1_CACHE", None)
+            else:
+                os.environ["SHATRADE_M1_CACHE"] = old_cache
+
+    print("PR15_REGRESSIONS PASS (pos_margin_cap=0, invalid_risk, cond_highvol, MARKET limit guard, cache & vol fallback)")
+
 
 if __name__ == "__main__":
     main()

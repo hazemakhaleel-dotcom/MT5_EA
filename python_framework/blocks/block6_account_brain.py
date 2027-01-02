@@ -27,6 +27,8 @@ def compute_three_zone_qty(
     cfg: AccountBrainConfig,
 ) -> tuple[int, str]:
     """Pure V2.4c 3-Zone sizing helper aligned 1:1 with MQL5 Risk_BuildOrderWithMeta (SM_ThreeZone)."""
+    if not (math.isfinite(equity) and equity > 0.0 and math.isfinite(stop_risk_usd) and stop_risk_usd > 0.0):
+        return 0, "invalid_risk"
     cap_pct = cfg.fast_stop_cap_pct if is_fast_lane else cfg.slow_stop_cap_pct
     cap_usd = equity * (cap_pct / 100.0)
     if stop_risk_usd > cap_usd + 1e-9:
@@ -43,8 +45,10 @@ def compute_three_zone_qty(
         else:
             raw_qty = max(1, int(math.floor(ideal + 1e-12)))
 
-    max_by_pos_mg = max(1, int(math.floor(((cfg.pos_margin_cap_pct / 100.0) * equity) / max(unit_margin_usd, 1e-9))))
-    qty = min(raw_qty, max_by_pos_mg, micro_ceiling)
+    qty = min(raw_qty, micro_ceiling)
+    if cfg.pos_margin_cap_pct > 0.0 and unit_margin_usd > 0.0:
+        max_by_pos_mg = max(1, int(math.floor(((cfg.pos_margin_cap_pct / 100.0) * equity) / unit_margin_usd)))
+        qty = min(qty, max_by_pos_mg)
     if brake_on:
         qty = max(1, qty // 2)
     return qty, ""
@@ -61,6 +65,8 @@ class V24cAccountBrain(BaseAccountBrain):
         span_yrs: float,
         med_stop_map: dict[tuple[str, str], float] | None = None,
     ) -> PortfolioResult:
+        if cfg.crisis_mode not in ("none", "cond_highvol", "full_10y"):
+            raise ValueError(f"Unsupported crisis_mode: {cfg.crisis_mode!r}")
         med_stop_map = med_stop_map or {}
 
         def _prio(t: dict[str, Any]) -> int:
@@ -179,13 +185,14 @@ class V24cAccountBrain(BaseAccountBrain):
             mg_1 = float(prof.day_margin_usd if use_df else prof.ovn_margin_usd)
             if use_df and eq > 100000.0:
                 mg_1 *= 2.0
-            if cfg.crisis_mode == "full_10y":
+            if cfg.crisis_mode == "full_10y" or (cfg.crisis_mode == "cond_highvol" and bool(t.get("high_vol", False))):
                 mg_1 *= 2.0 if use_df else 1.25
 
             dpp = float(t.get("dpp_eff", prof.dpp_eff))
             rt_fee = float(t.get("rt_fee", prof.rt_fee_usd))
             stop_risk_usd = abs(float(t["entry_px"]) - float(t["sl_init"])) * dpp + rt_fee
-            med_sl = float(med_stop_map.get((sym, str(t.get("cfg_id", ""))), stop_risk_usd))
+            cfg_key = str(t.get("cfg_id") or t.get("sub_edge", ""))
+            med_sl = float(med_stop_map.get((sym, cfg_key), stop_risk_usd))
 
             qty, skip_r = compute_three_zone_qty(
                 equity=eq,
