@@ -174,6 +174,23 @@ inline bool S6B_InSessionHM(const int hm, const int start_hm, const int end_hm)
    return(hm >= start_hm || hm < end_hm);
   }
 
+// Counts closed bars [1..n-1] containing or following pos_open_time (live-fill safe).
+inline int S6B_CountClosedBarsHeld(const Bar &bars[], const datetime pos_open_time)
+  {
+   const int n = ArraySize(bars);
+   if(n <= 1 || pos_open_time <= 0)
+      return(0);
+   int held = 0;
+   for(int i = 1; i < n; ++i)
+     {
+      if(bars[i].time >= pos_open_time || bars[i - 1].time > pos_open_time)
+         held++;
+      else
+         break;
+     }
+   return(held);
+  }
+
 inline bool S6B_IsLeapYear(const int y)
   {
    return(((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0));

@@ -31,6 +31,7 @@ INP_StateSoftBrakeDDPct=8.0
 INP_StateSoftBrakeResetPct=4.0
 INP_RiskPerTradePct=2.25
 INP_MinRiskReward=0.0
+INP_RiskMinStopPts=1.0
 INP_RiskMaxVolumeCap=12.0
 INP_RiskRequireIntVol=true
 INP_RiskRoundTurnCost=1.50

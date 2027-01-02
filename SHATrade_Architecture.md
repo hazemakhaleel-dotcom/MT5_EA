@@ -1,13 +1,13 @@
 # SHATrade — Architecture v4.5 + Swappable 6-Block Platform
 
-**Date:** January 2, 2027 • **Scope:** `62` MQL5 files (`8` `.mq5` targets), `145` non-group inputs, `python_framework/`, `tools/data_pipeline/`, consolidated `research/`
+**Date:** January 2, 2027 • **Scope:** `62` MQL5 files (`8` `.mq5` targets), `146` non-group inputs, `python_framework/`, `tools/data_pipeline/`, consolidated `research/`
 
 ## 1. Overview
 
 SHATrade combines the v4.5 **two-bucket modular split** with a **1:1 mirrored swappable 6-Block Architecture** (MQL5 `Strategies/SixBlock/` ↔ Python `python_framework/`) and **opt-in V2.4c Block 6 Core upgrades** (default-off / `SM_Floor` for 100% v4.5 backward compatibility):
 
 - **Bucket 1 — Portable Framework (`SHATrade/Core/` + `SHATrade/Strategies/`):** Zero MT5 API calls, zero `<Trade/Trade.mqh>`, zero `MqlRates` / `ENUM_TIMEFRAMES` / `ENUM_ORDER_TYPE` / `MqlTradeTransaction` / `File*` / `Folder*` / `PrintFormat`, zero `input` declarations, and zero AMP broker references. Contains all Core layers (`L0–L5`), `TSB.coordinator.mqh` (`IAccountCoordinator`), V2.4c Block 6 (`SM_ThreeZone`, `-8%/-4%` Soft Brake, 5-cap `clamp_to_fit`), `CCompositeStrategy`, `CEMACrossStrategy`, `CExitMaxHoldBars`, and `CSixBlockStrategy` (swappable `IS6BWeather`, `IS6BEdge`, `IS6BTrigger`, `IS6BExitEngine` + 6 built-in edges + `TemplateEdge`).
-- **Bucket 2 — Platform-Bound Shell (`SHATrade/Platform/MT5/`):** Isolates **every** MT5-specific API, EA input dialog (`145` non-group inputs across `Inputs.mqh` + `StrategyInputs/{EMACross,SixBlock}.inputs.mqh`), console/CSV log sink, atomic file persistence store (`CStateStoreMT5`), cross-chart exposure coordinator (`CCoordinatorMT5` using 6 FNV-1a hashed RAM `GlobalVariables` per chart), enum translator, lifecycle callbacks, and the optional toggleable **AMP Futures** decorator/preset (`Brokers/AMPFuturesBlock.mqh`).
+- **Bucket 2 — Platform-Bound Shell (`SHATrade/Platform/MT5/`):** Isolates **every** MT5-specific API, EA input dialog (`146` non-group inputs across `Inputs.mqh` + `StrategyInputs/{EMACross,SixBlock}.inputs.mqh`), console/CSV log sink, atomic file persistence store (`CStateStoreMT5`), cross-chart exposure coordinator (`CCoordinatorMT5` using 6 FNV-1a hashed RAM `GlobalVariables` per chart), enum translator, lifecycle callbacks, and the optional toggleable **AMP Futures** decorator/preset (`Brokers/AMPFuturesBlock.mqh`).
 
 Every runtime cycle strictly enforces **exit-before-entry**: open positions and stale pending orders are managed (risk reduction) before new entries are evaluated (risk addition).
 
@@ -57,7 +57,7 @@ flowchart TB
 | **Bucket 1 (Portable)** | `Strategies/SixBlock/*` | 1:1 mirror of `python_framework/`: `S6B.Types.mqh` (`IS6BWeather`, `IS6BEdge`, `IS6BTrigger`, `IS6BExitEngine`), `S6B.Indicators.mqh`, `S6B.Weather.mqh`, `S6B.Trigger.mqh`, `S6B.ExitEngine.mqh`, `SixBlockStrategy.mqh`, and `Edges/S6B.Edge.{Donchian,Trendline,KeltnerSnapback,RangeFade,CalendarTOM,RTHOpen,Template}.mqh` | None |
 | **Bucket 2 (MT5-Bound)** | `Platform/MT5/AdapterMT5.mqh`, `CoordinatorMT5.mqh` | Sole MT5 API adapter (`CPlatformAdapterMT5`, `CLogSinkMT5`, `CStateStoreMT5`) + `CCoordinatorMT5` (6 FNV-1a hashed RAM `GlobalVariables`, `<= 25` chars) | MT5 / MQL5 |
 | **Bucket 2 (Optional Broker)** | `Platform/MT5/Brokers/AMPFuturesBlock.mqh` | Toggleable Option A AMP Futures decorator (`INP_AMPEnable`) | Pure decorator over `CPlatformAdapterDecorator` |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Inputs.mqh`, `StrategyInputs/{EMACross,SixBlock}.inputs.mqh` | `145` non-group inputs (`100` shared + `10` EMA + `35` SixBlock; all comments `<= 63` chars), verified against all 6 `presets/*.set` files | MT5 / MQL5 |
+| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Inputs.mqh`, `StrategyInputs/{EMACross,SixBlock}.inputs.mqh` | `146` non-group inputs (`101` shared + `10` EMA + `35` SixBlock; all comments `<= 63` chars), verified against all 6 `presets/*.set` files | MT5 / MQL5 |
 | **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mqh`, `Main.mq5` | Composition root & thin EA entrypoint (`v4.50`, dispatches `STRAT_EMA_CROSS` and `STRAT_SIX_BLOCK` single/composite) | MT5 / MQL5 |
 
 > Enforced automatically on every run of [`tests/run_e2e_backtest.py`](tests/run_e2e_backtest.py): any MT5 API, `File*`/`Folder*` I/O call, `input` declaration, `Platform/MT5`, or `AMP_*` reference inside `Core/` or `Strategies/` — or any mismatch in `presets/*.set` or `SHATrade_Guide.md` — fails the build immediately.

@@ -62,20 +62,11 @@ public:
                          ExitAdvice &out_adv)
      {
       out_adv.Reset();
+      out_adv.suppress_trail = true;
       const int n = ArraySize(bars);
       if(n < 2)
          return(false);
-      int bars_held = 0;
-      if(pos.open_time > 0)
-        {
-         for(int i = 1; i < n; ++i)
-           {
-            if(bars[i].time >= pos.open_time)
-               bars_held++;
-            else
-               break;
-           }
-        }
+      const int bars_held = S6B_CountClosedBarsHeld(bars, pos.open_time);
       int y = 0, m = 0, d = 0, dow = 0, hm = 0;
       S6B_ToLocalParts(bars[1].time, profile.tz_offset_min, y, m, d, dow, hm);
       int wd_in = 0, rem_wd = 0;

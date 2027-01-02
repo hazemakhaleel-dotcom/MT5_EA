@@ -32,7 +32,11 @@ class SidewaysKeltnerFadeEdge(BaseEdge):
         xl = np.isfinite(e20) & np.isfinite(atr) & (c <= e20 - self.kelt_m * atr)
         xs = np.isfinite(e20) & np.isfinite(atr) & (c >= e20 + self.kelt_m * atr)
         sig = np.where(xl & ~xs, 1, np.where(xs & ~xl, -1, 0)).astype(np.int8)
-        exit_sig = np.where(np.isfinite(s5) & (c >= s5), 1, np.where(np.isfinite(s5) & (c <= s5), -1, 0)).astype(np.int8)
+        s5_ok = np.isfinite(s5)
+        exit_sig = np.where(
+            s5_ok & (c == s5), 2,
+            np.where(s5_ok & (c > s5), 1, np.where(s5_ok & (c < s5), -1, 0)),
+        ).astype(np.int8)
         return EdgeOutput(
             name=self.name, timeframe=self.timeframe, weather_mode=self.weather_mode,
             df=df, sig=sig, sl_dist=self.sl_m * atr, exit_sig=exit_sig,

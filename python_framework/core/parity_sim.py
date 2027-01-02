@@ -190,8 +190,27 @@ def run_m1_parity_sim(
     m1_c = np.ascontiguousarray(m1["c"], dtype=np.float64)
     m1_sp = np.ascontiguousarray(m1["sp_clean"], dtype=np.int32)
 
-    params.record_trades = 1 if return_trades else 0
-    params.max_trades_out = int(max_trades_out) if return_trades else 0
+    n_tf = len(tf_ts_c)
+    if len(tf_yr_c) != n_tf or len(sig_c) != n_tf or len(sl_c) != n_tf:
+        raise ValueError("TF array lengths (tf_open_ts, tf_year, sig, sl_dist) must match")
+    if ex_c is not None and len(ex_c) != n_tf:
+        raise ValueError("exit_sig length must match tf_open_ts")
+    if tp_c is not None and len(tp_c) != n_tf:
+        raise ValueError("tp_dist length must match tf_open_ts")
+    if tr_c is not None and len(tr_c) != n_tf:
+        raise ValueError("trail_atr length must match tf_open_ts")
+
+    n_m1 = len(m1_ts)
+    if len(m1_o) != n_m1 or len(m1_h) != n_m1 or len(m1_l) != n_m1 or len(m1_c) != n_m1 or len(m1_sp) != n_m1:
+        raise ValueError("M1 array lengths (ts, o, h, l, c, sp_clean) must match")
+    if mf_c is not None and len(mf_c) != n_m1:
+        raise ValueError("m1_flat_mask length must match m1['ts']")
+    if return_trades and int(max_trades_out) < 1:
+        raise ValueError("max_trades_out must be >= 1 when return_trades=True")
+
+    p_local = SimParams.from_buffer_copy(params)
+    p_local.record_trades = 1 if return_trades else 0
+    p_local.max_trades_out = int(max_trades_out) if return_trades else 0
 
     cap_out = int(max_trades_out) if return_trades else 1
     tr_ets = np.empty(cap_out, dtype=np.int64)
@@ -205,7 +224,7 @@ def run_m1_parity_sim(
     out = SimResult()
 
     lib.run_sim_mt5(
-        len(tf_ts_c),
+        n_tf,
         tf_ts_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
         tf_yr_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         sig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
@@ -214,14 +233,14 @@ def run_m1_parity_sim(
         sl_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         tp_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if tp_c is not None else ctypes.POINTER(ctypes.c_double)(),
         tr_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if tr_c is not None else ctypes.POINTER(ctypes.c_double)(),
-        len(m1_ts),
+        n_m1,
         m1_ts.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
         m1_o.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         m1_h.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         m1_l.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         m1_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         m1_sp.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-        ctypes.byref(params),
+        ctypes.byref(p_local),
         ctypes.byref(out),
         tr_ets.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
         tr_xts.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),

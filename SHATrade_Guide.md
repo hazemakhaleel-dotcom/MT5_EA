@@ -31,8 +31,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | [AMP_CME_MES_Live.set](presets/AMP_CME_MES_Live.set) | CME Futures on AMP (MES) | Distance in **ticks**, whole contracts only, **15:30 CT** entry cutoff / **15:45 CT** flatten, 2027 CME early-close dates, margin cushion on, starts paused |
 | [FX_Live_Safe.set](presets/FX_Live_Safe.set) | Forex pairs | Distance in **points**, fractional lots allowed, AMP add-on **off**, max 1 open trade, 0.5% risk per trade, starts paused |
-| [AMP_6B_Slow_ZT_Composite.set](presets/AMP_6B_Slow_ZT_Composite.set) | 2-Year Note (`ZT`), Slow Lane | 6-Block composite (`Calendar TOM` priority over `Donchian 55`), 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator & 5-cap clamp on |
-| [AMP_6B_Slow_MGC_Trendline.set](presets/AMP_6B_Slow_MGC_Trendline.set) | Micro Gold (`MGC`), Slow Lane | 6-Block causal `H4 -> H1` pivot trendline breakout, ATR trailing, 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator on |
+| [AMP_6B_Slow_ZT_Composite.set](presets/AMP_6B_Slow_ZT_Composite.set) | 2-Year Note (`ZT`), Slow Lane | 6-Block composite (`Calendar TOM` fixed-SL priority over `Donchian 55` ATR trail), 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator & 5-cap clamp on |
+| [AMP_6B_Slow_MGC_Trendline.set](presets/AMP_6B_Slow_MGC_Trendline.set) | Micro Gold (`MGC`), Slow Lane | 6-Block causal `H4 -> H1` pivot trendline breakout, `H4` ATR trailing, 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator on |
 | [AMP_6B_Slow_M6E_Keltner.set](presets/AMP_6B_Slow_M6E_Keltner.set) | Micro EUR/USD (`M6E`), Slow Lane | 6-Block `D1 Keltner -> H1` snapback, 24-bar dead-trade cut, max 12 contracts, `4%` same-direction USD FX risk cap, coordinator on |
 | [AMP_6B_Fast_ZME_RTHOpen.set](presets/AMP_6B_Fast_ZME_RTHOpen.set) | Soybean Meal (`ZME`), Fast Lane | 6-Block CBOT RTH open continuation (`M30` chart synthesizing the `08:30–09:30 CT` opening bar), hard daily flat `12:55 CT`, `4%` Ag & single-trade cap, max 1 Ag trade, coordinator on |
 

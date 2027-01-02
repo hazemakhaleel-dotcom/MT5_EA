@@ -10,12 +10,16 @@
 
 class CS6BExitEngineDefault : public IS6BExitEngine
   {
+private:
+   ulong    m_last_ec_pos_key;
+   datetime m_last_ec_bar_time;
+
 public:
-   CS6BExitEngineDefault() {}
+   CS6BExitEngineDefault() : m_last_ec_pos_key(0), m_last_ec_bar_time(0) {}
 
    string Name() { return("STD_EXIT_ENGINE"); }
    int    RequiredBars() { return(25); }
-   void   Reset() {}
+   void   Reset() { m_last_ec_pos_key = 0; m_last_ec_bar_time = 0; }
 
    bool EvaluateExit(const PositionInfo &pos,
                      const Timeframe tf,
@@ -27,6 +31,7 @@ public:
      {
       out_adv.Reset();
       const int n = ArraySize(bars);
+      bool suppress_trail = false;
 
       // 1. Fast Lane hard daily flatten cutoff (zero overnight risk).
       if(profile.lane == S6B_LANE_FAST && profile.fast_flatten_hm > 0 && mkt.time > 0)
@@ -46,41 +51,42 @@ public:
       if(edge_blk != NULL)
         {
          ExitAdvice edge_adv;
-         if(edge_blk.EvaluateEdgeExit(pos, tf, mkt, bars, profile, edge_adv) && edge_adv.exit_now)
+         const bool edge_ret = edge_blk.EvaluateEdgeExit(pos, tf, mkt, bars, profile, edge_adv);
+         if(edge_adv.suppress_trail)
+            suppress_trail = true;
+         if(edge_ret && edge_adv.exit_now)
            {
             out_adv = edge_adv;
             return(true);
            }
         }
 
-      const int tf_sec = TSB::TimeframeSeconds(tf);
-      int bars_held = 0;
-      if(n > 1 && pos.open_time > 0 && tf_sec > 0)
-        {
-         for(int i = 1; i < n; ++i)
-           {
-            if(bars[i].time >= pos.open_time)
-               bars_held++;
-            else
-               break;
-           }
-        }
+      const int bars_held = S6B_CountClosedBarsHeld(bars, pos.open_time);
 
-      // 3. Dead-trade early cut when stuck underwater beyond early_cut_bars.
-      if(profile.early_cut_bars > 0 && bars_held >= profile.early_cut_bars &&
+      // 3. Dead-trade early cut evaluated once per closed bar during 1 <= bars_held <= early_cut_bars.
+      if(profile.early_cut_bars > 0 && n > 1 && bars_held >= 1 && bars_held <= profile.early_cut_bars &&
          pos.open_price > 0.0 && pos.sl > 0.0 && mkt.data_valid)
         {
-         const double r_dist = MathAbs(pos.open_price - pos.sl);
-         if(r_dist > 0.0)
+         const ulong    pk      = TSB::PositionKey(pos);
+         const datetime bar_ref = bars[1].time;
+         const bool     already_checked = (pk == m_last_ec_pos_key && bar_ref == m_last_ec_bar_time && bar_ref > 0);
+         const bool     sl_loss_side    = (pos.is_long ? (pos.sl < pos.open_price) : (pos.sl > pos.open_price));
+         if(!already_checked && sl_loss_side)
            {
-            const double cur_px = (pos.is_long ? mkt.bid : mkt.ask);
-            const double cur_r  = (pos.is_long ? (cur_px - pos.open_price) : (pos.open_price - cur_px)) / r_dist;
-            if(cur_r <= profile.early_cut_r)
+            m_last_ec_pos_key  = pk;
+            m_last_ec_bar_time = bar_ref;
+            const double r_dist = MathAbs(pos.open_price - pos.sl);
+            if(r_dist > 0.0)
               {
-               out_adv.exit_now     = true;
-               out_adv.reason       = XR_Signal;
-               out_adv.strategy_tag = "S6B_EARLY_CUT";
-               return(true);
+               const double cur_px = (pos.is_long ? mkt.bid : mkt.ask);
+               const double cur_r  = (pos.is_long ? (cur_px - pos.open_price) : (pos.open_price - cur_px)) / r_dist;
+               if(cur_r <= profile.early_cut_r + 1e-12)
+                 {
+                  out_adv.exit_now     = true;
+                  out_adv.reason       = XR_Signal;
+                  out_adv.strategy_tag = "S6B_EARLY_CUT";
+                  return(true);
+                 }
               }
            }
         }
@@ -107,6 +113,7 @@ public:
          return(true);
         }
 
+      out_adv.suppress_trail = suppress_trail;
       return(false);
      }
   };

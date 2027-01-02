@@ -548,6 +548,13 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          margin_used_out = margin_req;
         }
      }
+   else if(rc.compute_unit_margin && decision.unit_margin_usd <= 0.0)
+     {
+      double unit_mg = 0.0;
+      if(!Risk_CheckMarginVerified(sig.symbol, sig.side, min_lot, norm_entry, unit_mg, decision))
+         return(decision);
+      decision.unit_margin_usd = (min_lot > 0.0 ? (unit_mg / min_lot) : unit_mg);
+     }
 
    return(decision);
   }

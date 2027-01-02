@@ -116,6 +116,7 @@ input double            INP_PMBETriggerR           = 1.0;           // Break-eve
 input double            INP_PMBEBufferPts          = 5.0;           // Break-even buffer (pts/ticks)
 input double            INP_PMTrailFixedPts        = 150.0;         // Fixed trail dist (pts/ticks)
 input int               INP_PMTrailATRPeriod       = 14;            // ATR period for trailing
+input ENUM_TIMEFRAMES   INP_PMTrailATRTF           = PERIOD_CURRENT;// ATR trail timeframe (CURRENT=chart)
 input double            INP_PMTrailATRMult         = 2.0;           // ATR trail multiplier
 input double            INP_PMTrailPercent         = 1.0;           // Percent trail distance (%)
 input double            INP_PMMinMovePoints        = 20.0;          // Min SL step move (pts/ticks)

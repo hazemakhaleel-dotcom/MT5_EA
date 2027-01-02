@@ -279,6 +279,113 @@ def main() -> None:
 
     print("PR15_REGRESSIONS PASS (pos_margin_cap=0, invalid_risk, cond_highvol, MARKET limit guard, cache & vol fallback)")
 
+    # 9. PR #15 Pass-2 review regressions
+    from python_framework.blocks.block3_edges.module_a_breakout import TrendlineBreakoutEdge
+    from python_framework.blocks.block3_edges.module_b_snapback import KeltnerSnapbackEdge
+    from python_framework.blocks.block3_edges.module_c_range_fade import SidewaysKeltnerFadeEdge
+    from python_framework.blocks.block3_edges.module_d_calendar import TurnOfMonthEdge
+    from python_framework.core.indicators import in_session_hm
+    from python_framework.core.parity_sim import SimParams, run_m1_parity_sim
+
+    # 9a. RangeFade emits exit_sig == 2 on exact c == sma5 (exits both long and short)
+    rf_df = d1.copy()
+    s5_val = float(rf_df["sma5"].iloc[-1])
+    rf_df.loc[rf_df.index[-1], "c"] = s5_val
+    rf_out = SidewaysKeltnerFadeEdge().evaluate({"D1": rf_df}, prof, w)
+    assert int(rf_out.exit_sig[-1]) == 2, f"Expected exit_sig==2 on c==sma5, got {rf_out.exit_sig[-1]}"
+
+    # 9b. TurnOfMonth emits exit_sig == 2 when long and short exits collide on same bar
+    tom_df = d1.copy()
+    tom_df.loc[tom_df.index[-1], "rem_wdays"] = 0
+    tom_df.loc[tom_df.index[-1], "wday_in_m"] = 5
+    tom_out = TurnOfMonthEdge(s_out=5).evaluate({"D1": tom_df}, prof, w)
+    assert int(tom_out.exit_sig[-1]) == 2, f"Expected exit_sig==2 on TOM collision, got {tom_out.exit_sig[-1]}"
+
+    # 9c. in_session_hm overnight wrap-around inside TrendlineBreakoutEdge & KeltnerSnapbackEdge
+    hm_arr = np.array([1759, 1800, 2359, 0, 1359, 1400], dtype=np.int32)
+    assert in_session_hm(hm_arr, 1800, 1400).tolist() == [False, True, True, True, True, False]
+    assert in_session_hm(hm_arr, 100, 100).all()
+
+    ov_df = d1.iloc[:4].copy().reset_index(drop=True)
+    ov_df["ct_hhmm"] = np.array([2200, 900, 1500, 1800], dtype=np.int32)
+    ov_df["vr"] = np.full(4, 2.0)
+    ov_df["h4lr2_atr"] = np.full(4, 1.0)
+    ov_df["h4lr2_sma200"] = np.full(4, 90.0)
+    ov_df["h4lr2_c"] = np.full(4, 100.0)
+    ov_df["h4lr2_tl_res_next"] = np.full(4, 99.0)
+    ov_df["h4lr2_tl_sup_next"] = np.full(4, 80.0)
+    ov_df["prev_c"] = np.full(4, 99.0)
+    ov_df["c"] = np.full(4, 100.0)
+    tl_ov = TrendlineBreakoutEdge(start_hm=1800, end_hm=1400).evaluate({"H1": ov_df}, prof, w)
+    assert tl_ov.sig.tolist() == [1, 1, 0, 1], f"Unexpected TL overnight sigs: {tl_ov.sig.tolist()}"
+
+    ov_df["d1_sma20"] = np.full(4, 100.0)
+    ov_df["d1_atr"] = np.full(4, 1.0)
+    ov_df["d1_c"] = np.full(4, 97.0)
+    ov_df["prev_h"] = np.full(4, 99.0)
+    ov_df["prev_l"] = np.full(4, 95.0)
+    ov_df["clv"] = np.full(4, 0.5)
+    ks_ov = KeltnerSnapbackEdge(start_hm=1800, end_hm=1400).evaluate({"H1": ov_df}, prof, w)
+    assert ks_ov.sig.tolist() == [1, 1, 0, 1], f"Unexpected Keltner overnight sigs: {ks_ov.sig.tolist()}"
+
+    # 9d. slow_stop_cap_pct=0.0 / fast_stop_cap_pct=0.0 disables stop cap (matches MQL5)
+    cfg_nocap = replace(cfg, slow_stop_cap_pct=0.0, fast_stop_cap_pct=0.0)
+    q_nc, r_nc = compute_three_zone_qty(15000.0, 2000.0, 1320.0, 300.0, False, False, 100, cfg_nocap)
+    assert q_nc == 1 and r_nc == "", f"Expected qty=1 when slow_stop_cap_pct=0.0, got {q_nc}, {r_nc}"
+    pr_nc = V24cAccountBrain().simulate_portfolio(
+        [{"entry_ts": t_base, "exit_ts": t_base + 86400, "entry_px": 100.0, "exit_px": 100.1,
+          "sl_init": 99.5, "pnl_af": 100.0, "dir": 1, "symbol": "TUA", "sub_edge": "A_CTA_DON55_B",
+          "cfg_id": "ZT_DON", "is_dflat_cfg": 0}],
+        profiles, cfg_nocap, span_yrs=1.0,
+    )
+    assert pr_nc.trades == 1, f"Expected trade accepted with slow_stop_cap_pct=0.0, got {pr_nc.skip_counts}"
+
+    # 9e. enrich_bar_frame handles empty OHLCV DataFrame without ValueError
+    empty_df = pd.DataFrame(columns=["open_time", "close_time", "open_ts", "year", "o", "h", "l", "c", "vol"])
+    enriched_empty = enrich_bar_frame(empty_df, is_d1=True)
+    assert len(enriched_empty) == 0 and "prev_c" in enriched_empty.columns and "chop14" in enriched_empty.columns
+
+    # 9f. run_m1_parity_sim rejects mismatched lengths and does not mutate caller SimParams
+    sp_base = SimParams(
+        dpp=prof.dpp_eff, point=prof.point, tick_size=prof.tick_size, margin=prof.unit_margin_usd,
+        start_bal=15000.0, rt_fee=prof.rt_fee_usd, risk_pct=5.0, cap_mode=0, hold_bars=0,
+        warmup_bars=1, max_spread_ticks=10.0, record_trades=0, max_trades_out=0,
+    )
+    try:
+        run_m1_parity_sim(
+            d1["open_ts"].to_numpy(dtype=np.int64),
+            d1["year"].to_numpy(dtype=np.int32),
+            np.zeros(len(d1) - 1, dtype=np.int8),
+            np.ones(len(d1), dtype=np.float64),
+            m1, sp_base, return_trades=True,
+        )
+        raise AssertionError("Expected ValueError for mismatched TF lengths")
+    except ValueError:
+        pass
+    try:
+        bad_m1 = dict(m1)
+        bad_m1["o"] = m1["o"][:-1]
+        run_m1_parity_sim(
+            d1["open_ts"].to_numpy(dtype=np.int64),
+            d1["year"].to_numpy(dtype=np.int32),
+            np.zeros(len(d1), dtype=np.int8),
+            np.ones(len(d1), dtype=np.float64),
+            bad_m1, sp_base, return_trades=True,
+        )
+        raise AssertionError("Expected ValueError for mismatched M1 lengths")
+    except ValueError:
+        pass
+    run_m1_parity_sim(
+        d1["open_ts"].to_numpy(dtype=np.int64),
+        d1["year"].to_numpy(dtype=np.int32),
+        np.zeros(len(d1), dtype=np.int8),
+        np.ones(len(d1), dtype=np.float64),
+        m1, sp_base, return_trades=True, max_trades_out=100,
+    )
+    assert sp_base.record_trades == 0 and sp_base.max_trades_out == 0, "SimParams mutated in place!"
+
+    print("PR15_PASS2_REGRESSIONS PASS (exit_sig=2, overnight wrap, cap=0 disable, empty frame, parity_sim checks)")
+
 
 if __name__ == "__main__":
     main()

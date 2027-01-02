@@ -301,6 +301,7 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
    if(n <= 0)
       return(false);
 
+   bool suppress_trail = false;
    for(int i = 0; i < n; ++i)
      {
       if(g_exit_blocks[i] == NULL || CheckPointer(g_exit_blocks[i]) == POINTER_INVALID)
@@ -321,6 +322,9 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
             advised = g_exit_blocks[i].Evaluate(pos, tf, mkt, local_bars, adv);
         }
 
+      if(adv.suppress_trail)
+         suppress_trail = true;
+
       if(advised && adv.exit_now)
         {
          if(adv.strategy_tag == "")
@@ -330,6 +334,7 @@ inline bool Signals_AdviseExit(const PositionInfo &pos,
         }
      }
 
+   out.suppress_trail = suppress_trail;
    return(false);
   }
 

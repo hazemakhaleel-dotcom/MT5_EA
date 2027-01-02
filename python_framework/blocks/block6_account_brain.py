@@ -30,9 +30,10 @@ def compute_three_zone_qty(
     if not (math.isfinite(equity) and equity > 0.0 and math.isfinite(stop_risk_usd) and stop_risk_usd > 0.0):
         return 0, "invalid_risk"
     cap_pct = cfg.fast_stop_cap_pct if is_fast_lane else cfg.slow_stop_cap_pct
-    cap_usd = equity * (cap_pct / 100.0)
-    if stop_risk_usd > cap_usd + 1e-9:
-        return 0, "single_risk_cap"
+    if cap_pct > 0.0:
+        cap_usd = equity * (cap_pct / 100.0)
+        if stop_risk_usd > cap_usd + 1e-9:
+            return 0, "single_risk_cap"
 
     tgt_usd = equity * (cfg.target_risk_pct / 100.0)
     if stop_risk_usd > tgt_usd:
@@ -45,7 +46,7 @@ def compute_three_zone_qty(
         else:
             raw_qty = max(1, int(math.floor(ideal + 1e-12)))
 
-    qty = min(raw_qty, micro_ceiling)
+    qty = min(raw_qty, micro_ceiling) if micro_ceiling > 0 else raw_qty
     if cfg.pos_margin_cap_pct > 0.0 and unit_margin_usd > 0.0:
         max_by_pos_mg = max(1, int(math.floor(((cfg.pos_margin_cap_pct / 100.0) * equity) / unit_margin_usd)))
         qty = min(qty, max_by_pos_mg)
@@ -210,7 +211,7 @@ class V24cAccountBrain(BaseAccountBrain):
 
             pre_clamp = qty
             cap_pct = cfg.fast_stop_cap_pct if is_fast else cfg.slow_stop_cap_pct
-            cap_usd = eq * (cap_pct / 100.0)
+            cap_usd = (eq * (cap_pct / 100.0)) if cap_pct > 0.0 else 0.0
             used_mg = sum(a["mg_scaled"] for a in active)
             open_rk = sum(a["risk_scaled"] for a in active)
             fx_same_rk = sum(a["risk_scaled"] for a in active if a["usd_fx_dir"] != 0 and a["usd_fx_dir"] * a["dir"] == prof.usd_fx_dir * d_dir) if prof.usd_fx_dir != 0 else 0.0
@@ -224,7 +225,7 @@ class V24cAccountBrain(BaseAccountBrain):
             block_reason = ""
             while qty >= 1:
                 q_rk = qty * stop_risk_usd
-                if q_rk > cap_usd + 1e-9:
+                if cap_pct > 0.0 and q_rk > cap_usd + 1e-9:
                     block_reason = "multi_single_risk_cap"
                     qty -= 1
                     continue

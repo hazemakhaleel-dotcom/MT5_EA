@@ -123,6 +123,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.trail.max_mod_per_min     = INP_PMMaxModPerMin;
    cfg.pm_cfg.trail.max_spread_pts      = INP_PMMaxSpreadForTrail;
    cfg.pm_cfg.trail_atr_period          = INP_PMTrailATRPeriod;
+   cfg.pm_cfg.trail_atr_tf              = MT5_ToTimeframe(INP_PMTrailATRTF);
    cfg.pm_cfg.max_bracket_retries       = INP_PMMaxBracketRetries;
    cfg.pm_cfg.rearm_interval_sec        = INP_PMRearmIntervalSec;
    cfg.pm_cfg.default_pending_ttl_sec   = INP_PMDefaultPendingTTLSec;
@@ -341,6 +342,8 @@ bool ValidateInputs()
    if(!(INP_ExecMaxSpreadPts >= 0.0) || !(INP_PMMaxSpreadForTrail >= 0.0) ||
       !(INP_StateMaxDailyDDPct >= 0.0 && INP_StateMaxDailyDDPct <= 100.0) ||
       !(INP_StateMaxTotalDDPct >= 0.0 && INP_StateMaxTotalDDPct <= 100.0))
+      return(false);
+   if(MT5_ToTimeframe(INP_PMTrailATRTF) == TF_INVALID)
       return(false);
    if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
       return(false);

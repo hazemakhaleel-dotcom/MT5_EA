@@ -94,7 +94,7 @@ public:
          if(excl_pfx != "" && spfx == excl_pfx)
             continue;
          const datetime ts = (datetime)GlobalVariableGet(nm);
-         if(ttl_sec > 0 && now > 0 && ts > 0 && ((long)now - (long)ts) > (long)ttl_sec)
+         if(ttl_sec > 0 && now > 0 && (ts <= 0 || ((long)now - (long)ts) > (long)ttl_sec))
             continue;
          const double mg    = GlobalVariableGet(spfx + "MG");
          const double rk    = GlobalVariableGet(spfx + "RK");

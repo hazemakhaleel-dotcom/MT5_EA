@@ -17,9 +17,13 @@ done
 
 if [[ -f "${PF_CPP_DIR}/v2_3_parity_core.cpp" ]]; then
   echo "=== Compiling python_framework C++20 parity library ==="
+  tmp_so="${PF_CPP_DIR}/.libv23parity.so.$$.tmp"
+  trap 'rm -f "${tmp_so}"' EXIT
   g++ -std=c++20 -O3 -shared -fPIC \
     "${PF_CPP_DIR}/v2_3_parity_core.cpp" \
-    -o "${PF_CPP_DIR}/libv23parity.so"
+    -o "${tmp_so}"
+  mv -f "${tmp_so}" "${PF_CPP_DIR}/libv23parity.so"
+  trap - EXIT
   echo "  [OK] ${PF_CPP_DIR}/libv23parity.so"
 fi
 

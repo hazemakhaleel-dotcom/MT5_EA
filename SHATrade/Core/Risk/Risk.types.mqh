@@ -26,6 +26,7 @@ struct RiskContext
    bool             round_nearest_integer;
    double           max_pos_margin_pct;
    bool             soft_brake_active;
+   bool             compute_unit_margin;
 
    RiskContext()
      {
@@ -50,6 +51,7 @@ struct RiskContext
       round_nearest_integer     = false;
       max_pos_margin_pct        = 0.0;
       soft_brake_active         = false;
+      compute_unit_margin       = false;
      }
   };
 

@@ -41,7 +41,7 @@ public:
          if(n < 34)
             return(false);
          const int open_min   = (open_hm / 100) * 60 + (open_hm % 100);
-         const int second_min = open_min + 30;
+         const int second_min = (open_min + 30) % 1440;
          const int second_hm  = (second_min / 60) * 100 + (second_min % 60);
          int y1 = 0, m1 = 0, d1 = 0, dow1 = 0, hm1 = 0;
          int y2 = 0, m2 = 0, d2 = 0, dow2 = 0, hm2 = 0;

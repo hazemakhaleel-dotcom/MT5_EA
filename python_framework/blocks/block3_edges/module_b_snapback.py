@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ...core.indicators import in_session_hm
 from ..contracts import BaseEdge, EdgeOutput, SymbolProfile, WeatherFrame, WeatherMode
 
 
@@ -37,10 +38,10 @@ class KeltnerSnapbackEdge(BaseEdge):
         pl = df["prev_l"].to_numpy(dtype=np.float64)
         clv = df["clv"].to_numpy(dtype=np.float64)
         ct_hm = df["ct_hhmm"].to_numpy(dtype=np.int32)
-        win = (ct_hm >= self.start_hm) & (ct_hm < self.end_hm)
+        win = in_session_hm(ct_hm, self.start_hm, self.end_hm)
         kl = np.isfinite(d1_s20) & np.isfinite(d1_atr) & (d1_c < d1_s20 - self.kelt_m * d1_atr) & np.isfinite(ph) & (c > ph) & np.isfinite(clv) & (clv > self.clv_thr)
         ks = np.isfinite(d1_s20) & np.isfinite(d1_atr) & (d1_c > d1_s20 + self.kelt_m * d1_atr) & np.isfinite(pl) & (c < pl) & np.isfinite(clv) & (clv < -self.clv_thr)
-        sig = np.where(win & kl, 1, np.where(win & ks, -1, 0)).astype(np.int8)
+        sig = np.where(win & kl & ~ks, 1, np.where(win & ks & ~kl, -1, 0)).astype(np.int8)
         return EdgeOutput(
             name=self.name, timeframe=self.timeframe, weather_mode=self.weather_mode,
             df=df, sig=sig, sl_dist=self.sl_m * d1_atr, tp_dist=self.tp_m * d1_atr,

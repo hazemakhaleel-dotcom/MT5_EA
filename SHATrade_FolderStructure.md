@@ -84,7 +84,7 @@ SHATrade/
 │     │  └─ SixBlock.inputs.mqh        # Standalone MT5 input group for CSixBlockStrategy (35 inputs)
 │     ├─ AdapterMT5.mqh                # CTrade m_trade, 1-min session cache, RetReason, -1 sentinels, Log/StateStore
 │     ├─ CoordinatorMT5.mqh            # CCoordinatorMT5 (6 FNV-1a hashed RAM GlobalVariables per chart)
-│     ├─ Inputs.mqh                    # 145 total non-group MT5 inputs (100 shared + 10 EMA + 35 SixBlock)
+│     ├─ Inputs.mqh                    # 146 total non-group MT5 inputs (101 shared + 10 EMA + 35 SixBlock)
 │     ├─ Main.mqh                      # MT5 composition root
 │     ├─ Main.mq5                      # Thin MT5 EA entrypoint (v4.50, EMA + SixBlock + Composite dispatch)
 │     └─ README.md                     # MT5 lifecycle routing, AMP block toggle & strategy addition guide

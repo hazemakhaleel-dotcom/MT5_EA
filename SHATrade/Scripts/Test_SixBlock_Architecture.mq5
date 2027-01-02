@@ -62,6 +62,31 @@ public:
      }
   };
 
+class CMockMetaMarginAdapter : public CPlatformAdapterDecorator
+  {
+public:
+   bool GetSymbolMeta(const string symbol, SymbolMeta &out)
+     {
+      out.Reset();
+      out.symbol          = symbol;
+      out.digits          = 5;
+      out.point           = 0.00001;
+      out.tick_size       = 0.0001;
+      out.tick_value      = 1.25;
+      out.tick_value_loss = 1.25;
+      out.lot_step        = 1.0;
+      out.min_lot         = 1.0;
+      out.max_lot         = 12.0;
+      out.trading_allowed = true;
+      return(true);
+     }
+   bool CheckMargin(const string symbol, const EntrySide side, const double volume, const double price, double &margin_out)
+     {
+      margin_out = volume * 231.0;
+      return(true);
+     }
+  };
+
 class CMockTriggerFlipShort : public IS6BTrigger
   {
 public:
@@ -498,6 +523,100 @@ void OnStart()
          "S6B.Edge.CalendarTOM enforces 7-bar safety max-hold cap");
    Check(S6B_InSessionHM(2200, 1800, 1400) && S6B_InSessionHM(900, 1800, 1400) && !S6B_InSessionHM(1500, 1800, 1400),
          "S6B_InSessionHM handles overnight wrap-around sessions");
+
+   // 11. Pass-2 review regressions
+   // 11a. S6B.ExitEngine early_cut_bars window (1 <= bars_held <= early_cut_bars), live-fill, dedup & loss-side SL
+   Bar ec_bars[5];
+   for(int i = 0; i < 5; ++i)
+     {
+      ec_bars[i].time   = (datetime)1704157200 - (datetime)((long)i * 3600);
+      ec_bars[i].open   = 1.1000; ec_bars[i].high = 1.1010; ec_bars[i].low = 1.0940; ec_bars[i].close = 1.0950;
+      ec_bars[i].volume = 100; ec_bars[i].spread = 1;
+     }
+   S6BProfile ec_prof;
+   ec_prof.Reset();
+   ec_prof.early_cut_bars = 24;
+   ec_prof.early_cut_r    = -0.45;
+   MarketSnapshot mkt_ec;
+   mkt_ec.Reset();
+   mkt_ec.data_valid = true; mkt_ec.bid = 1.0950; mkt_ec.ask = 1.0951; mkt_ec.time = ec_bars[0].time;
+   PositionInfo pos_ec;
+   pos_ec.Reset();
+   pos_ec.ticket = 5001; pos_ec.position_id = 5001; pos_ec.symbol = "M6E"; pos_ec.is_long = true;
+   pos_ec.open_price = 1.1000; pos_ec.sl = 1.0900; pos_ec.open_time = ec_bars[1].time + 5; // live fill inside bars[1]
+   CS6BExitEngineDefault ec_eng;
+   ExitAdvice ec_adv;
+   bool ec_live_cnt = (S6B_CountClosedBarsHeld(ec_bars, pos_ec.open_time) == 1);
+   bool ec_fires_1  = (ec_eng.EvaluateExit(pos_ec, TF_H1, mkt_ec, ec_bars, ec_prof, NULL, ec_adv) &&
+                       ec_adv.exit_now && ec_adv.strategy_tag == "S6B_EARLY_CUT");
+   mkt_ec.bid = 1.0940;
+   bool ec_dedup_ok = !ec_eng.EvaluateExit(pos_ec, TF_H1, mkt_ec, ec_bars, ec_prof, NULL, ec_adv);
+   ec_bars[0].time += 3600; ec_bars[1].time += 3600; ec_bars[2].time += 3600; ec_bars[3].time += 3600; ec_bars[4].time += 3600;
+   bool ec_next_bar = (ec_eng.EvaluateExit(pos_ec, TF_H1, mkt_ec, ec_bars, ec_prof, NULL, ec_adv) &&
+                       ec_adv.exit_now && ec_adv.strategy_tag == "S6B_EARLY_CUT");
+   ec_eng.Reset();
+   ec_prof.early_cut_bars = 1;
+   pos_ec.open_time = ec_bars[2].time; // bars_held = 2 > 1 -> must NOT fire
+   bool ec_after_win = !ec_eng.EvaluateExit(pos_ec, TF_H1, mkt_ec, ec_bars, ec_prof, NULL, ec_adv);
+   ec_eng.Reset();
+   ec_prof.early_cut_bars = 24;
+   pos_ec.open_time = ec_bars[1].time;
+   pos_ec.sl = 1.1001; // BE/profit-side SL -> must NOT fire
+   bool ec_be_skip = !ec_eng.EvaluateExit(pos_ec, TF_H1, mkt_ec, ec_bars, ec_prof, NULL, ec_adv);
+   Check(ec_live_cnt && ec_fires_1 && ec_dedup_ok && ec_next_bar && ec_after_win && ec_be_skip,
+         "S6B.ExitEngine early_cut fires 1..N once/bar on loss-side SL only");
+
+   // 11b. CalendarTOM sets suppress_trail=true & CCompositeStrategy propagates per active child
+   CSixBlockStrategy s6b_tom_p2;
+   s6b_tom_p2.Configure(prof, S6B_EDGE_CALENDAR_TOM);
+   CCompositeStrategy comp_tom;
+   comp_tom.Configure("ZT_TOM_COMP", AGG_PRIORITY, EXIT_ACTIVE_CHILD);
+   comp_tom.AddChild(GetPointer(s6b_tom_p2));
+   comp_tom.AddChild(GetPointer(s6b_don));
+   PositionInfo pos_t0;
+   pos_t0.Reset();
+   pos_t0.position_id = 888; pos_t0.is_long = true; pos_t0.open_time = tom_hold[2].time;
+   comp_tom.SetActiveChild(0);
+   cx_ac = comp_tom.ExitBlock();
+   ExitAdvice tom_sup_adv;
+   bool tom_sup_on = (!cx_ac.Evaluate(pos_t0, TF_D1, mkt, tom_hold, tom_sup_adv) && tom_sup_adv.suppress_trail);
+   PositionInfo pos_t1;
+   pos_t1.Reset();
+   pos_t1.position_id = 889; pos_t1.is_long = true; pos_t1.open_time = tom_hold[2].time;
+   comp_tom.SetActiveChild(1);
+   ExitAdvice don_sup_adv;
+   bool don_sup_off = (!cx_ac.Evaluate(pos_t1, TF_D1, mkt, tom_hold, don_sup_adv) && !don_sup_adv.suppress_trail);
+   Check(tom_sup_on && don_sup_off,
+         "CalendarTOM sets suppress_trail=true only for active TOM child");
+
+   // 11c. CoordinatorMT5 expires zero-timestamp (ts <= 0) stale slot
+   CoordinatorMT5_Bind();
+   CoordExposure ce_zero;
+   ce_zero.slot_key = "SLOT_ZERO"; ce_zero.symbol = "M6A"; ce_zero.sector = SEC_FX;
+   ce_zero.usd_fx_dir = 1; ce_zero.margin_usd = 500.0; ce_zero.open_risk_usd = 200.0; ce_zero.open_count = 1; ce_zero.updated_at = 0;
+   Coord_Publish("TEST_ACC_ZERO", ce_zero);
+   CoordTotals ct_zero;
+   Coord_ReadTotals("TEST_ACC_ZERO", "SLOT_M6E", 1704153630, 120, ct_zero);
+   Check(ct_zero.total_margin_usd == 0.0 && ct_zero.total_open_risk_usd == 0.0,
+         "CoordinatorMT5 expires zero-timestamp stale slot");
+   Coord_Remove("TEST_ACC_ZERO", "SLOT_ZERO");
+   CoordinatorMT5_Unbind();
+
+   // 11d. Risk_BuildOrder populates unit_margin_usd under SM_Floor when compute_unit_margin=true
+   CMockMetaMarginAdapter mm_ad;
+   mm_ad.SetInner(orig_ad);
+   Platform_SetAdapter(GetPointer(mm_ad));
+   Market_ClearCache();
+   RiskContext rc_um;
+   rc_um.Reset();
+   rc_um.equity = 15000.0; rc_um.margin_free = 15000.0; rc_um.risk_per_trade = 1.0;
+   rc_um.min_rr = 0.0; rc_um.min_stop_pts = 0.0; rc_um.max_margin_usage_pct = 0.0;
+   rc_um.require_integer_volume = true; rc_um.sizing_mode = SM_Floor; rc_um.compute_unit_margin = true;
+   SizingDecision d_um = Risk_BuildOrder(rc_um, rsig);
+   Platform_SetAdapter(orig_ad);
+   Market_ClearCache();
+   Check(d_um.ret.code == RC_OK && MathAbs(d_um.unit_margin_usd - 231.0) < 1e-6,
+         "Risk_BuildOrder populates unit_margin_usd under SM_Floor when compute_unit_margin=true");
 
    PlatformMT5_Unbind();
    PrintFormat("SUMMARY: passed=%d failed=%d -> %s", g_passed, g_failed, (g_failed == 0 ? "PASS" : "FAIL"));

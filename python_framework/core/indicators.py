@@ -41,6 +41,9 @@ def calc_wilder_atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 1
 
 def calc_chop14(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 14) -> np.ndarray:
     """Dreiss Choppiness Index (0=pure trend, 100=pure sideways)."""
+    n = len(c)
+    if n == 0 or period <= 1:
+        return np.full(n, np.nan, dtype=np.float64)
     pc = np.r_[np.nan, c[:-1]]
     tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
     tr[0] = h[0] - l[0]
@@ -51,6 +54,16 @@ def calc_chop14(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 14) -
     with np.errstate(divide="ignore", invalid="ignore"):
         chop = 100.0 * np.log10(np.where(rng > 0.0, tr_sum / rng, np.nan)) / np.log10(float(period))
     return np.where(np.isfinite(chop), np.clip(chop, 0.0, 100.0), np.nan)
+
+
+def in_session_hm(ct_hm: np.ndarray, start_hm: int, end_hm: int) -> np.ndarray:
+    """Check HHMM membership in [start_hm, end_hm), supporting overnight wrap-around."""
+    hm = np.asarray(ct_hm, dtype=np.int32)
+    if start_hm == end_hm:
+        return np.ones(len(hm), dtype=bool)
+    if start_hm < end_hm:
+        return (hm >= start_hm) & (hm < end_hm)
+    return (hm >= start_hm) | (hm < end_hm)
 
 
 def calc_donchian(h: np.ndarray, l: np.ndarray, lookback: int = 55) -> tuple[np.ndarray, np.ndarray]:
@@ -220,12 +233,18 @@ def enrich_bar_frame(df: pd.DataFrame, is_d1: bool = False) -> pd.DataFrame:
     c = out["c"].to_numpy(dtype=np.float64)
     vol = out["vol"].to_numpy(dtype=np.float64) if "vol" in out.columns else np.ones(len(c), dtype=np.float64)
 
-    out["prev_c"] = np.r_[np.nan, c[:-1]]
-    out["prev_h"] = np.r_[np.nan, h[:-1]]
-    out["prev_l"] = np.r_[np.nan, l[:-1]]
+    if len(c) == 0:
+        empty = np.empty(0, dtype=np.float64)
+        out["prev_c"] = empty
+        out["prev_h"] = empty
+        out["prev_l"] = empty
+    else:
+        out["prev_c"] = np.r_[np.nan, c[:-1]]
+        out["prev_h"] = np.r_[np.nan, h[:-1]]
+        out["prev_l"] = np.r_[np.nan, l[:-1]]
     out["bar_rng"] = h - l
     out["atr"] = calc_wilder_atr(h, l, c, 14)
-    out["prev_atr"] = np.r_[np.nan, out["atr"].to_numpy(dtype=np.float64)[:-1]]
+    out["prev_atr"] = np.empty(0, dtype=np.float64) if len(c) == 0 else np.r_[np.nan, out["atr"].to_numpy(dtype=np.float64)[:-1]]
     out["atr_ma50"] = calc_sma(out["atr"].to_numpy(dtype=np.float64), 50)
     out["sma5"] = calc_sma(c, 5)
     out["sma20"] = calc_sma(c, 20)

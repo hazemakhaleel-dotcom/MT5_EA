@@ -576,6 +576,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
          else
             PM_ResetForcedBackoff(sym);
         }
+      Kernel_RefreshCoordinatorHeartbeat(sym, server_now);
       return(true);
      }
 
@@ -760,6 +761,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    rc.round_nearest_integer     = g_kernel_cfg.round_nearest_integer;
    rc.max_pos_margin_pct        = g_kernel_cfg.max_pos_margin_pct;
    rc.soft_brake_active         = State_IsSoftBrakeActive();
+   rc.compute_unit_margin       = (g_kernel_cfg.portfolio_max_total_margin_pct > 0.0);
    OrderIntent intents[];
    EntrySignal risk_retry_signals[];
    const int intent_cnt = Risk_BuildIntents(rc, signals, magic_base, intents, risk_retry_signals);

@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ...core.indicators import in_session_hm
 from ..contracts import BaseEdge, EdgeOutput, SymbolProfile, WeatherFrame, WeatherMode
 
 
@@ -75,7 +76,7 @@ class TrendlineBreakoutEdge(BaseEdge):
         ha_ok = np.isfinite(hatr) & (hatr > 0.0) & np.isfinite(cp)
         up = ha_ok & np.isfinite(tres) & (cp <= tres + 0.15 * hatr) & (c > tres + self.b_buf * hatr) & np.isfinite(hs200) & (hc > hs200)
         dn = ha_ok & np.isfinite(tsup) & (cp >= tsup - 0.15 * hatr) & (c < tsup - self.b_buf * hatr) & np.isfinite(hs200) & (hc < hs200)
-        sess = (ct_hm >= self.start_hm) & (ct_hm < self.end_hm) & np.isfinite(vr) & (vr >= self.min_vr)
+        sess = in_session_hm(ct_hm, self.start_hm, self.end_hm) & np.isfinite(vr) & (vr >= self.min_vr)
         sig = np.where(sess & up & ~dn, 1, np.where(sess & dn & ~up, -1, 0)).astype(np.int8)
         return EdgeOutput(
             name=self.name, timeframe=self.timeframe, weather_mode=self.weather_mode,

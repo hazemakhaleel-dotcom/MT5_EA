@@ -31,7 +31,9 @@ class TurnOfMonthEdge(BaseEdge):
         rem_wd = df["rem_wdays"].to_numpy(dtype=np.int32)
         atr = df["atr"].to_numpy(dtype=np.float64)
         sig = np.where(rem_wd == self.l_rem, 1, np.where(wd_in == self.s_in, -1, 0)).astype(np.int8)
-        exit_sig = np.where(rem_wd == 0, 1, np.where(wd_in == self.s_out, -1, 0)).astype(np.int8)
+        exit_l = (rem_wd == 0)
+        exit_s = (wd_in == self.s_out)
+        exit_sig = np.where(exit_l & exit_s, 2, np.where(exit_l, 1, np.where(exit_s, -1, 0))).astype(np.int8)
         return EdgeOutput(
             name=self.name, timeframe=self.timeframe, weather_mode=self.weather_mode,
             df=df, sig=sig, sl_dist=self.sl_m * atr, exit_sig=exit_sig,

@@ -284,8 +284,12 @@ public:
          if(child != NULL)
            {
             IExitSignalBlock *exit_blk = child.ExitBlock();
-            if(exit_blk != NULL && exit_blk.Evaluate(pos, tf, mkt, bars, out_adv))
+            ExitAdvice child_adv;
+            if(exit_blk != NULL && exit_blk.Evaluate(pos, tf, mkt, bars, child_adv))
+              {
+               out_adv = child_adv;
                return(true);
+              }
            }
         }
       return(false);

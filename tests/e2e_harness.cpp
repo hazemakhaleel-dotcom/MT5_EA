@@ -5777,6 +5777,199 @@ static void RunScenarios() {
         ECheck(val_ok && hb_ok && local_cap_ok,
                "E2E-119: Validation hardening, coordinator heartbeat throttle & single-chart local caps");
     }
+
+    // 120. Pass-2 review: INP_PMTrailATRTF (H4 ATR on H1 chart), ExitAdvice.suppress_trail,
+    //      KILL_ACTIVE coordinator heartbeat refresh, and SM_Floor compute_unit_margin cap.
+    {
+        // 120a. ValidateInputs rejects invalid INP_PMTrailATRTF and accepts PERIOD_H4
+        auto orig_tr_tf = INP_PMTrailATRTF;
+        INP_PMTrailATRTF = static_cast<ENUM_TIMEFRAMES>(99999);
+        bool bad_tr_tf = !ValidateInputs();
+        INP_PMTrailATRTF = PERIOD_H4;
+        bool good_tr_tf = ValidateInputs();
+        INP_PMTrailATRTF = orig_tr_tf;
+
+        // 120b. PM_Step uses H4 ATR (0.0040) instead of H1 ATR (0.0005) when trail_atr_tf = TF_H4
+        struct CH4VsH1Adapter120 : public CPlatformAdapterDecorator {
+            datetime base_t = 0;
+            int CopyBars(const string s, const Timeframe tf, const int cnt, MqlArray<Bar> &out) override {
+                if (cnt <= 0) return 0;
+                int n = cnt;
+                out.resize(n);
+                int sec = (tf == TF_H4 ? 14400 : 3600);
+                double rng = (tf == TF_H4 ? 0.0040 : 0.0005);
+                for (int i = 0; i < n; ++i) {
+                    out[i].time = base_t - static_cast<datetime>(i * sec);
+                    out[i].open = 1.10000;
+                    out[i].high = 1.10000 + rng * 0.5;
+                    out[i].low  = 1.10000 - rng * 0.5;
+                    out[i].close = 1.10000;
+                    out[i].volume = 100;
+                    out[i].spread = 1;
+                }
+                return n;
+            }
+            datetime GetBarTime(const string s, const Timeframe tf, const int shift) override {
+                int sec = (tf == TF_H4 ? 14400 : 3600);
+                return base_t - static_cast<datetime>(shift * sec);
+            }
+        };
+        struct CSuppressTrailExit120 : public IExitSignalBlock {
+            string Name() override { return "SUPPRESS_TRAIL_120"; }
+            int RequiredBars() override { return 5; }
+            void Reset() override {}
+            bool Evaluate(const PositionInfo&, const Timeframe, const MarketSnapshot&, const MqlArray<Bar>&, ExitAdvice &out) override {
+                out.Reset();
+                out.suppress_trail = true;
+                return false;
+            }
+        };
+        ResetEnv("EURUSD", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.00001;
+        g_env().stop_level_pts = 0; g_env().freeze_level_pts = 0;
+        g_env().bid = 1.10500; g_env().ask = 1.10510;
+        datetime bt120 = 1735689600;
+        g_env().server_time = bt120 + 60;
+        Market_ClearCache(); Exec_ClearCache(); PM_ClearState(); Signals_ClearAll(); State_Init(StateConfig());
+        MarketConfig mcfg120; mcfg120.Reset(); Market_Configure(mcfg120);
+        ExecPolicy pol120; pol120.Reset();
+        Exec_SetPolicy(pol120);
+        MockPos p120; p120.ticket = 12001; p120.position_id = 12001; p120.symbol = "EURUSD";
+        p120.type = POSITION_TYPE_BUY; p120.volume = 0.1; p120.open_price = 1.10000; p120.sl = 1.09000; p120.magic = TSB_MAGIC_BASE + 1;
+        g_env().positions.push_back(p120);
+        Exec_SetScope("EURUSD", TSB_MAGIC_BASE, true);
+        ReconcileReport rr120; Exec_Reconcile(rr120);
+        CH4VsH1Adapter120 adp120; adp120.base_t = bt120;
+        IPlatformAdapter *orig120 = g_platform_adapter;
+        adp120.SetInner(orig120);
+        Platform_SetAdapter(GetPointer(adp120));
+        MarketSnapshot m120; Market_Snapshot("EURUSD", m120, bt120 + 60);
+        PMConfig pmc120; pmc120.Reset();
+        pmc120.trail.mode = PM_TRAIL_ATR; pmc120.trail.be_trigger_r = 0.0;
+        pmc120.trail.atr_mult = 1.0; pmc120.trail.min_move_pts = 1.0;
+        pmc120.trail.modify_throttle_sec = 0; pmc120.trail.max_spread_pts = 40.0;
+        pmc120.trail_atr_period = 14; pmc120.trail_atr_tf = TF_H4;
+        PMStepResult res120;
+        PM_Step("EURUSD", TF_H1, m120, bt120 + 60, pmc120, res120);
+        const double sl_after_h4 = (g_env().positions.empty() ? -1.0 : g_env().positions[0].sl);
+        bool h4_atr_ok = (res120.trails_executed == 1 && sl_after_h4 > 0.0 &&
+                          MathAbs(sl_after_h4 - 1.10100) < 1e-5);
+        // Now register suppress_trail exit block and verify no further SL tighten at higher price
+        CSuppressTrailExit120 sup120;
+        Signals_RegisterExit(GetPointer(sup120));
+        g_env().bid = 1.10800; g_env().ask = 1.10810;
+        Market_Snapshot("EURUSD", m120, bt120 + 120);
+        PMStepResult res120s;
+        PM_Step("EURUSD", TF_H1, m120, bt120 + 120, pmc120, res120s);
+        const double sl_after_sup = (g_env().positions.empty() ? -1.0 : g_env().positions[0].sl);
+        bool suppress_ok = (res120s.trails_executed == 0 && sl_after_sup > 0.0 &&
+                            MathAbs(sl_after_sup - 1.10100) < 1e-5);
+        Platform_SetAdapter(orig120);
+        Signals_ClearAll();
+
+        // 120c. KILL_ACTIVE still refreshes coordinator heartbeat while broker session is closed
+        struct CCoordSpy120 : public IAccountCoordinator {
+            int pub_calls = 0;
+            bool PublishSlot(const string, const CoordExposure&) override { pub_calls++; return true; }
+            bool RemoveSlot(const string, const string) override { return true; }
+            bool ReadAccountTotals(const string, const string, const datetime, const int, CoordTotals &out) override { out.Reset(); return true; }
+        };
+        ResetEnv("M6E", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 0;
+        g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.0001;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25; g_env().margin_per_lot = 231.0;
+        g_env().bid = 1.1000; g_env().ask = 1.1001;
+        g_env().use_day_sessions = true; // no sessions populated -> broker_session_open=false (closed)
+        g_env().server_time = bt120 + 60;
+        CCoordSpy120 spy120;
+        Coord_Set(&spy120);
+        INP_KernelSymbol = "M6E"; INP_KernelTimeframe = PERIOD_D1;
+        INP_KernelPersistState = false; INP_KernelUseTimer = false; INP_KernelStartPaused = false;
+        INP_PortfolioCoordEnable = true; INP_PortfolioCoordTTLSec = 120;
+        KernelConfig k120; BuildKernelConfig(k120);
+        Kernel_Init(k120);
+        MockPos kp120; kp120.ticket = 12002; kp120.position_id = 12002; kp120.symbol = "M6E";
+        kp120.type = POSITION_TYPE_BUY; kp120.volume = 1.0; kp120.open_price = 1.1000; kp120.sl = 1.0920; kp120.magic = 900001;
+        g_env().positions.push_back(kp120);
+        ReconcileReport krr120; Exec_Reconcile(krr120);
+        Kernel_TriggerKill("TEST_KILL_HB");
+        int pub_before120 = spy120.pub_calls;
+        Kernel_Tick();
+        g_env().server_time += 40;
+        Kernel_Tick();
+        bool kill_hb_ok = (spy120.pub_calls > pub_before120);
+        Kernel_Deinit(0);
+        Coord_Clear();
+
+        // 120d. SM_Floor + max_margin_usage_pct=0 + portfolio_max_total_margin_pct=10 enforces margin cap
+        ResetEnv("M6E", ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+        g_env().is_tester = 1;
+        g_env().digits = 5; g_env().point = 0.00001; g_env().tick_size = 0.0001;
+        g_env().tick_value = 1.25; g_env().tick_value_loss = 1.25;
+        g_env().lot_step = 1.0; g_env().min_lot = 1.0; g_env().max_lot = 12.0;
+        g_env().margin_per_lot = 1500.0;
+        g_env().equity = 10000.0; g_env().balance = 10000.0; g_env().margin_free = 10000.0;
+        g_env().bid = 1.1000; g_env().ask = 1.1001;
+        g_env().bars.clear();
+        for (int i = 0; i < 10; ++i) {
+            MqlRates r; r.time = bt120 - i * 86400; r.open = 1.1000; r.high = 1.1010; r.low = 1.0990; r.close = 1.1000; r.tick_volume = 100; r.real_volume = 100; r.spread = 1;
+            g_env().bars.push_back(r);
+        }
+        struct CLong120 : public IEntrySignalBlock {
+            string Name() override { return "LONG_120"; }
+            int RequiredBars() override { return 5; }
+            void Reset() override {}
+            bool Evaluate(const string s, const Timeframe tf, const MarketSnapshot &mkt, const MqlArray<Bar> &b, EntrySignal &out) override {
+                out.Reset(); out.symbol = s; out.strategy_tag = "LONG_120"; out.side = ES_Long; out.order_kind = OK_Market;
+                out.entry_price = mkt.ask; out.sl_price = mkt.ask - 0.0080; out.strength_0_100 = 80; return true;
+            }
+        };
+        CLong120 sig120;
+        INP_KernelSymbol = "M6E"; INP_KernelTimeframe = PERIOD_D1; INP_KernelStartPaused = false;
+        INP_RiskSizingMode = SM_Floor; INP_RiskPerTradePct = 1.0; INP_MinRiskReward = 0.0;
+        INP_RiskMinStopPts = 0.0; INP_RiskMaxMarginPct = 0.0; INP_RiskRequireIntVol = true;
+        INP_PortfolioCoordEnable = false; INP_PortfolioClampToFit = false;
+        INP_PortfolioMaxTotalMarginPct = 10.0; // $1000 cap vs $1500/lot -> must reject!
+        INP_ExecMaxSpreadPts = 10.0;
+        BuildKernelConfig(k120);
+        Signals_ClearAll();
+        Signals_RegisterEntry(GetPointer(sig120));
+        Kernel_Init(k120);
+        int sends_before120 = g_env().send_calls;
+        Kernel_Tick();
+        bool floor_mg_ok = (g_env().send_calls == sends_before120 && g_env().positions.empty());
+        Kernel_Deinit(0);
+        Signals_ClearAll();
+
+        // Restore ALL modified globals back to exact v4.5 defaults
+        INP_KernelSymbol               = "";
+        INP_KernelTimeframe            = PERIOD_CURRENT;
+        INP_KernelUseTimer             = true;
+        INP_KernelPersistState         = true;
+        INP_KernelStartPaused          = true;
+        INP_RiskPerTradePct            = 0.5;
+        INP_MinRiskReward              = 1.5;
+        INP_RiskMinStopPts             = 10.0;
+        INP_RiskMaxMarginPct           = 50.0;
+        INP_RiskRequireIntVol          = false;
+        INP_RiskSizingMode             = SM_Floor;
+        INP_PortfolioClampToFit        = false;
+        INP_PortfolioMaxTotalMarginPct = 0.0;
+        INP_PortfolioCoordEnable       = false;
+        INP_PortfolioCoordTTLSec       = 120;
+        INP_PMTrailATRTF               = PERIOD_CURRENT;
+        INP_ExecMaxSpreadPts           = 30.0;
+        g_env().is_tester              = 1;
+
+        if (!(bad_tr_tf && good_tr_tf && h4_atr_ok && suppress_ok && kill_hb_ok && floor_mg_ok)) {
+            std::printf("  [INFO] E2E-120 bad_tr_tf=%d good_tr_tf=%d h4_atr_ok=%d (trails=%d sl=%.5f) suppress_ok=%d (trails=%d sl=%.5f) kill_hb_ok=%d (pub=%d before=%d) floor_mg_ok=%d\n",
+                        bad_tr_tf, good_tr_tf, h4_atr_ok, res120.trails_executed, sl_after_h4,
+                        suppress_ok, res120s.trails_executed, sl_after_sup,
+                        kill_hb_ok, spy120.pub_calls, pub_before120, floor_mg_ok);
+        }
+        ECheck(bad_tr_tf && good_tr_tf && h4_atr_ok && suppress_ok && kill_hb_ok && floor_mg_ok,
+               "E2E-120: INP_PMTrailATRTF H4 ATR, suppress_trail, KILL_ACTIVE heartbeat & SM_Floor unit margin cap");
+    }
 }
 
 
