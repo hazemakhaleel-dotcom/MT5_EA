@@ -9,13 +9,15 @@
 
 enum ENUM_StrategyId
   {
-   STRAT_EMA_CROSS = 0   // EMA Cross (Trend Crossover)
+   STRAT_EMA_CROSS = 0,  // EMA Cross (Trend Crossover)
+   STRAT_SIX_BLOCK = 1   // Six-Block Modular Framework (V2.4c)
   };
 
 input group "Strategy Selector"
 input ENUM_StrategyId INP_StrategyId              = STRAT_EMA_CROSS; // Active strategy
 
 #include "StrategyInputs/EMACross.inputs.mqh"
+#include "StrategyInputs/SixBlock.inputs.mqh"
 
 input group "Kernel & Runtime"
 input string           INP_KernelSymbol            = "";             // Trade symbol (blank=chart)
@@ -59,6 +61,8 @@ input double          INP_StateMaxDailyDDPct      = 3.0;            // Max daily
 input bool            INP_StateKillOnDailyDD      = true;           // Trigger Kill on daily DD breach
 input double          INP_StateMaxTotalDDPct      = 8.0;            // Max peak-equity DD % (0=off)
 input bool            INP_StateKillOnTotalDD      = true;           // Trigger Kill on total DD breach
+input double          INP_StateSoftBrakeDDPct     = 0.0;            // Soft brake DD trigger % (0=off)
+input double          INP_StateSoftBrakeResetPct  = 4.0;            // Soft brake reset DD %
 input int             INP_StateErrorStormCount    = 5;              // Consecutive errors for ErrorStorm
 input int             INP_StateLatencyWarnMs      = 2000;           // Tick latency warning (ms)
 
@@ -73,6 +77,11 @@ input double          INP_RiskMaxMarginPct        = 50.0;           // Max free 
 input double          INP_RiskMaxVolumeCap        = 0.0;            // Hard max volume cap (0=broker)
 input bool            INP_RiskRequireIntVol       = false;          // Require whole contracts/shares
 input double          INP_RiskRoundTurnCost       = 0.0;            // Round-turn cost/lot in R:R & risk
+input SizingMode      INP_RiskSizingMode          = SM_Floor;       // Sizing mode (Floor / ThreeZone)
+input double          INP_RiskMaxSingleTradePct   = 0.0;            // Hard single-trade stop cap % (0=off)
+input double          INP_RiskQuietFloorUSD       = 0.0;            // Zone 3 quiet-bar floor USD (0=off)
+input bool            INP_RiskRoundNearestInt     = false;          // Zone 3 nearest-integer rounding
+input double          INP_RiskMaxPosMarginPct     = 0.0;            // Single-pos margin cap % (0=off)
 
 input group "Portfolio Constraints"
 input int             INP_PortfolioMaxConcurrent      = 1;          // Max open positions (chart scope)
@@ -80,6 +89,15 @@ input int             INP_PortfolioMaxPerSymbol       = 1;          // Max open 
 input double          INP_PortfolioMaxOpenRiskPct     = 2.0;        // Max open risk % (chart scope, 0=off)
 input bool            INP_PortfolioAllowHedgingSymbol = false;      // Allow hedge on HEDGING acct
 input bool            INP_PortfolioSingleStratNet     = false;      // One strategy/symbol on netting
+input SectorId        INP_PortfolioSector             = SEC_Other;  // Symbol sector for account caps
+input int             INP_PortfolioUsdFxDir           = 0;          // Long USD FX sign (+1/-1/0)
+input bool            INP_PortfolioClampToFit         = false;      // Step qty down to fit all caps
+input double          INP_PortfolioMaxTotalMarginPct  = 0.0;        // Account total margin cap % (0=off)
+input double          INP_PortfolioMaxUsdFxRiskPct    = 0.0;        // Same-dir USD FX open risk % (0=off)
+input double          INP_PortfolioMaxAgRiskPct       = 0.0;        // Ag/Grains open risk cap % (0=off)
+input int             INP_PortfolioMaxAgOpenCount     = 0;          // Max open Ag/Grains trades (0=off)
+input bool            INP_PortfolioCoordEnable        = false;      // Share exposure across MT5 charts
+input int             INP_PortfolioCoordTTLSec        = 120;        // Coordinator slot stale TTL (sec)
 
 input group "Execution / OMS"
 input int                     INP_ExecMaxDeviationPts  = 10;                // Max slippage deviation (units)
@@ -98,6 +116,7 @@ input double            INP_PMBETriggerR           = 1.0;           // Break-eve
 input double            INP_PMBEBufferPts          = 5.0;           // Break-even buffer (pts/ticks)
 input double            INP_PMTrailFixedPts        = 150.0;         // Fixed trail dist (pts/ticks)
 input int               INP_PMTrailATRPeriod       = 14;            // ATR period for trailing
+input ENUM_TIMEFRAMES   INP_PMTrailATRTF           = PERIOD_CURRENT;// ATR trail timeframe (CURRENT=chart)
 input double            INP_PMTrailATRMult         = 2.0;           // ATR trail multiplier
 input double            INP_PMTrailPercent         = 1.0;           // Percent trail distance (%)
 input double            INP_PMMinMovePoints        = 20.0;          // Min SL step move (pts/ticks)

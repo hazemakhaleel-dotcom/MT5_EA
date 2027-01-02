@@ -296,6 +296,7 @@ struct ExitAdvice
    double     reverse_tp_dist;
    int        reverse_strength;
    string     strategy_tag;
+   bool       suppress_trail;
 
    ExitAdvice()
      {
@@ -311,6 +312,7 @@ struct ExitAdvice
       reverse_tp_dist  = 0.0;
       reverse_strength = 0;
       strategy_tag     = "";
+      suppress_trail   = false;
      }
   };
 

@@ -375,7 +375,10 @@ inline bool PM_Step(const string symbol,
 
    double atr_value = 0.0;
    if(cfg.trail.mode == PM_TRAIL_ATR && cfg.trail_atr_period > 0)
-      atr_value = PM_GetCachedATR(symbol, tf, cfg.trail_atr_period);
+     {
+      const Timeframe atr_tf = (cfg.trail_atr_tf != TF_CURRENT ? cfg.trail_atr_tf : tf);
+      atr_value = PM_GetCachedATR(symbol, atr_tf, cfg.trail_atr_period);
+     }
 
    for(int i = 0; i < np; ++i)
      {
@@ -440,6 +443,8 @@ inline bool PM_Step(const string symbol,
          PM_ProcessStrategyExit(positions[i], adv, mkt, cfg.allow_hedging, res);
          continue;
         }
+      if(adv.suppress_trail)
+         skip_trail = true;
 
       if(skip_trail)
          continue;

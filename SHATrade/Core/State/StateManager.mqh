@@ -15,7 +15,7 @@ static StateConfig g_state_cfg;
 static Telemetry   g_state_telemetry;
 static ulong       g_state_persist_rev = 0;
 
-#define STATE_PERSIST_HEALTH_MASK ((uint)HF_DailyDDReached | (uint)HF_TotalDDReached | (uint)HF_ErrorStorm)
+#define STATE_PERSIST_HEALTH_MASK ((uint)HF_DailyDDReached | (uint)HF_TotalDDReached | (uint)HF_ErrorStorm | (uint)HF_SoftBrakeActive)
 
 inline ulong State_PersistRev()
   {
@@ -80,6 +80,11 @@ inline double State_PeakEquity()
    return(g_state_telemetry.peak_equity);
   }
 
+inline bool State_IsSoftBrakeActive()
+  {
+   return(g_state_telemetry.soft_brake_active);
+  }
+
 inline void State_SetPause(const bool active, const string reason = "")
   {
    const string next_reason = (active ? reason : "");
@@ -134,7 +139,8 @@ inline void State_RestorePersisted(const long saved_day_key,
                                    const string kill_reason,
                                    const bool paused,
                                    const string pause_reason,
-                                   const datetime now)
+                                   const datetime now,
+                                   const bool soft_brake_active = false)
   {
    if(saved_peak_eq > g_state_telemetry.peak_equity)
       g_state_telemetry.peak_equity = saved_peak_eq;
@@ -160,6 +166,11 @@ inline void State_RestorePersisted(const long saved_day_key,
       State_AddHealth(HF_TotalDDReached);
    if(error_storm_latched)
       State_AddHealth(HF_ErrorStorm);
+   if(soft_brake_active)
+     {
+      g_state_telemetry.soft_brake_active = true;
+      State_AddHealth(HF_SoftBrakeActive);
+     }
 
    if(kill_active && !g_state_telemetry.kill_active)
       State_SetKill(true, (kill_reason != "" ? kill_reason : "RESTORED_KILL"));
@@ -229,6 +240,27 @@ inline void State_UpdateAccount(const double equity, const datetime now)
       g_state_telemetry.total_dd_pct = (tdd > 0.0 ? tdd : 0.0);
      }
 
+   // Universal Soft Drawdown Brake with hysteresis (trigger at soft_brake_dd_pct, reset at soft_brake_reset_pct).
+   if(g_state_cfg.soft_brake_dd_pct > 0.0)
+     {
+      if(!g_state_telemetry.soft_brake_active && g_state_telemetry.total_dd_pct >= g_state_cfg.soft_brake_dd_pct)
+        {
+         g_state_telemetry.soft_brake_active = true;
+         State_AddHealth(HF_SoftBrakeActive);
+         g_state_persist_rev++;
+         Kernel_Log("SOFT_BRAKE_ON", StringFormat("tdd=%.2f%% thr=%.2f%%",
+                    g_state_telemetry.total_dd_pct, g_state_cfg.soft_brake_dd_pct));
+        }
+      else if(g_state_telemetry.soft_brake_active && g_state_telemetry.total_dd_pct <= g_state_cfg.soft_brake_reset_pct)
+        {
+         g_state_telemetry.soft_brake_active = false;
+         State_ClearHealth(HF_SoftBrakeActive);
+         g_state_persist_rev++;
+         Kernel_Log("SOFT_BRAKE_OFF", StringFormat("tdd=%.2f%% reset=%.2f%%",
+                    g_state_telemetry.total_dd_pct, g_state_cfg.soft_brake_reset_pct));
+        }
+     }
+
    // Latch HF_DailyDDReached until the next day rollover to prevent intraday flapping.
    if(g_state_cfg.max_daily_dd_pct > 0.0 && g_state_telemetry.daily_dd_pct >= g_state_cfg.max_daily_dd_pct)
      {
@@ -262,9 +294,11 @@ inline void State_UpdateAccount(const double equity, const datetime now)
 // Explicit manual reset API for latched HF_TotalDDReached and peak-equity high-water mark.
 inline void State_ResetTotalDD(const double new_peak_equity = 0.0)
   {
-   g_state_telemetry.peak_equity  = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
-   g_state_telemetry.total_dd_pct = 0.0;
+   g_state_telemetry.peak_equity       = (new_peak_equity > 0.0 ? new_peak_equity : g_state_telemetry.current_equity);
+   g_state_telemetry.total_dd_pct      = 0.0;
+   g_state_telemetry.soft_brake_active = false;
    State_ClearHealth(HF_TotalDDReached);
+   State_ClearHealth(HF_SoftBrakeActive);
    g_state_persist_rev++;
   }
 

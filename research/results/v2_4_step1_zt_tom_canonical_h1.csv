@@ -1,0 +1,2 @@
+variant,tr_h1,n_l_h1,n_s_h1,pf_h1_0t,pf_h1_2t,net_h1_0t,net_h1_2t,h1_grn_2t,h1_ex_best_2t,h1_tstat_2t,h1_quality,h1_med_sl_usd,h1_p90_sl_usd,so_h1,h1_pass,y17_2t,y18_2t,y19_2t,y20_2t,y21_2t,skips_spread,skips_brk,exits_sl,exits_time,exits_sig,max_fill_delay_s,fill_delays_gt60
+CANONICAL_CME_PREFND_SP3_HUR_HOLD7,116,61,55,1.481,1.439,3806.35,3571.97,5,1912.41,1.213,4.726,313.88,551.38,0,1,12.31,154.4,408.76,2732.44,268.19,0,0,15,1,100,4200,4

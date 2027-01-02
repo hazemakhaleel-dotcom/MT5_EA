@@ -87,7 +87,8 @@ inline bool Risk_CalcStopRiskPerLot(const double stop_dist,
 
 inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
                                               const EntrySignal &sig,
-                                              const SymbolMeta &meta)
+                                              const SymbolMeta &meta,
+                                              const bool apply_soft_brake = true)
   {
    SizingDecision decision;
    decision.ret = RetMake(RC_SKIPPED, 0, "INIT");
@@ -192,7 +193,12 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
 
    if(!TSB::IsFinite(rc.min_stop_pts) || rc.min_stop_pts < 0.0 ||
       !TSB::IsFinite(rc.min_rr) || rc.min_rr < 0.0 ||
-      !TSB::IsFinite(rc.max_volume_cap) || rc.max_volume_cap < 0.0)
+      !TSB::IsFinite(rc.max_volume_cap) || rc.max_volume_cap < 0.0 ||
+      !TSB::IsFinite(rc.max_single_trade_risk_pct) || rc.max_single_trade_risk_pct < 0.0 ||
+      rc.max_single_trade_risk_pct > 100.0 ||
+      !TSB::IsFinite(rc.quiet_bar_risk_floor_usd) || rc.quiet_bar_risk_floor_usd < 0.0 ||
+      !TSB::IsFinite(rc.max_pos_margin_pct) || rc.max_pos_margin_pct < 0.0 ||
+      rc.max_pos_margin_pct > 100.0)
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
       return(decision);
@@ -262,23 +268,68 @@ inline SizingDecision Risk_BuildOrderWithMeta(const RiskContext &rc,
    if(rc.max_volume_cap > 0.0 && rc.max_volume_cap < max_lot)
       max_lot = rc.max_volume_cap;
 
-   // Floor to step so actual dollar risk never exceeds the configured risk %.
-   double floored = TSB::FloorToStep(raw_lots, step);
-   if(floored > max_lot)
-      floored = TSB::FloorToStep(max_lot, step);
+   decision.risk_per_lot = risk_per_lot;
+   double sized_lots = 0.0;
+   if(rc.sizing_mode == SM_ThreeZone)
+     {
+      const double cap_usd = (rc.max_single_trade_risk_pct > 0.0
+                              ? rc.equity * (rc.max_single_trade_risk_pct * 0.01)
+                              : 0.0);
+      // Zone 1: single-contract stop risk exceeds hard single-trade cap -> skip.
+      if(cap_usd > 0.0 && (min_lot * risk_per_lot) > (cap_usd + 1e-9))
+        {
+         decision.ret = RetMake(RC_SKIPPED, 0, "STOP_OVER_CAP");
+         return(decision);
+        }
+      // Zone 2: between target risk and cap -> single minimum contract.
+      if((min_lot * risk_per_lot) > capital_at_risk)
+        {
+         sized_lots = min_lot;
+        }
+      else
+        {
+         // Zone 3: quiet-bar floor + optional nearest-integer rounding.
+         const double eff_rpl = (rc.quiet_bar_risk_floor_usd > risk_per_lot
+                                 ? rc.quiet_bar_risk_floor_usd
+                                 : risk_per_lot);
+         const double ideal   = capital_at_risk / eff_rpl;
+         if(rc.round_nearest_integer)
+            sized_lots = MathMax(min_lot, MathFloor((ideal / step) + 0.5) * step);
+         else
+            sized_lots = MathMax(min_lot, TSB::FloorToStep(ideal, step));
+        }
+      if(sized_lots > max_lot)
+         sized_lots = TSB::FloorToStep(max_lot, step);
+      // Universal Soft Brake: halve size (never drop below min_lot).
+      if(apply_soft_brake && rc.soft_brake_active && sized_lots > min_lot)
+         sized_lots = MathMax(min_lot, TSB::FloorToStep(sized_lots * 0.5, step));
+      // Multi-contract single-trade stop cap invariant.
+      if(cap_usd > 0.0)
+        {
+         while(sized_lots > (min_lot + 1e-12) && (sized_lots * risk_per_lot) > (cap_usd + 1e-9))
+            sized_lots -= step;
+        }
+     }
+   else
+     {
+      // Default v4.5 SM_Floor: floor to step so actual dollar risk never exceeds risk %.
+      sized_lots = TSB::FloorToStep(raw_lots, step);
+      if(sized_lots > max_lot)
+         sized_lots = TSB::FloorToStep(max_lot, step);
+     }
 
-   if(!TSB::IsFinite(floored) || !TSB::IsFinite(risk_per_lot) || !TSB::IsFinite(ticks_to_stop))
+   if(!TSB::IsFinite(sized_lots) || !TSB::IsFinite(risk_per_lot) || !TSB::IsFinite(ticks_to_stop))
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "RISK_NON_FINITE");
       return(decision);
      }
 
-   if((floored + 1e-12) < min_lot || floored <= 0.0)
+   if((sized_lots + 1e-12) < min_lot || sized_lots <= 0.0)
      {
       decision.ret = RetMake(RC_SKIPPED, 0, "SIZE_BELOW_MIN");
       return(decision);
      }
-   decision.lots        = NormalizeDouble(floored, TSB::StepDigits(step));
+   decision.lots        = NormalizeDouble(sized_lots, TSB::StepDigits(step));
    decision.risk_amount = decision.lots * risk_per_lot;
    decision.ret         = RetOk("OK");
    return(decision);
@@ -404,9 +455,40 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         }
      }
 
-   SizingDecision decision = Risk_BuildOrderWithMeta(rc, eval_sig, meta);
+   SizingDecision decision = Risk_BuildOrderWithMeta(rc, eval_sig, meta, false);
    if(decision.ret.code != RC_OK)
       return(decision);
+   const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
+   const double norm_entry = TSB::NormalizePrice(eval_sig.entry_price, tick_size, meta.digits);
+   double step = 0.0, min_lot = 0.0;
+   Risk_ResolveLotConstraints(meta, rc, step, min_lot);
+
+   if(rc.sizing_mode == SM_ThreeZone)
+     {
+      double unit_mg = 0.0;
+      if(!Risk_CheckMarginVerified(sig.symbol, sig.side, min_lot, norm_entry, unit_mg, decision))
+         return(decision);
+      decision.unit_margin_usd = (min_lot > 0.0 ? (unit_mg / min_lot) : unit_mg);
+      double q = decision.lots;
+      if(rc.max_pos_margin_pct > 0.0 && decision.unit_margin_usd > 0.0)
+        {
+         const double pos_mg_cap = rc.equity * (rc.max_pos_margin_pct * 0.01);
+         const double max_by_pm  = MathMax(min_lot, TSB::FloorToStep(pos_mg_cap / decision.unit_margin_usd, step));
+         if(q > max_by_pm)
+            q = max_by_pm;
+        }
+      if(rc.soft_brake_active && q > min_lot)
+         q = MathMax(min_lot, TSB::FloorToStep(q * 0.5, step));
+      if(rc.max_single_trade_risk_pct > 0.0)
+        {
+         const double cap_usd = rc.equity * (rc.max_single_trade_risk_pct * 0.01);
+         while(q > (min_lot + 1e-12) && (q * decision.risk_per_lot) > (cap_usd + 1e-9))
+            q -= step;
+        }
+      decision.lots        = NormalizeDouble(q, TSB::StepDigits(step));
+      decision.risk_amount = decision.lots * decision.risk_per_lot;
+     }
+
    if(rc.max_margin_usage_pct > 0.0)
      {
       if(!TSB::IsFinite(rc.margin_free) || rc.margin_free <= 0.0)
@@ -417,8 +499,6 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
          return(decision);
         }
 
-      const double tick_size  = (TSB::IsFinite(meta.tick_size) && meta.tick_size > 0.0 ? meta.tick_size : meta.point);
-      const double norm_entry = TSB::NormalizePrice(eval_sig.entry_price, tick_size, meta.digits);
       const double pct_cap    = rc.margin_free * (rc.max_margin_usage_pct * 0.01);
       const double max_margin = (margin_budget_override >= 0.0
                                  ? MathMin(margin_budget_override, pct_cap)
@@ -434,13 +514,13 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
       double margin_req = 0.0;
       if(!Risk_CheckMarginVerified(sig.symbol, sig.side, decision.lots, norm_entry, margin_req, decision))
          return(decision);
+      if(decision.lots > 0.0 && decision.unit_margin_usd <= 0.0)
+         decision.unit_margin_usd = margin_req / decision.lots;
       if(margin_req > max_margin)
         {
          const double orig_lots = decision.lots;
-         double step = 0.0, min_lot = 0.0;
-         Risk_ResolveLotConstraints(meta, rc, step, min_lot);
-         const double scaled  = orig_lots * (max_margin / margin_req);
-         const double floored = TSB::FloorToStep(scaled, step);
+         const double scaled    = orig_lots * (max_margin / margin_req);
+         const double floored   = TSB::FloorToStep(scaled, step);
          if((floored + 1e-12) < min_lot)
            {
             decision.lots        = 0.0;
@@ -467,6 +547,13 @@ inline SizingDecision Risk_BuildOrder(const RiskContext &rc,
         {
          margin_used_out = margin_req;
         }
+     }
+   else if(rc.compute_unit_margin && decision.unit_margin_usd <= 0.0)
+     {
+      double unit_mg = 0.0;
+      if(!Risk_CheckMarginVerified(sig.symbol, sig.side, min_lot, norm_entry, unit_mg, decision))
+         return(decision);
+      decision.unit_margin_usd = (min_lot > 0.0 ? (unit_mg / min_lot) : unit_mg);
      }
 
    return(decision);

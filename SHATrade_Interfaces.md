@@ -1,6 +1,6 @@
 # SHATrade — Block Interfaces (Single Source of Truth)
 
-**Version:** v4.5 • **Updated:** December 24, 2026
+**Version:** v4.5 + Swappable 6-Block Platform • **Updated:** January 2, 2027
 
 ## Conventions
 
@@ -150,7 +150,7 @@ enum ExitReason {
 - `TickInfo`: `time, bid, ask, last, latency_ms, valid`
 - `MarketSnapshot`: `symbol, time, bid, ask, last, spread_pts, spread_units, broker_session_open, session_open, entry_window_open, flatten_window_active, contract_expiring, expiry_flatten_active, data_valid, latency_ms, account_mode, meta`
 - `EntrySignal`: `symbol, side, order_kind, entry_price, sl_price, tp_price, strength_0_100, ttl_sec, strategy_tag`
-- `ExitAdvice`: `exit_now, reason, reverse_side, reverse_sl_dist, reverse_tp_dist, reverse_strength, strategy_tag`
+- `ExitAdvice`: `exit_now, reason, reverse_side, reverse_sl_dist, reverse_tp_dist, reverse_strength, strategy_tag, suppress_trail`
 - `PositionInfo`: `ticket, position_id, symbol, is_long, volume, open_price, sl, tp, profit, swap, open_time, magic, comment, bracket_deferred, desired_sl, desired_tp, bracket_rearm_failures, last_rearm_time`
 - `OrderInfo`: `ticket, symbol, side, kind, volume, price_open, sl, tp, setup_time, expiration, magic, comment`
 
@@ -196,13 +196,13 @@ enum ExitReason {
   - Functions: `Portfolio_CountSymbolExposure`, `Portfolio_HasOppositeExposure`, `Portfolio_HasDifferentMagicOnSymbol`, `Portfolio_SelectIntents` (clamped `[0,100]` strength & finite RR tie-break)
 - **PositionManager** (`PM.types.mqh`, `PM.TradeLifecycle.mqh`, `PM.ExitExecutor.mqh`, `PositionManager.mqh`):
   - `PMTrailConfig`: adds `distance_unit, trigger_price_mode` (`5x` spread `mkt.last` sanity band)
-  - Helpers: `PM_TracksRev`, `PM_ExportTracks`, `PM_RestoreTracks` (validated), `PM_InitialRiskDistFromPos`, `PM_ResetForcedBackoff`, `PM_ExecuteForcedExit` (best-effort flatten on transient recon fail), `PM_ExecuteForcedWithBackoff`, `PM_Step` (`broker_session_known`-gated `broker_closed`, `PositionInfo.naked_audited`, `check_tp=false` SL trail, non-widening `PM_RearmBrackets`, `RetReason` checks)
+  - Helpers: `PM_TracksRev`, `PM_ExportTracks`, `PM_RestoreTracks` (validated), `PM_InitialRiskDistFromPos`, `PM_ResetForcedBackoff`, `PM_ExecuteForcedExit` (best-effort flatten on transient recon fail), `PM_ExecuteForcedWithBackoff`, `PM_Step` (`broker_session_known`-gated `broker_closed`, `PositionInfo.naked_audited`, `PMConfig.trail_atr_tf`, `ExitAdvice.suppress_trail`, `check_tp=false` SL trail, non-widening `PM_RearmBrackets`, `RetReason` checks)
 
 ### Layer 5 — `Core/Kernel/`
 - **Kernel** (`Kernel.types.mqh`, `Kernel.stateio.mqh`, `RuntimeKernel.mqh`):
   - `KernelConfig`: `asset_class, distance_unit, persist_state, max_volume_cap, require_integer_volume, round_turn_cost_per_lot, portfolio_max_open_risk_pct, enforce_single_strategy_netting` (plus core sub-configs); `Kernel_ApplyAssetClassProfile` lives in `Kernel.types.mqh`
   - `Kernel.stateio.mqh`: `Kernel_StateKey(symbol, magic_base)` (account-scoped with legacy 2-arg migration), `Kernel_ResetStateSaveCache`, `Kernel_StateSerializeCount`, `Kernel_SafePersistText`, `Kernel_BuildStateCorePayload`, `Kernel_CommitSavedRevs`, `Kernel_SaveStateImpl` (sets/clears `HF_StateSaveFailed`), `Kernel_LoadStateImpl`
-  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState`, `Kernel_ResetTotalDD`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (`!acc_ok` & `HF_StateSaveFailed` before bar-dedup, fail-closed `cur_bar_time <= 0`), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (64-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill(reason, clear_quarantine=false)`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
+  - `RuntimeKernel.mqh`: `Kernel_SaveState`, `Kernel_LoadState`, `Kernel_ResetTotalDD`, `Kernel_MagicBase`, `Kernel_MergeSignal`, `Kernel_QueueRetrySignal`, `Kernel_Init`, `Kernel_Deinit`, `Kernel_RunCycle`, `Kernel_RunCycleBody` (`!acc_ok` & `HF_StateSaveFailed` before bar-dedup, fail-closed `cur_bar_time <= 0`, Kill-path coordinator heartbeat refresh), `Kernel_Tick`, `Kernel_Timer`, `Kernel_OnTradeEvent` (64-deal ring dedup), `Kernel_TriggerKill`, `Kernel_ClearKill(reason, clear_quarantine=false)`, `Kernel_ResetErrorStorm`, `Kernel_TogglePause`
 
 ---
 
@@ -210,19 +210,37 @@ enum ExitReason {
 
 - `Strategies/EMACross/EMACrossStrategy.mqh`: inlined `EMACrossConfig`; capped 128-slot typed zero-alloc `CBarDedupCache`, `EMACross_EvalCross`, `take_atr_mult == 0.0` TP-disable, `CEntryEMACross`, `CExitEMACross`, `CEMACrossStrategy`
 - `Strategies/Common/MaxHoldExit.mqh`: `MaxHoldConfig` (`owned_magic`), `CExitMaxHoldBars` (magic-scoped, 48h weekend subtraction in wall-clock fallback)
+- `Strategies/Common/CompositeStrategy.mqh`: `AggEntryMode` (`AGG_PRIORITY`, `AGG_ALL`, `AGG_QUORUM`), `AggExitMode` (`EXIT_ACTIVE_CHILD`, `EXIT_ANY`), `CCompositeEntryBlock`, `CCompositeExitBlock`, `CCompositeStrategy : IStrategy` (single magic, netting-safe, up to `COMP_MAX_CHILDREN = 8` children)
+- `Strategies/SixBlock/`:
+  - `S6B.Types.mqh`: `S6BLane`, `S6BWeatherState`, `S6BWeatherMode`, `S6BDirMask`, `S6BEdgeId`, DTOs (`S6BProfile`, `S6BWeatherInfo`, `S6BSetup`, `S6BTriggerConfig`, `S6BExitConfig`), and swappable interfaces (`IS6BWeather`, `IS6BEdge`, `IS6BTrigger`, `IS6BExitEngine`)
+  - `S6B.Indicators.mqh`: `S6B_CalcSMA`, `S6B_CalcATRMean`, `S6B_CalcChop14`, `S6B_CalcDonchian`, `S6B_CalcCLV`, `S6B_CalcRelVol` (uses neutral `Bar.volume`), `S6B_ToLocalParts`, `S6B_InSessionHM`, `S6B_CountClosedBarsHeld`, `S6B_CalcMonthWorkday`, `S6B_CalcCausalTrendlines`
+  - `S6B.Weather.mqh`: `CS6BWeatherDefault` (Traffic Light + Always-On Hurricane Guard)
+  - `S6B.Trigger.mqh`: `CS6BTriggerDefault` (closed-bar dedup, weather/Hurricane gate, direction mask, one-shot/day, market or timed pullback limit)
+  - `S6B.ExitEngine.mqh`: `CS6BExitEngineDefault` (Fast Lane CT flatten clock, edge exit delegation + `suppress_trail`, per-closed-bar dead-trade early cut `1 <= bars_held <= early_cut_bars`, first-profit close, max hold)
+  - `Edges/S6B.Edge.{Donchian,Trendline,KeltnerSnapback,RangeFade,CalendarTOM,RTHOpen,Template}.mqh`: 6 built-in edges + blank `TemplateEdge`
+  - `SixBlockStrategy.mqh`: `CS6BEntryAdapter`, `CS6BExitAdapter`, `CSixBlockStrategy` (`Configure`, `SetWeather`, `SetEdge`, `SetTrigger`, `SetExitEngine`)
+
+### Additional V2.4c Core Contracts
+- `Core/Shared/TSB.ids.mqh`: adds `HF_SoftBrakeActive = 2048`, `SizingMode` (`SM_Floor`, `SM_ThreeZone`), `SectorId` (`SEC_Other..SEC_Energy`)
+- `Core/Shared/TSB.coordinator.mqh`: `CoordExposure`, `CoordTotals`, `IAccountCoordinator` (`PublishSlot`, `RemoveSlot`, `ReadAccountTotals`), `Coord_Set`/`Coord_Clear`/`Coord_HasCoordinator`/`Coord_Publish`/`Coord_Remove`/`Coord_ReadTotals`
+- `Core/State/State.{types,Manager}.mqh`: adds `soft_brake_dd_pct`, `soft_brake_reset_pct`, `soft_brake_active`, `State_IsSoftBrakeActive()`, optional `soft_brake_active` in `State_RestorePersisted`
+- `Core/Kernel/Kernel.stateio.mqh`: persists & restores optional `SOFT_BRAKE_ACTIVE=0/1`
+- `Core/Risk/Risk.{types,Management}.mqh`: adds `sizing_mode`, `max_single_trade_risk_pct`, `quiet_bar_risk_floor_usd`, `round_nearest_integer`, `max_pos_margin_pct`, `soft_brake_active`, `compute_unit_margin`, `SizingDecision.risk_per_lot`, `SizingDecision.unit_margin_usd`
+- `Core/Portfolio/Portfolio.mqh`: adds `sector`, `usd_fx_dir`, `clamp_to_fit`, `max_total_margin_pct`, `max_single_trade_risk_pct`, `max_usd_fx_risk_pct`, `max_ag_risk_pct`, `max_ag_open_count`, `coord_*`, `lot_step`, `min_lot`
+- `Core/Kernel/RuntimeKernel.mqh`: adds `Kernel_PublishCoordinatorSlot` and `Kernel_RefreshCoordinatorHeartbeat` (invoked after `PM_Step`, during `KILL_ACTIVE`, and after post-entry `Exec_Reconcile`)
 
 ---
 
 ## Bucket 2 — `Platform/MT5/` (Platform-Bound)
 
 - **`AdapterMT5.mqh`**:
-  - Converters: `MT5_ClassifyRetcode`, `MT5_ClassifyReason`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFillingWithMode`, `MT5_ResolveFilling`, `MT5_BuildFillCandidates` (`SYMBOL_FILLING_MODE` bitmask filter; `ORDER_FILLING_RETURN` restricted to pending/`EXCHANGE`), `MT5_PingMs`
-  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 27 methods incl. `GetAccountIdentity()`, `-1` error sentinels on `CopyBars`/`GetOpenPositions`/`GetOpenOrders`, 2-attempt snapshot retry, `SYMBOL_TRADE_MODE_*` guards, reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, prefers `real_volume`, sets `bracket_deferred` on async `PLACED`, exposes `expiration_time` & `tick.last`, 31-char comment truncation, `INVALID_FILL` fallback)
-  - Binders: `PlatformMT5_Bind()` (resets caches and binds `g_mt5_adapter`, `g_mt5_log_sink`, `g_mt5_state_store`), `PlatformMT5_Unbind()`
+  - Converters: `MT5_ClassifyRetcode`, `MT5_ClassifyReason`, `MT5_ToTimeframe`, `MT5_FromTimeframe`, `MT5_ToFillPolicy`, `MT5_FromFillPolicy`, `MT5_ToOrderType`, `MT5_FromOrderType`, `MT5_ToDealDirection`, `MT5_TranslateTradeEvent`, `MT5_ResolveFillingWithMode`, `MT5_ResolveFilling`, `MT5_BuildFillCandidates`, `MT5_PingMs`
+  - Implementations: `CLogSinkMT5` (`ILogSink`), `CStateStoreMT5` (`IStateStore`, atomic `.tmp` → `FileMove FILE_REWRITE` → `.dat`), `CPlatformAdapterMT5` (`IPlatformAdapter`, 27 methods incl. `GetAccountIdentity()`, `-1` error sentinels, 2-attempt snapshot retry, `SYMBOL_TRADE_MODE_*` guards, reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache, prefers `real_volume`)
+  - Binders: `PlatformMT5_Bind()`, `PlatformMT5_Unbind()`
+- **`CoordinatorMT5.mqh`**: `CCoordinatorMT5 : IAccountCoordinator` (6 FNV-1a hashed RAM-only `GlobalVariables`: `SHAC_<acct8>_<slot8>_{MG,RK,SC,FX,CN,TS}`, `<= 25` chars, expires `ts <= 0` or stale slots, skipped under `MQL_TESTER`), `CoordinatorMT5_Bind()`, `CoordinatorMT5_Unbind()`
 - **`Brokers/AMPFuturesBlock.mqh`** (Optional Bucket 2 Option A broker plugin extending `CPlatformAdapterDecorator`):
   - `AMPFuturesConfig`: `enabled=false, apply_margin_cutoff=true, entry_cutoff_min=930, flatten_min=945, cme_break_start_min=960, cme_break_end_min=1020, server_to_ct_offset_min=0, margin_safety_mult=2.0, min_margin_per_contract=0.0, expiry_block_days=3, expiry_flatten_hours=24`
-  - Helpers: `AMP_IsSyncCorrectionDeal(info)`, `AMP_ApplyConfig(cfg, amp)` (preserves explicit non-zero user expiry overrides)
-  - Decorator & binding: `CPlatformAdapterAMP : public CPlatformAdapterDecorator` (2 overrides: `CheckMargin` safety multiplier/floor and `GetDealInfo` CQG sync-correction filter; native MT5 SL/TP only), `AMP_Bind(amp)`, `AMP_Unbind()`
-- **`Inputs.mqh` + `StrategyInputs/*.inputs.mqh`**: Centralized MT5 `input group` UI parameters (`94` non-group inputs with live-safe defaults: top `ENUM_StrategyId` / `INP_StrategyId` selector + per-strategy `StrategyInputs/EMACross.inputs.mqh`, `Shared Exit Signals`, `INP_KernelClearLatches`, `6` `"HH:MM"` Market strings + `INP_MarketEarlyCloseDates`, `7` AMP inputs; all comments `<= 63` chars), verified against `presets/FX_Live_Safe.set` and `presets/AMP_CME_MES_Live.set`
-- **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, active strategies
-- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; NaN-safe `ValidateInputs` + `Market_IsCutoffConfigValid`; parses `"HH:MM"` inputs with `Market_ParseHHMM(...)`; disables `persist_state` under `MQL_TESTER`; conditional `AMP_ApplyConfig`/`AMP_Bind`, `Kernel_Init` applies `AssetClass` profile, `AMP_Unbind` + `PlatformMT5_Unbind` on error paths and `OnDeinit`)
+  - Helpers & decorator: `AMP_IsSyncCorrectionDeal(info)`, `AMP_ApplyConfig(cfg, amp)`, `CPlatformAdapterAMP`, `AMP_Bind(amp)`, `AMP_Unbind()`
+- **`Inputs.mqh` + `StrategyInputs/{EMACross,SixBlock}.inputs.mqh`**: Centralized MT5 `input group` UI parameters (`146` non-group inputs total: `101` shared + `10` EMA + `35` SixBlock; all comments `<= 63` chars), verified against all 6 `presets/*.set` files
+- **`Main.mqh`**: Composition root including `Inputs`, `AdapterMT5`, `CoordinatorMT5`, `RuntimeKernel`, `Brokers/AMPFuturesBlock`, `EMACross`, `Common/{MaxHoldExit,CompositeStrategy}`, and `SixBlock`
+- **`Main.mq5`**: Thin MT5 EA entrypoint (`v4.50`; dispatches `STRAT_EMA_CROSS` and `STRAT_SIX_BLOCK` single/composite; binds `CoordinatorMT5_Bind()` when enabled; disables `persist_state` under `MQL_TESTER`; unbinds cleanly on error paths and `OnDeinit`)

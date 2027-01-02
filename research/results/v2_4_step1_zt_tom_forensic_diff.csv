@@ -1,0 +1,20 @@
+row_type,key_ts,dir,v14_pnl_2t,v23_pnl_2t,delta_2t,v14_rsn,v23_rsn,note
+DIAG_SUMMARY,DIAG_V14_CONT_SP10_HUR_HOLD7,0,3181.27,1.372,1.12,"tr=123,grn=4","exB=1568.59,spSk=0,szSk=0",ex_sl/time/sig=22/10/90 pass_diag_only=1
+DIAG_SUMMARY,DIAG_V23_CONT_SP3_NOHUR_HOLD0,0,1502.92,1.148,0.51,"tr=128,grn=4","exB=-109.76,spSk=1,szSk=0",ex_sl/time/sig=25/0/102 pass_diag_only=0
+DIAG_SUMMARY,DIAG_STEP_ADD_HUR_ONLY,0,2368.7,1.261,0.828,"tr=123,grn=4","exB=756.01,spSk=1,szSk=0",ex_sl/time/sig=23/0/99 pass_diag_only=1
+DIAG_SUMMARY,DIAG_STEP_ADD_HUR_HOLD7_SP3,0,2931.27,1.333,1.026,"tr=123,grn=4","exB=1318.59,spSk=1,szSk=0",ex_sl/time/sig=22/10/90 pass_diag_only=1
+DIAG_SUMMARY,DIAG_STEP_ADD_HUR_HOLD7_SP10,0,3181.27,1.372,1.12,"tr=123,grn=4","exB=1568.59,spSk=0,szSk=0",ex_sl/time/sig=22/10/90 pass_diag_only=1
+ONLY_V23,2016-08-25 00:12:00,1,0.0,-371.34,-371.34,BLOCKED_BY_HURRICANE,SL,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+ONLY_V23,2016-09-02 00:01:00,-1,0.0,-199.71,-199.71,BLOCKED_BY_HURRICANE,EX_SIG,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+ONLY_V23,2016-09-25 22:00:00,1,0.0,19.09,19.09,BLOCKED_BY_HURRICANE,EX_SIG,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+ONLY_V23,2016-10-04 00:04:00,-1,0.0,190.69,190.69,BLOCKED_BY_HURRICANE,EX_SIG,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+TRADE_DIFF_BOTH,2016-10-25 00:00:00,1,284.69,-277.89,-562.58,TIME@2016-11-06 20:12,SL@2016-11-10 12:32,Missing hold_bars=7 in V2.3 let 2016-10-25 run past 7 bars into SL
+ONLY_V23,2019-08-02 00:00:00,-1,0.0,-504.5,-504.5,BLOCKED_BY_HURRICANE,SL,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+ONLY_V14,2019-08-25 04:04:00,1,-43.56,0.0,43.56,EX_SIG,SKIPPED_OR_BLOCKED,MaxSpread 3t vs 10t on Sunday phantom bar (or earlier trade block)
+ONLY_V23,2019-08-26 00:00:00,1,0.0,-293.56,-293.56,BLOCKED_BY_HURRICANE,EX_SIG,V2.3 omitted Always-On Hurricane Guard (warmup atr50=nan or rng>3.5*atr)
+REOPEN_SPREAD_AUDIT,17:00CT,0,1.0,1.0,2.0,n=112,gt3t=0,med/p90/max spread ticks on H1 pre-FND TOM entry sessions
+REOPEN_SPREAD_AUDIT,17:01CT,0,1.0,1.0,2.0,n=80,gt3t=0,med/p90/max spread ticks on H1 pre-FND TOM entry sessions
+REOPEN_SPREAD_AUDIT,17:05CT,0,1.0,1.0,2.0,n=48,gt3t=0,med/p90/max spread ticks on H1 pre-FND TOM entry sessions
+REOPEN_SPREAD_AUDIT,18:00CT,0,1.0,1.0,2.0,n=37,gt3t=0,med/p90/max spread ticks on H1 pre-FND TOM entry sessions
+REOPEN_SPREAD_AUDIT,00:00UTC,0,1.0,1.0,2.0,n=48,gt3t=0,med/p90/max spread ticks on H1 pre-FND TOM entry sessions
+CALENDAR_SUMMARY,CME_VS_UTC_D1_H1,0,1742.0,1395.0,-347.0,utc_sun_sat=335,cme_dropped_m1=1898,CME 17:00 CT Trade Date eliminates weekend/maint phantom D1 bars

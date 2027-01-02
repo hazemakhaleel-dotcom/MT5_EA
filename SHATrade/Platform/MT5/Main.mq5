@@ -9,8 +9,11 @@
 #include "Main.mqh"
 
 // Default plug-and-play strategies (Bucket 1 — swap or add strategies here).
-CEMACrossStrategy g_strategy_ema;
-CExitMaxHoldBars  g_exit_max_hold;
+CEMACrossStrategy  g_strategy_ema;
+CSixBlockStrategy  g_strategy_s6b_primary;
+CSixBlockStrategy  g_strategy_s6b_secondary;
+CCompositeStrategy g_strategy_composite;
+CExitMaxHoldBars   g_exit_max_hold;
 
 void BuildAMPConfig(AMPFuturesConfig &amp)
   {
@@ -66,6 +69,8 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.state_cfg.kill_on_daily_dd       = INP_StateKillOnDailyDD;
    cfg.state_cfg.max_total_dd_pct       = INP_StateMaxTotalDDPct;
    cfg.state_cfg.kill_on_total_dd       = INP_StateKillOnTotalDD;
+   cfg.state_cfg.soft_brake_dd_pct      = INP_StateSoftBrakeDDPct;
+   cfg.state_cfg.soft_brake_reset_pct   = INP_StateSoftBrakeResetPct;
    cfg.state_cfg.error_storm_count      = INP_StateErrorStormCount;
    cfg.state_cfg.latency_warn_ms        = INP_StateLatencyWarnMs;
 
@@ -76,12 +81,26 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.max_volume_cap          = INP_RiskMaxVolumeCap;
    cfg.require_integer_volume  = INP_RiskRequireIntVol;
    cfg.round_turn_cost_per_lot = INP_RiskRoundTurnCost;
+   cfg.sizing_mode               = INP_RiskSizingMode;
+   cfg.max_single_trade_risk_pct = INP_RiskMaxSingleTradePct;
+   cfg.quiet_bar_risk_floor_usd  = INP_RiskQuietFloorUSD;
+   cfg.round_nearest_integer     = INP_RiskRoundNearestInt;
+   cfg.max_pos_margin_pct        = INP_RiskMaxPosMarginPct;
 
    cfg.portfolio_max_concurrent        = INP_PortfolioMaxConcurrent;
    cfg.portfolio_max_per_symbol        = INP_PortfolioMaxPerSymbol;
    cfg.portfolio_max_open_risk_pct     = INP_PortfolioMaxOpenRiskPct;
    cfg.portfolio_allow_hedging         = INP_PortfolioAllowHedgingSymbol;
    cfg.enforce_single_strategy_netting = INP_PortfolioSingleStratNet;
+   cfg.sector                          = INP_PortfolioSector;
+   cfg.usd_fx_dir                      = INP_PortfolioUsdFxDir;
+   cfg.portfolio_clamp_to_fit          = INP_PortfolioClampToFit;
+   cfg.portfolio_max_total_margin_pct  = INP_PortfolioMaxTotalMarginPct;
+   cfg.portfolio_max_usd_fx_risk_pct   = INP_PortfolioMaxUsdFxRiskPct;
+   cfg.portfolio_max_ag_risk_pct       = INP_PortfolioMaxAgRiskPct;
+   cfg.portfolio_max_ag_open_count     = INP_PortfolioMaxAgOpenCount;
+   cfg.coord_enable                    = INP_PortfolioCoordEnable;
+   cfg.coord_ttl_sec                   = INP_PortfolioCoordTTLSec;
 
    cfg.exec_pol.deviation_pts     = INP_ExecMaxDeviationPts;
    cfg.exec_pol.max_spread_pts    = INP_ExecMaxSpreadPts;
@@ -104,6 +123,7 @@ void BuildKernelConfig(KernelConfig &cfg)
    cfg.pm_cfg.trail.max_mod_per_min     = INP_PMMaxModPerMin;
    cfg.pm_cfg.trail.max_spread_pts      = INP_PMMaxSpreadForTrail;
    cfg.pm_cfg.trail_atr_period          = INP_PMTrailATRPeriod;
+   cfg.pm_cfg.trail_atr_tf              = MT5_ToTimeframe(INP_PMTrailATRTF);
    cfg.pm_cfg.max_bracket_retries       = INP_PMMaxBracketRetries;
    cfg.pm_cfg.rearm_interval_sec        = INP_PMRearmIntervalSec;
    cfg.pm_cfg.default_pending_ttl_sec   = INP_PMDefaultPendingTTLSec;
@@ -119,6 +139,46 @@ void ConfigureSharedExits(const ulong eff_magic)
    g_exit_max_hold.Configure(hold_cfg);
   }
 
+void BuildSixBlockProfile(S6BProfile &prof)
+  {
+   prof.Reset();
+   prof.lane               = INP_S6BLane;
+   prof.allowed_dirs       = INP_S6BAllowedDirs;
+   prof.anchor_tf          = MT5_ToTimeframe(INP_S6BAnchorTF);
+   prof.use_anchor_fetch   = INP_S6BUseAnchorFetch;
+   prof.anchor_sma_period  = INP_S6BAnchorSMAPeriod;
+   prof.chop_trend_max     = INP_S6BChopTrendMax;
+   prof.chop_side_min      = INP_S6BChopSideMin;
+   prof.storm_atr_mult     = INP_S6BStormATRMult;
+   prof.storm_bar_mult     = INP_S6BStormBarMult;
+   prof.tz_offset_min      = (INP_AMPEnable ? INP_AMPServerToCTOffsetMin : INP_MarketTzOffsetMin);
+   prof.session_start_hm   = INP_S6BSessionStartHM;
+   prof.session_end_hm     = INP_S6BSessionEndHM;
+   prof.fast_flatten_hm    = INP_S6BFastFlattenHM;
+   prof.sl_atr_mult        = INP_S6BSLATRMult;
+   prof.tp_atr_mult        = INP_S6BTPATRMult;
+   prof.donchian_lookback  = INP_S6BDonchianLB;
+   prof.keltner_mult       = INP_S6BKeltnerMult;
+   prof.break_buf_atr      = INP_S6BBreakBufATR;
+   prof.min_rel_vol        = INP_S6BMinRelVol;
+   prof.clv_threshold      = INP_S6BCLVThreshold;
+   prof.rth_impulse_k      = INP_S6BRTHImpulseK;
+   prof.tom_long_rem_wd    = INP_S6BTOMLongRemWD;
+   prof.tom_short_in_wd    = INP_S6BTOMShortInWD;
+   prof.tom_short_out_wd   = INP_S6BTOMShortOutWD;
+   prof.early_cut_bars     = INP_S6BEarlyCutBars;
+   prof.early_cut_r        = INP_S6BEarlyCutR;
+   prof.max_hold_bars      = INP_ExitMaxHoldBars;
+   prof.first_profit_exit  = INP_S6BFirstProfitExit;
+   prof.use_pullback_limit = INP_S6BUseLimitEntry;
+   prof.limit_offset_atr   = INP_S6BLimitOffsetATR;
+   prof.limit_ttl_sec      = INP_S6BLimitTTLSec;
+   prof.one_shot_per_day   = INP_S6BOneShotPerDay;
+   prof.respect_weather    = INP_S6BRespectWeather;
+   prof.respect_hurricane  = INP_S6BRespectHurr;
+   prof.min_strength       = INP_S6BMinStrength;
+  }
+
 bool ValidateEMACrossInputs()
   {
    if(INP_EntryStrengthThreshold < 0 || INP_EntryStrengthThreshold > 100)
@@ -132,12 +192,49 @@ bool ValidateEMACrossInputs()
    return(true);
   }
 
+bool IsValidS6BHHMM(const int hm, const bool allow_2400 = false)
+  {
+   if(hm < 0)
+      return(false);
+   if(allow_2400 && hm == 2400)
+      return(true);
+   return((hm / 100) <= 23 && (hm % 100) <= 59);
+  }
+
+bool ValidateSixBlockInputs()
+  {
+   if((int)INP_S6BEdgeId < 0 || (int)INP_S6BEdgeId > (int)S6B_EDGE_TEMPLATE ||
+      INP_S6BAnchorSMAPeriod <= 0 || INP_S6BDonchianLB <= 0 ||
+      !(INP_S6BSLATRMult > 0.0) || !(INP_S6BTPATRMult >= 0.0) ||
+      !(INP_S6BChopTrendMax > 0.0 && INP_S6BChopTrendMax <= 100.0) ||
+      !(INP_S6BChopSideMin >= INP_S6BChopTrendMax && INP_S6BChopSideMin <= 100.0) ||
+      !(INP_S6BStormATRMult > 0.0) || !(INP_S6BStormBarMult > 0.0) ||
+      !(INP_S6BMinRelVol >= 0.0) || !(INP_S6BBreakBufATR >= 0.0) ||
+      !(INP_S6BKeltnerMult > 0.0) || !(INP_S6BRTHImpulseK > 0.0) ||
+      !TSB::IsFinite(INP_S6BCLVThreshold) || INP_S6BCLVThreshold < -1.0 || INP_S6BCLVThreshold > 1.0 ||
+      !TSB::IsFinite(INP_S6BEarlyCutR) ||
+      INP_S6BTOMLongRemWD < 0 || INP_S6BTOMShortInWD < 1 || INP_S6BTOMShortOutWD < 1 ||
+      !IsValidS6BHHMM(INP_S6BSessionStartHM, false) ||
+      !IsValidS6BHHMM(INP_S6BSessionEndHM, true) ||
+      !IsValidS6BHHMM(INP_S6BFastFlattenHM, false) ||
+      INP_S6BSecondaryEdgeId < -1 || INP_S6BSecondaryEdgeId > (int)S6B_EDGE_TEMPLATE ||
+      INP_S6BMinStrength < 0 || INP_S6BMinStrength > 100 ||
+      INP_S6BEarlyCutBars < 0 || INP_S6BLimitTTLSec < 0 ||
+      !(INP_S6BLimitOffsetATR >= 0.0))
+      return(false);
+   if(MT5_ToTimeframe(INP_S6BAnchorTF) == TF_INVALID)
+      return(false);
+   return(true);
+  }
+
 bool ValidateActiveStrategyInputs(const ENUM_StrategyId strat_id)
   {
    switch(strat_id)
      {
       case STRAT_EMA_CROSS:
          return(ValidateEMACrossInputs());
+      case STRAT_SIX_BLOCK:
+         return(ValidateSixBlockInputs());
       default:
          return(false);
      }
@@ -162,6 +259,22 @@ bool RegisterActiveStrategy(const ENUM_StrategyId strat_id, const ulong eff_magi
          ema_cfg.allow_reverse = INP_ExitAllowReverse;
          g_strategy_ema.Configure(ema_cfg);
          return(Signals_RegisterStrategy(GetPointer(g_strategy_ema), eff_magic));
+        }
+      case STRAT_SIX_BLOCK:
+        {
+         S6BProfile prof;
+         BuildSixBlockProfile(prof);
+         g_strategy_s6b_primary.Configure(prof, INP_S6BEdgeId);
+         if(INP_S6BSecondaryEdgeId >= 0)
+           {
+            g_strategy_s6b_secondary.Configure(prof, (S6BEdgeId)INP_S6BSecondaryEdgeId);
+            g_strategy_composite.Configure("S6B_COMPOSITE", AGG_PRIORITY, EXIT_ACTIVE_CHILD);
+            g_strategy_composite.ClearChildren();
+            g_strategy_composite.AddChild(GetPointer(g_strategy_s6b_primary));
+            g_strategy_composite.AddChild(GetPointer(g_strategy_s6b_secondary));
+            return(Signals_RegisterStrategy(GetPointer(g_strategy_composite), eff_magic));
+           }
+         return(Signals_RegisterStrategy(GetPointer(g_strategy_s6b_primary), eff_magic));
         }
       default:
          return(false);
@@ -193,6 +306,18 @@ bool ValidateInputs()
       return(false);
    if(INP_PortfolioMaxConcurrent < 0 || INP_PortfolioMaxPerSymbol < 0)
       return(false);
+   if(!(INP_StateSoftBrakeDDPct >= 0.0 && INP_StateSoftBrakeDDPct <= 100.0) ||
+      !(INP_StateSoftBrakeResetPct >= 0.0 && INP_StateSoftBrakeResetPct <= 100.0) ||
+      (INP_StateSoftBrakeDDPct > 0.0 && INP_StateSoftBrakeResetPct >= INP_StateSoftBrakeDDPct) ||
+      !(INP_RiskMaxSingleTradePct >= 0.0 && INP_RiskMaxSingleTradePct <= 100.0) ||
+      !(INP_RiskQuietFloorUSD >= 0.0) ||
+      !(INP_RiskMaxPosMarginPct >= 0.0 && INP_RiskMaxPosMarginPct <= 100.0) ||
+      !(INP_PortfolioMaxTotalMarginPct >= 0.0 && INP_PortfolioMaxTotalMarginPct <= 100.0) ||
+      !(INP_PortfolioMaxUsdFxRiskPct >= 0.0 && INP_PortfolioMaxUsdFxRiskPct <= 100.0) ||
+      !(INP_PortfolioMaxAgRiskPct >= 0.0 && INP_PortfolioMaxAgRiskPct <= 100.0) ||
+      INP_PortfolioUsdFxDir < -1 || INP_PortfolioUsdFxDir > 1 ||
+      INP_PortfolioMaxAgOpenCount < 0 || INP_PortfolioCoordTTLSec < 0)
+      return(false);
    if(INP_StateErrorStormCount < 0 || INP_StateLatencyWarnMs < 0 || INP_StateTelemetrySec < 0)
       return(false);
    if(INP_ExitMaxHoldBars < 0 || INP_MarketDefaultBars < 0 || INP_MarketMetaCacheSec < 0 ||
@@ -217,6 +342,8 @@ bool ValidateInputs()
    if(!(INP_ExecMaxSpreadPts >= 0.0) || !(INP_PMMaxSpreadForTrail >= 0.0) ||
       !(INP_StateMaxDailyDDPct >= 0.0 && INP_StateMaxDailyDDPct <= 100.0) ||
       !(INP_StateMaxTotalDDPct >= 0.0 && INP_StateMaxTotalDDPct <= 100.0))
+      return(false);
+   if(MT5_ToTimeframe(INP_PMTrailATRTF) == TF_INVALID)
       return(false);
    if(INP_PMTrailMode == PM_TRAIL_ATR && INP_PMTrailATRPeriod <= 0)
       return(false);
@@ -302,6 +429,8 @@ int OnInit()
 
    KernelConfig cfg;
    BuildKernelConfig(cfg);
+   if(cfg.coord_enable)
+      CoordinatorMT5_Bind();
    if(INP_AMPEnable)
      {
       AMPFuturesConfig amp;
@@ -320,6 +449,7 @@ int OnInit()
    const string eff_sym = (cfg.symbol != "" ? cfg.symbol : Platform_GetDefaultSymbol());
    if(!AcquireInstanceLock(eff_sym, TSB::MagicBase(cfg.magic_base)))
      {
+      CoordinatorMT5_Unbind();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -332,6 +462,7 @@ int OnInit()
    if(!RegisterActiveStrategy(INP_StrategyId, eff_magic))
      {
       ReleaseInstanceLock();
+      CoordinatorMT5_Unbind();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -340,6 +471,7 @@ int OnInit()
      {
       Signals_ClearAll();
       ReleaseInstanceLock();
+      CoordinatorMT5_Unbind();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -349,6 +481,7 @@ int OnInit()
      {
       Signals_ClearAll();
       ReleaseInstanceLock();
+      CoordinatorMT5_Unbind();
       AMP_Unbind();
       PlatformMT5_Unbind();
       return(INIT_FAILED);
@@ -386,6 +519,7 @@ void OnDeinit(const int reason)
    Kernel_Deinit(reason);
    Signals_ClearAll();
    ReleaseInstanceLock();
+   CoordinatorMT5_Unbind();
    AMP_Unbind();
    PlatformMT5_Unbind();
   }

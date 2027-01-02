@@ -71,6 +71,7 @@ struct PMConfig
   {
    PMTrailConfig trail;
    int           trail_atr_period;
+   Timeframe     trail_atr_tf;
    int           max_bracket_retries;
    int           rearm_interval_sec;
    int           default_pending_ttl_sec;
@@ -86,6 +87,7 @@ struct PMConfig
      {
       trail.Reset();
       trail_atr_period        = 14;
+      trail_atr_tf            = TF_CURRENT;
       max_bracket_retries     = 3;
       rearm_interval_sec      = 1;
       default_pending_ttl_sec = 3600;

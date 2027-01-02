@@ -106,6 +106,7 @@ inline string Kernel_BuildStateCorePayload(const Telemetry &st,
    payload += StringFormat("DAILY_DD_LATCH=%d\n", (State_HasHealth((uint)HF_DailyDDReached) ? 1 : 0));
    payload += StringFormat("TOTAL_DD_LATCH=%d\n", (State_HasHealth((uint)HF_TotalDDReached) ? 1 : 0));
    payload += StringFormat("ERROR_STORM_LATCH=%d\n", (State_HasHealth((uint)HF_ErrorStorm) ? 1 : 0));
+   payload += StringFormat("SOFT_BRAKE_ACTIVE=%d\n", (st.soft_brake_active ? 1 : 0));
    payload += StringFormat("KILL_ACTIVE=%d\n", (st.kill_active ? 1 : 0));
    payload += "KILL_REASON=" + Kernel_SafePersistText(st.kill_reason) + "\n";
    payload += StringFormat("PAUSED=%d\n", (st.paused ? 1 : 0));
@@ -283,6 +284,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
    bool     daily_dd_latch = false;
    bool     total_dd_latch = false;
    bool     err_storm      = false;
+   bool     soft_brake     = false;
    bool     kill_active    = false;
    string   kill_reason    = "";
    bool     paused         = false;
@@ -331,6 +333,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
       else if(k == "DAILY_DD_LATCH")     daily_dd_latch = (StringToInteger(v) != 0);
       else if(k == "TOTAL_DD_LATCH")     total_dd_latch = (StringToInteger(v) != 0);
       else if(k == "ERROR_STORM_LATCH")  err_storm      = (StringToInteger(v) != 0);
+      else if(k == "SOFT_BRAKE_ACTIVE")  soft_brake     = (StringToInteger(v) != 0);
       else if(k == "KILL_ACTIVE")        kill_active    = (StringToInteger(v) != 0);
       else if(k == "KILL_REASON")        kill_reason    = v;
       else if(k == "PAUSED")             paused         = (StringToInteger(v) != 0);
@@ -423,7 +426,7 @@ inline StateLoadStatus Kernel_LoadStateImpl(const bool persist_state,
 
    State_RestorePersisted(day_key, day_start_eq, peak_eq,
                           daily_dd_latch, total_dd_latch, err_storm,
-                          kill_active, kill_reason, paused, pause_reason, now);
+                          kill_active, kill_reason, paused, pause_reason, now, soft_brake);
    if(track_cnt > 0)
       PM_RestoreTracks(tracks);
    if(fl_latched)

@@ -7,9 +7,12 @@
 
 #include "Inputs.mqh"
 #include "AdapterMT5.mqh"
+#include "CoordinatorMT5.mqh"
 #include "../../Core/Kernel/RuntimeKernel.mqh"
 #include "Brokers/AMPFuturesBlock.mqh"
 #include "../../Strategies/EMACross/EMACrossStrategy.mqh"
 #include "../../Strategies/Common/MaxHoldExit.mqh"
+#include "../../Strategies/Common/CompositeStrategy.mqh"
+#include "../../Strategies/SixBlock/SixBlockStrategy.mqh"
 
 #endif // PLATFORM_MT5_MAIN_MQH

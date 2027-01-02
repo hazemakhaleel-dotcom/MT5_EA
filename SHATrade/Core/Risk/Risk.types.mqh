@@ -20,6 +20,13 @@ struct RiskContext
    double           max_volume_cap;
    bool             require_integer_volume;
    double           round_turn_cost_per_lot;
+   SizingMode       sizing_mode;
+   double           max_single_trade_risk_pct;
+   double           quiet_bar_risk_floor_usd;
+   bool             round_nearest_integer;
+   double           max_pos_margin_pct;
+   bool             soft_brake_active;
+   bool             compute_unit_margin;
 
    RiskContext()
      {
@@ -28,16 +35,23 @@ struct RiskContext
 
    void Reset()
      {
-      equity                  = 0.0;
-      margin_free             = 0.0;
-      risk_per_trade          = 1.0;
-      min_rr                  = 1.5;
-      min_stop_pts            = 10.0;
-      max_margin_usage_pct    = 50.0;
-      distance_unit           = DU_Auto;
-      max_volume_cap          = 0.0;
-      require_integer_volume  = false;
-      round_turn_cost_per_lot = 0.0;
+      equity                    = 0.0;
+      margin_free               = 0.0;
+      risk_per_trade            = 1.0;
+      min_rr                    = 1.5;
+      min_stop_pts              = 10.0;
+      max_margin_usage_pct      = 50.0;
+      distance_unit             = DU_Auto;
+      max_volume_cap            = 0.0;
+      require_integer_volume    = false;
+      round_turn_cost_per_lot   = 0.0;
+      sizing_mode               = SM_Floor;
+      max_single_trade_risk_pct = 0.0;
+      quiet_bar_risk_floor_usd  = 0.0;
+      round_nearest_integer     = false;
+      max_pos_margin_pct        = 0.0;
+      soft_brake_active         = false;
+      compute_unit_margin       = false;
      }
   };
 
@@ -49,6 +63,8 @@ struct SizingDecision
    double  tp_price;
    double  rr;
    double  risk_amount;
+   double  risk_per_lot;
+   double  unit_margin_usd;
 
    SizingDecision()
      {
@@ -58,11 +74,13 @@ struct SizingDecision
    void Reset()
      {
       ret.Reset();
-      lots        = 0.0;
-      sl_price    = 0.0;
-      tp_price    = 0.0;
-      rr          = 0.0;
-      risk_amount = 0.0;
+      lots            = 0.0;
+      sl_price        = 0.0;
+      tp_price        = 0.0;
+      rr              = 0.0;
+      risk_amount     = 0.0;
+      risk_per_lot    = 0.0;
+      unit_margin_usd = 0.0;
      }
   };
 
