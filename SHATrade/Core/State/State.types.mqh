@@ -18,6 +18,8 @@ struct StateConfig
    int    error_storm_count;
    int    latency_warn_ms;
    int    day_rollover_offset_min;
+   double soft_brake_dd_pct;
+   double soft_brake_reset_pct;
 
    StateConfig()
      {
@@ -35,6 +37,8 @@ struct StateConfig
       error_storm_count       = 5;
       latency_warn_ms         = 2000;
       day_rollover_offset_min = 0;
+      soft_brake_dd_pct       = 0.0;
+      soft_brake_reset_pct    = 0.0;
      }
   };
 
@@ -58,6 +62,7 @@ struct Telemetry
    uint       health_mask;
    bool       paused;
    bool       kill_active;
+   bool       soft_brake_active;
    string     pause_reason;
    string     kill_reason;
    ulong      last_tick_latency_ms;
@@ -89,6 +94,7 @@ struct Telemetry
       health_mask             = (uint)HF_None;
       paused                  = false;
       kill_active             = false;
+      soft_brake_active       = false;
       pause_reason            = "";
       kill_reason             = "";
       last_tick_latency_ms    = 0;

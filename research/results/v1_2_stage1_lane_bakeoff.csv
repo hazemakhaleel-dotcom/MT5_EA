@@ -1,0 +1,4 @@
+sym,label,lane,status,n_h1_pass,picked_mods,h1_combo_tr,h1_combo_pf_2t,h1_combo_net_2t,h1_combo_grn_2t,h1_combo_dd_pct_2t,selected_lane
+GCE,MGC,Slow,SELECTED,5,A:A_TL_H4H1_L+A:A_SR_H4_BYP_B+A:A_NOISE_SL_NY_L+B:B_IBS_D1_L,320,1.73,7753.0,4,5.69,1
+TUA,ZT,Slow,SELECTED,4,D:D_TOM_LS+B:B_KELT_H1_L+C:C_D1_KELT_ema_MA,138,1.297,2966.66,4,13.04,1
+EEU,E7,Slow,SELECTED,1,B:B_KELT_H1_L,15,2.376,2970.0,3,7.39,1

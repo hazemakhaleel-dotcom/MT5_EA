@@ -11,6 +11,7 @@
 #include "../Shared/TSB.util.mqh"
 #include "../Shared/TSB.logger.mqh"
 #include "../Shared/TSB.persistence.mqh"
+#include "../Shared/TSB.coordinator.mqh"
 #include "../Platform/PlatformContract.mqh"
 #include "../State/StateManager.mqh"
 #include "../MarketPlatform/MarketDataPlatform.mqh"
@@ -282,10 +283,77 @@ inline bool Kernel_Init(const KernelConfig &cfg)
    return(true);
   }
 
+inline void Kernel_PublishCoordinatorSlot(const string sym,
+                                          const double open_risk_usd,
+                                          const int open_count,
+                                          const double margin_usd,
+                                          const datetime now,
+                                          const int fx_dir_override = 0)
+  {
+   if(!g_kernel_cfg.coord_enable || !Coord_HasCoordinator())
+      return;
+   CoordExposure slot;
+   slot.slot_key      = Kernel_StateKey(sym, Kernel_MagicBase());
+   slot.symbol        = sym;
+   slot.sector        = g_kernel_cfg.sector;
+   slot.usd_fx_dir    = fx_dir_override;
+   slot.margin_usd    = MathMax(0.0, margin_usd);
+   slot.open_risk_usd = MathMax(0.0, open_risk_usd);
+   slot.open_count    = MathMax(0, open_count);
+   slot.updated_at    = now;
+   Coord_Publish(Platform_GetAccountIdentity(), slot);
+  }
+
+inline void Kernel_RefreshCoordinatorHeartbeat(const string sym, const datetime now)
+  {
+   if(!g_kernel_cfg.coord_enable || !Coord_HasCoordinator())
+      return;
+   PositionInfo hb_ex[];
+   Exec_GetCachedPositions("", hb_ex);
+   OrderInfo hb_pd[];
+   Exec_GetCachedOrders("", hb_pd);
+
+   double hb_risk   = 0.0;
+   double hb_margin = 0.0;
+   const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
+   const int n_ex = ArraySize(hb_ex);
+   for(int i = 0; i < n_ex; ++i)
+     {
+      SymbolMeta emeta;
+      if(Market_GetCachedMeta(hb_ex[i].symbol, now, emeta))
+        {
+         const double r_amt = Risk_CalcPositionRiskAmount(hb_ex[i], emeta, rt_cost);
+         if(TSB::IsFinite(r_amt) && r_amt > 0.0)
+            hb_risk += r_amt;
+         double emg = 0.0;
+         if(Platform_CheckMargin(hb_ex[i].symbol, (hb_ex[i].is_long ? ES_Long : ES_Short), hb_ex[i].volume, hb_ex[i].open_price, emg) &&
+            TSB::IsFinite(emg) && emg > 0.0)
+            hb_margin += emg;
+        }
+     }
+   const int n_pd = ArraySize(hb_pd);
+   for(int i = 0; i < n_pd; ++i)
+     {
+      SymbolMeta pmeta;
+      if(Market_GetCachedMeta(hb_pd[i].symbol, now, pmeta))
+        {
+         const double r_amt = Risk_CalcOrderRiskAmount(hb_pd[i], pmeta, rt_cost);
+         if(TSB::IsFinite(r_amt) && r_amt > 0.0)
+            hb_risk += r_amt;
+        }
+     }
+   int signed_fx_dir = 0;
+   if(n_ex > 0 && g_kernel_cfg.usd_fx_dir != 0)
+      signed_fx_dir = (hb_ex[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+   Kernel_PublishCoordinatorSlot(sym, hb_risk, n_ex + n_pd, hb_margin, now, signed_fx_dir);
+  }
+
 inline bool Kernel_Deinit(const int reason = 0)
   {
    if(g_kernel_ctx.initialized)
      {
+      if(g_kernel_cfg.coord_enable && Coord_HasCoordinator())
+         Coord_Remove(Platform_GetAccountIdentity(), Kernel_StateKey(g_kernel_ctx.symbol, Kernel_MagicBase()));
       Kernel_SaveState(true);
       Logger_SetTime(Platform_GetServerTime());
       Telemetry st;
@@ -411,6 +479,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    PMConfig live_pm = g_kernel_cfg.pm_cfg;
    live_pm.allow_hedging = (g_kernel_cfg.portfolio_allow_hedging && mkt.account_mode == AM_Hedging);
    PM_Step(sym, tf, mkt, server_now, live_pm, pm_res);
+   Kernel_RefreshCoordinatorHeartbeat(sym, server_now);
 
    const datetime cur_bar_time = Market_BarTime(sym, tf, 0);
 
@@ -580,6 +649,12 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
                   g_kernel_cfg.round_turn_cost_per_lot,
                   equity,
                   margin_free);
+   rc.sizing_mode               = g_kernel_cfg.sizing_mode;
+   rc.max_single_trade_risk_pct = g_kernel_cfg.max_single_trade_risk_pct;
+   rc.quiet_bar_risk_floor_usd  = g_kernel_cfg.quiet_bar_risk_floor_usd;
+   rc.round_nearest_integer     = g_kernel_cfg.round_nearest_integer;
+   rc.max_pos_margin_pct        = g_kernel_cfg.max_pos_margin_pct;
+   rc.soft_brake_active         = State_IsSoftBrakeActive();
    OrderIntent intents[];
    EntrySignal risk_retry_signals[];
    const int intent_cnt = Risk_BuildIntents(rc, signals, magic_base, intents, risk_retry_signals);
@@ -595,6 +670,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    Exec_GetCachedOrders("", pending);
 
    double open_risk_amount = 0.0;
+   double local_margin_est = 0.0;
    bool   risk_meta_missing = false;
    const double rt_cost = g_kernel_cfg.round_turn_cost_per_lot;
    const int n_ex = ArraySize(existing);
@@ -608,6 +684,11 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
             risk_meta_missing = true;
          else
             open_risk_amount += r_amt;
+         double emg = 0.0;
+         if(g_kernel_cfg.coord_enable &&
+            Platform_CheckMargin(existing[i].symbol, (existing[i].is_long ? ES_Long : ES_Short), existing[i].volume, existing[i].open_price, emg) &&
+            TSB::IsFinite(emg) && emg > 0.0)
+            local_margin_est += emg;
         }
       else
          risk_meta_missing = true;
@@ -633,6 +714,21 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       return(true);
      }
 
+   int signed_fx_dir = 0;
+   if(n_ex > 0 && g_kernel_cfg.usd_fx_dir != 0)
+      signed_fx_dir = (existing[0].is_long ? g_kernel_cfg.usd_fx_dir : -g_kernel_cfg.usd_fx_dir);
+   Kernel_PublishCoordinatorSlot(sym, open_risk_amount, n_ex + n_pd, local_margin_est, server_now, signed_fx_dir);
+
+   CoordTotals ct;
+   if(g_kernel_cfg.coord_enable && Coord_HasCoordinator())
+      Coord_ReadTotals(Platform_GetAccountIdentity(), Kernel_StateKey(sym, magic_base),
+                       server_now, g_kernel_cfg.coord_ttl_sec, ct);
+
+   double ps_step = 1.0, ps_min_lot = 1.0;
+   SymbolMeta ps_meta;
+   if(Market_GetCachedMeta(sym, server_now, ps_meta))
+      Risk_ResolveLotConstraints(ps_meta, rc, ps_step, ps_min_lot);
+
    PortfolioState ps;
    ps.open_positions                  = n_ex + n_pd;
    ps.max_concurrent                  = g_kernel_cfg.portfolio_max_concurrent;
@@ -642,6 +738,22 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
    ps.open_risk_amount                = open_risk_amount;
    ps.max_total_open_risk_pct         = g_kernel_cfg.portfolio_max_open_risk_pct;
    ps.enforce_single_strategy_netting = g_kernel_cfg.enforce_single_strategy_netting;
+   ps.sector                          = g_kernel_cfg.sector;
+   ps.usd_fx_dir                      = g_kernel_cfg.usd_fx_dir;
+   ps.clamp_to_fit                    = g_kernel_cfg.portfolio_clamp_to_fit;
+   ps.max_total_margin_pct            = g_kernel_cfg.portfolio_max_total_margin_pct;
+   ps.max_single_trade_risk_pct       = g_kernel_cfg.max_single_trade_risk_pct;
+   ps.max_usd_fx_risk_pct             = g_kernel_cfg.portfolio_max_usd_fx_risk_pct;
+   ps.max_ag_risk_pct                 = g_kernel_cfg.portfolio_max_ag_risk_pct;
+   ps.max_ag_open_count               = g_kernel_cfg.portfolio_max_ag_open_count;
+   ps.coord_margin_usd                = ct.total_margin_usd + local_margin_est;
+   ps.coord_open_risk_usd             = ct.total_open_risk_usd;
+   ps.coord_usd_fx_long_risk_usd      = ct.usd_fx_long_risk_usd;
+   ps.coord_usd_fx_short_risk_usd     = ct.usd_fx_short_risk_usd;
+   ps.coord_ag_open_risk_usd          = ct.ag_open_risk_usd;
+   ps.coord_ag_open_count             = ct.ag_open_count;
+   ps.lot_step                        = ps_step;
+   ps.min_lot                         = ps_min_lot;
 
    OrderIntent approved[];
    const int approved_count = Portfolio_SelectIntents(intents, ps, existing, pending, approved);
@@ -735,6 +847,7 @@ inline bool Kernel_RunCycleBody(const bool from_timer)
       ReconcileReport post_entry;
       Exec_Reconcile(post_entry);
      }
+   Kernel_RefreshCoordinatorHeartbeat(sym, server_now);
 
    return(true);
   }

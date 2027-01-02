@@ -29,7 +29,8 @@ enum HealthFlag
    HF_TradeDisabled     = 128,
    HF_TotalDDReached    = 256,
    HF_ContractExpiring  = 512,
-   HF_StateSaveFailed   = 1024
+   HF_StateSaveFailed   = 1024,
+   HF_SoftBrakeActive   = 2048
   };
 
 // Platform-neutral return reasons so Core never branches on broker-specific numeric retcodes.
@@ -72,6 +73,22 @@ enum AccountMarginMode
    AM_Netting  = 0,
    AM_Hedging  = 1,
    AM_Exchange = 2
+  };
+
+enum SizingMode
+  {
+   SM_Floor     = 0,
+   SM_ThreeZone = 1
+  };
+
+enum SectorId
+  {
+   SEC_Other  = 0,
+   SEC_Metals = 1,
+   SEC_Rates  = 2,
+   SEC_FX     = 3,
+   SEC_Grains = 4,
+   SEC_Energy = 5
   };
 
 struct RetInfo

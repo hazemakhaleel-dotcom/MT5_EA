@@ -15,3 +15,15 @@ SHATrade/Files/logs/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Python & C++ compiled artifacts / caches
+*.so
+*.pyc
+__pycache__/
+.venv/
+python_framework/core/cpp/*.so
+python_framework/m1_cache/
+tools/data_pipeline/dataset_builder/build_dataset
+tools/data_pipeline/dataset_builder/build_dataset_ext
+tools/data_pipeline/dataset_builder/build_dataset_v23
+

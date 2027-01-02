@@ -31,30 +31,35 @@ flowchart LR
 | :--- | :--- | :--- |
 | [AMP_CME_MES_Live.set](presets/AMP_CME_MES_Live.set) | CME Futures on AMP (MES) | Distance in **ticks**, whole contracts only, **15:30 CT** entry cutoff / **15:45 CT** flatten, 2027 CME early-close dates, margin cushion on, starts paused |
 | [FX_Live_Safe.set](presets/FX_Live_Safe.set) | Forex pairs | Distance in **points**, fractional lots allowed, AMP add-on **off**, max 1 open trade, 0.5% risk per trade, starts paused |
+| [AMP_6B_Slow_ZT_Composite.set](presets/AMP_6B_Slow_ZT_Composite.set) | 2-Year Note (`ZT`), Slow Lane | 6-Block composite (`Calendar TOM` priority over `Donchian 55`), 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator & 5-cap clamp on |
+| [AMP_6B_Slow_MGC_Trendline.set](presets/AMP_6B_Slow_MGC_Trendline.set) | Micro Gold (`MGC`), Slow Lane | 6-Block causal `H4 -> H1` pivot trendline breakout, ATR trailing, 3-Zone sizing (`2.25%` / `6%` cap), `-8%/-4%` Soft Brake, coordinator on |
+| [AMP_6B_Slow_M6E_Keltner.set](presets/AMP_6B_Slow_M6E_Keltner.set) | Micro EUR/USD (`M6E`), Slow Lane | 6-Block `D1 Keltner -> H1` snapback, 24-bar dead-trade cut, max 12 contracts, `4%` same-direction USD FX risk cap, coordinator on |
+| [AMP_6B_Fast_ZME_RTHOpen.set](presets/AMP_6B_Fast_ZME_RTHOpen.set) | Soybean Meal (`ZME`), Fast Lane | 6-Block CBOT RTH open continuation (`08:30 CT`), hard daily flat `12:55 CT`, `4%` Ag & single-trade cap, max 1 Ag trade, coordinator on |
 
-> **Tip:** Both presets are intentionally conservative starting templates (`0.5%` risk/trade, `3%` daily drawdown cap, `8%` total drawdown cap, `2%` max open portfolio risk). Adjust them to match your account and broker rate sheet.
+> **Tip:** `FX_Live_Safe.set` and `AMP_CME_MES_Live.set` are conservative starting templates (`0.5%` risk/trade, `3%` daily DD, `8%` total DD, `2%` open risk). The four `AMP_6B_*.set` presets carry the V2.4c Block 6 portfolio defaults (starting paused for safety). Always verify margins, fees, and timezone offset against your live AMP rate sheet before unpausing.
 
 ### Choosing a Strategy
 
 SHATrade uses a single compiled bot (`Main.ex5`) with a top **Strategy Selector** dropdown (`INP_StrategyId`):
 
-- Pick **one active strategy** from the dropdown (currently `EMA Cross`).
-- Configure **only that strategy's section** below the dropdown (`Strategy: EMA Cross`).
+- Pick **one active strategy** from the dropdown: `EMA Cross` (`0`) or `Six-Block Modular Framework` (`1`).
+- Configure **only that strategy's section** below the dropdown (`Strategy: EMA Cross` or `Strategy: Six-Block Framework`).
+- In `Six-Block` mode, you can optionally set a secondary Block 3 edge (`INP_S6BSecondaryEdgeId`) to run a dual-sleeve netting-safe composite under one magic number (`CCompositeStrategy`: open trade holds, flat tie-break favors child 0).
 - Inactive strategies are never registered or called, so they add **zero overhead** in live trading or the Strategy Tester.
-- *Future roadmap:* a parent combiner strategy to blend signals from multiple strategies into one trade decision, and optional standalone `.ex5` binaries for proven winners.
 
 ### MT5 Input Groups at a Glance
 
 | Input Group | What It Controls | Key Things to Check |
 | :--- | :--- | :--- |
-| **Strategy Selector** | Which strategy runs on this chart | Pick the active strategy (`INP_StrategyId`) |
+| **Strategy Selector** | Which strategy runs on this chart | Pick `EMA Cross` or `Six-Block` (`INP_StrategyId`) |
 | **Strategy: EMA Cross** | Entry and exit rules for the EMA Cross strategy | Fast/slow EMA periods, ATR stop/target multipliers, min strength, reversal toggle |
+| **Strategy: Six-Block Framework** | Swappable 6-Block modules, edge choice, weather, trigger, and exit rules | Primary/optional secondary edge, Slow/Fast lane, weather anchor TF, session/flat CT clock, ATR stops, pullback limit, dead-trade cut |
 | **Kernel & Runtime** | Symbol, timeframe, asset profile, timer, pause/kill flags, chart ID | Asset class (`Auto/Forex/Futures/Stocks`), distance unit (`Points/Ticks`), unique magic base per chart, starts paused |
 | **Market Data & Session** | Bar lookback, trading hours, daily break, Friday close, holidays, expiry | Session start/end, entry cutoff, exchange break, holiday early-close CSV, timezone offset, stale-quote limit |
-| **State & Safety Limits** | Telemetry cadence, daily/total drawdown limits, error storm limit | Daily DD%, peak-equity Total DD%, kill-on-breach switches, consecutive error limit |
+| **State & Safety Limits** | Telemetry cadence, daily/total drawdown limits, Soft Brake, error storm limit | Daily DD%, peak-equity Total DD%, Soft Brake `-8%/-4%` hysteresis (default off `0%`), kill-on-breach switches, error limit |
 | **Shared Exit Signals** | Time-based exits shared across strategies | Maximum bars to hold a trade (`0` turns it off) |
-| **Risk Management** | Stop checks, position sizing, margin limit, trading costs | Risk% per trade, min reward:risk, whole-contract toggle, max size cap, round-turn cost per lot |
-| **Portfolio Constraints** | How many trades and how much open risk can run together | Max open trades (total & per symbol), max total open risk%, hedging rule, single-strategy netting |
+| **Risk Management** | Stop checks, Floor or 3-Zone sizing, Soft Brake halving, margin limit, costs | Risk% per trade, min R:R, `SM_Floor` vs `SM_ThreeZone`, quiet-bar floor, nearest-int rounding, single-trade stop cap%, RT cost |
+| **Portfolio Constraints** | Account-wide caps, 5-cap clamp-to-fit, netting/hedging, cross-chart sharing | Max trades, total open risk%, sector/USD FX sign, `ClampToFit`, total margin%, FX/Ag caps, `GlobalVariable` coordinator toggle & TTL |
 | **Execution / OMS** | Spread limit, slippage tolerance, filling mode, retries, stop deferral | Max spread, preferred filling (`FOK/IOC`), retry count, keep deferred SL `false` for live safety |
 | **Position Manager & Trailing** | Break-even, trailing stop style, edit throttles, bracket re-arming | Trailing mode (`None/Fixed/ATR/Percent/BE`), trigger price (`Bid/Ask` vs `Last`), edit cooldown, pending TTL |
 | **Broker: AMP Futures (Optional)** | AMP-specific CME rules, margin cushion, and CQG sync filtering | Enable toggle (`false` unless using AMP), 15:30/15:45 CT times, server-to-CT offset, margin multiplier & floor |
@@ -181,6 +186,24 @@ stateDiagram-v2
 
 ---
 
+### Swappable 6-Block Architecture (Python & MQL5)
+
+Both `python_framework/` (fast research & validation) and `SHATrade/Strategies/SixBlock/` (live MT5 execution) mirror the exact same **6 swappable blocks**. You can swap out the logic inside **any** block without changing the rest of the pipeline:
+
+```mermaid
+flowchart LR
+    B1["Block 1: Playground (Symbol Profile)"] --> B2["Block 2: Weather (Regime + Hurricane Guard)"]
+    B2 --> B3["Block 3: Edge (Signal Idea / Module A-D, F3, Template)"]
+    B3 --> B4["Block 4: Trigger (Closed-Bar Gate + Limit/Market)"]
+    B4 --> B5["Block 5: Exits (Flat Clock, Edge Exit, Early Cut, Hold)"]
+    B5 --> B6["Block 6: Account Brain (3-Zone Sizing, Soft Brake, 5-Cap Clamp)"]
+```
+
+- **Cross-language parity:** `python_framework/tests/test_python_mql5_parity.py` compiles the real MQL5 headers and verifies bar-by-bar parity against Python for Weather, Donchian, RangeFade, CalendarTOM, 3-Zone sizing, and Soft Brake hysteresis.
+- **Starter Edge Toolkit:** Donchian-55 (`A_CTA_DON55_B`), Causal `H4->H1` Trendline (`A_TL_H4H1_B`), `D1 Keltner->H1` Snapback (`B_DKELT15_B`), Sideways Keltner Fade (`C_D1_KELT_S5`), Treasury Turn-of-Month (`D_TOM_LS`), CBOT RTH Open Continuation (`F3_CBOT_RTH_K10`), plus a blank `TemplateEdge` for new ideas.
+
+---
+
 ### Block-by-Block Reference
 
 Each block below lists its **main job**, **what goes in**, and **what comes out** in plain words.
@@ -189,36 +212,42 @@ Each block below lists its **main job**, **what goes in**, and **what comes out*
 
 | Block | Main Functionality | Inputs (Simple) | Outputs (Simple) |
 | :--- | :--- | :--- | :--- |
-| **Shared** | Common building blocks used everywhere: neutral data types, rounding/indicator math, pure UTC time helpers, unique trade IDs, and abstract logging/storage hooks | Raw numbers, prices, timestamps, log messages, save/load data | Clean prices, EMAs/ATR, UTC keys, trade ownership flags, routed logs and saved text |
+| **Shared** | Common building blocks used everywhere: neutral data types, rounding/indicator math, pure UTC time helpers, unique trade IDs, and abstract logging, storage, and cross-chart coordinator ports (`IAccountCoordinator`) | Raw numbers, prices, timestamps, log messages, save/load data, chart exposure slots | Clean prices, EMAs/ATR, UTC keys, trade ownership flags, routed logs, saved text, aggregated peer exposure |
 | **Platform** | The swappable contract ("socket") between the portable brain and whatever broker platform is plugged in | Broker requests (quotes, bars, positions, send/modify/close orders, save/load identity) | Standardized market data, positions, order results, neutral error reasons, connected status |
-| **State** | Tracks account health, daily and peak-equity drawdown, slippage stats, consecutive errors, Pause, and Kill switches | Account equity, trade fills, error counts, safety limits, timezone offset | Current health flags, drawdown percentages, pause/kill decisions, telemetry summaries |
+| **State** | Tracks account health, daily and peak-equity drawdown, `-8%/-4%` Soft Brake hysteresis, slippage stats, consecutive errors, Pause, and Kill switches | Account equity, trade fills, error counts, safety limits, timezone offset | Current health flags (incl. Soft Brake), drawdown percentages, pause/kill decisions, telemetry summaries |
 | **MarketPlatform** | Caches symbol rules, trading hours, daily breaks, holidays, contract expiry, and price bars so every block shares one clean view | Symbol, timeframe, schedule settings, current time, raw broker quotes/bars | One consistent market snapshot (spread, session open/cutoff/expiry status, fresh bars) |
 | **Signals** | Plug-and-play hub that holds the active strategy's entry and exit blocks and routes calls to them | Registered strategy blocks, magic ID, market snapshot, price bars, open positions | Candidate entry signals and exit/reversal advice (all tagged with the strategy ID) |
-| **Risk** | Gatekeeper that checks every trade idea makes sense and calculates a safe, floored position size | Account equity/free margin, risk settings, trading costs, live quote, entry signal | Approved lot/contract size, expected risk amount, reward:risk ratio — or a clear reject reason |
-| **Portfolio** | Enforces account-wide exposure caps, open-risk limits, netting/hedging rules, and ranks competing signals | Sized trade intents, open positions, pending orders, portfolio cap rules | Filtered, ranked list of trades allowed to be placed right now |
+| **Risk** | Gatekeeper that checks every trade idea and calculates safe Floor or V2.4c **3-Zone Volatility Sizing** (with quiet-bar floor and Soft Brake halving) | Account equity/free margin, risk settings, sizing mode, Soft Brake state, costs, live quote, signal | Approved lot/contract size, risk per lot, expected risk amount, reward:risk ratio — or a clear reject reason |
+| **Portfolio** | Enforces account-wide exposure caps, optional **5-cap clamp-to-fit**, cross-chart coordinator totals, netting/hedging rules, and ranks competing signals | Sized trade intents, open positions, pending orders, peer chart totals, sector/FX/Ag/margin cap rules | Filtered, clamped, ranked list of trades allowed to be placed right now |
 | **Execution** | Single source of truth for sending, modifying, canceling, and closing orders, plus reconciling against the broker | Approved orders, execution policy (spread, filling mode, retries), broker state | Placed/modified/closed results, deferred stop-repair list, healed position/order cache, slippage report |
 | **PositionManager** | Protects open trades using an exit-first waterfall: forced exits, pending TTL cleanup, stop repair, strategy exits, break-even, and trailing | Open positions, pending orders, market snapshot, trailing rules, exit blocks | Close/cancel/stop-move actions, emergency-exit alerts, reversal requests, updated trade tracking |
-| **Kernel** | Top-level conductor that runs every cycle in order, applies asset-class profiles, handles trade events, and saves/restores state only when changed | Tick/timer/trade events, full framework config, saved disk state | Coordinated cycle execution, entry safety gate decisions, updated crash-safe state on disk |
+| **Kernel** | Top-level conductor that runs every cycle in order, publishes coordinator heartbeats, applies asset-class profiles, handles trade events, and saves/restores state | Tick/timer/trade events, full framework config, saved disk state (incl. Soft Brake latch) | Coordinated cycle execution, entry safety gate decisions, updated crash-safe state on disk |
 
 #### Bucket 1 — Plug-and-Play Strategies (`SHATrade/Strategies/`)
 
 | Block | Main Functionality | Inputs (Simple) | Outputs (Simple) |
 | :--- | :--- | :--- | :--- |
 | **EMACross** | Example plug-and-play trend strategy using fast/slow EMA crossovers with ATR-based stops and targets (plus optional opposite-cross exit/reversal) | Market snapshot, recent bars, open position (for exit), EMA/ATR parameters | Buy/sell entry idea (with stop, target, strength) or exit/reversal advice |
-| **Common / MaxHoldExit** | Shared exit helper that closes a trade after a set number of trading bars (ignores weekend gaps) | Open position, trading bars, max-hold bar count, magic ownership | Exit-now advice when holding time expires |
+| **SixBlock** | Swappable 6-Block pipeline (Blocks 1–5) mirrored 1:1 with `python_framework/`, shipping 6 starter edges plus `TemplateEdge` | Symbol profile, anchor/chart bars, market snapshot, edge selection, exit settings | Buy/sell entry signal (market or timed pullback limit) and structured exit advice |
+| **Common / MaxHoldExit & CompositeStrategy** | Shared helpers: trading-bar max-hold exit (weekend-aware) and netting-safe `CCompositeStrategy` combining multiple child sleeves under one magic | Open position, trading bars, max-hold bar count, child `IStrategy` blocks | Exit-now advice when hold time expires; prioritized/quorum combined entry & routed child exit |
 
 #### Bucket 2 — Platform & Broker Shell (`SHATrade/Platform/MT5/`)
 
 | Block | Main Functionality | Inputs (Simple) | Outputs (Simple) |
 | :--- | :--- | :--- | :--- |
-| **Platform/MT5** | The thin MT5 wrapper: UI inputs, input validation, duplicate-chart lock, MT5 broker calls, log printer, and atomic disk state storage | MT5 chart/tick/timer/trade events, user inputs, `.set` preset files, Core requests | Validated settings wired to Kernel, real MT5 orders, CSV/terminal logs, crash-safe state files |
+| **Platform/MT5** | The thin MT5 wrapper: UI inputs (`StrategyInputs/`), validation, duplicate-chart lock, `CoordinatorMT5` (`GlobalVariables`), broker adapter, log printer, atomic disk state | MT5 chart/tick/timer/trade events, user inputs, `.set` preset files, Core requests | Validated settings wired to Kernel, real MT5 orders, shared RAM exposure slots, logs, crash-safe state files |
 | **AMPFuturesBlock** *(optional)* | Standalone wrapper for AMP Futures (turned off unless `INP_AMPEnable = true`): CME cutoffs/break, margin safety buffer, and CQG sync-deal filtering | AMP input toggles, order margin checks, broker deal records, Kernel config | Tightened CME schedule defaults, safer margin checks, filtered non-trade sync deals |
 
 ---
 
 ### How to Extend SHATrade
 
-**Adding a new strategy (no `Core/` changes needed):**
+**Adding a new Block 3 Edge inside `SixBlock` (fastest path):**
+1. Copy `python_framework/blocks/block3_edges/template_edge.py` to research and validate your idea with `python_framework/validation/suite.py`.
+2. Copy `SHATrade/Strategies/SixBlock/Edges/S6B.Edge.Template.mqh`, implement `IS6BEdge`, add an `S6BEdgeId` enum value, and wire it in `SixBlockStrategy.mqh`.
+3. Run `python3 python_framework/tests/test_python_mql5_parity.py` and `python3 tests/run_e2e_backtest.py`.
+
+**Adding a completely new standalone strategy (no `Core/` changes needed):**
 1. Create a pure strategy folder in `SHATrade/Strategies/<Name>/` (no MT5 APIs or `input` keywords).
 2. Add its MT5 settings section in `SHATrade/Platform/MT5/StrategyInputs/<Name>.inputs.mqh` and include it in `Inputs.mqh`.
 3. Add a choice to `ENUM_StrategyId`, include the strategy in `Main.mqh`, and add its validation/registration cases in `Main.mq5`.
@@ -226,7 +255,7 @@ Each block below lists its **main job**, **what goes in**, and **what comes out*
 
 **Moving to another platform (e.g. NinjaTrader, cTrader, Python, IBKR):**
 1. Keep **Bucket 1** (`Core/` + `Strategies/`) as your blueprint and translate syntax only.
-2. Rewrite **only Bucket 2** (`Platform/<NewPlatform>/`) to connect the new broker API, logging, disk storage, and any broker-specific add-on wrapper.
+2. Rewrite **only Bucket 2** (`Platform/<NewPlatform>/`) to connect the new broker API, coordinator, logging, disk storage, and any broker-specific add-on wrapper.
 
 ---
 
@@ -234,8 +263,11 @@ Each block below lists its **main job**, **what goes in**, and **what comes out*
 
 | Document | Best For |
 | :--- | :--- |
-| [SHATrade_Architecture.md](SHATrade_Architecture.md) | Deep design rules, evolution history, multi-strategy roadmap, and full cross-platform migration checklist |
+| [SHATrade_Architecture.md](SHATrade_Architecture.md) | Deep design rules, 6-Block & V2.4c Block 6 architecture, multi-strategy combiner, and cross-platform migration checklist |
 | [SHATrade_Interfaces.md](SHATrade_Interfaces.md) | Exact data fields, enums, and method contracts for every block |
 | [SHATrade_FolderStructure.md](SHATrade_FolderStructure.md) | Exact file-by-file map and `#include` graph |
-| [SHATrade/Platform/MT5/README.md](SHATrade/Platform/MT5/README.md) | MT5 lifecycle wiring, AMP toggle details, and step-by-step strategy registration notes |
+| [SHATrade/Platform/MT5/README.md](SHATrade/Platform/MT5/README.md) | MT5 lifecycle wiring, `CoordinatorMT5`, AMP toggle details, and step-by-step strategy registration notes |
+| [python_framework/README.md](python_framework/README.md) | Portable Python 6-Block SDK, edge toolkit, swapping blocks, and validation suite |
+| [tools/data_pipeline/README.md](tools/data_pipeline/README.md) | AMP MT5 history export scripts and C++20 dataset builders |
+| [research/README.md](research/README.md) | Consolidated Phase 1–17 and V1.0–V2.4c research scripts, CSVs, and validation reports |
 | [SHATrade_BacktestData.md](SHATrade_BacktestData.md) | Downloaded AMP futures dataset inventory, MT5 custom symbols (`SHAT_*`), and backtest data decisions log |

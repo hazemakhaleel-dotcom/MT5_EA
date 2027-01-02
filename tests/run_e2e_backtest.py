@@ -41,7 +41,8 @@ DTO_NAMES = (
     "MarketConfig|MarketMetaEntry|MarketSessionEntry|RiskContext|SizingDecision|OrderIntent|ExecPolicy|"
     "ExecRequest|ExecReport|DeferredBracket|ReconcileReport|PortfolioState|"
     "PMTrailConfig|PMConfig|PMPositionTrack|PMTrailDecision|"
-    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|MaxHoldConfig|RetInfo|AMPFuturesConfig"
+    "PMStepResult|KernelConfig|KernelContext|EMACrossConfig|MaxHoldConfig|RetInfo|AMPFuturesConfig|"
+    "CoordExposure|CoordTotals|S6BProfile|S6BWeatherInfo|S6BSetup|S6BTriggerConfig|S6BExitConfig"
 )
 
 static_errors = []
@@ -416,7 +417,7 @@ def mql5_to_cpp(code):
     code = re.sub(r"^\s*input\s+group\b.*$", "", code, flags=re.M)
     code = re.sub(r"^(\s*)input\s+([A-Za-z0-9_]+)\s+", r"\1inline \2 ", code, flags=re.M)
     iface_pat = re.compile(r"\binterface\s+(\w+)\s*\{(.*?)\};", re.S)
-    ret_types = r"(?:bool|string|int|void|double|ulong|long|uint|datetime|RC|RetInfo|AccountMarginMode|Timeframe)"
+    ret_types = r"(?:bool|string|int|void|double|ulong|long|uint|datetime|RC|RetInfo|AccountMarginMode|Timeframe|S6BWeatherMode)"
     while True:
         m = iface_pat.search(code)
         if not m:
@@ -432,8 +433,10 @@ def mql5_to_cpp(code):
         code = code[:m.start()] + rep + code[m.end():]
 
     for ptr in ("g_entry_blocks\\[[^\\]]+\\]", "g_exit_blocks\\[[^\\]]+\\]", "g_strategies\\[[^\\]]+\\]",
-                "g_platform_adapter", "g_log_sink", "g_state_store", "m_inner",
-                "strategy", "entry_blk", "exit_blk", "block"):
+                "g_platform_adapter", "g_log_sink", "g_state_store", "g_acct_coordinator", "m_inner",
+                "m_entry_ref", "m_weather", "m_edge", "m_trigger", "m_exit_engine",
+                "strategy", "entry_blk", "exit_blk", "block", "child", "edge_blk",
+                "e_don", "e_tmpl", "e_tom", "e_o", "sw_en", "sw_ex", "ce"):
         code = re.sub(rf"\b({ptr})\.", r"\1->", code)
 
     code = re.sub(
@@ -549,11 +552,15 @@ def main():
             "Test_Reconcile",
             "Test_E2E_Integration",
             "Test_v42_Safety_MultiAsset_AMP",
+            "Test_SixBlock_Architecture",
         ]
         total_passed = 0
         for s in scripts:
             p = ROOT / "SHATrade" / "Scripts" / f"{s}.mq5"
-            passed_ok, cnt = build_and_run(s, p, SCRIPT_MAIN, tmp)
+            entry_main = SCRIPT_MAIN
+            if s == "Test_SixBlock_Architecture":
+                entry_main = "int main() { g_env().is_tester = 0; OnStart(); return (g_failed == 0 ? 0 : 1); }\n"
+            passed_ok, cnt = build_and_run(s, p, entry_main, tmp)
             total_passed += cnt
             if not passed_ok:
                 ok = False
@@ -565,7 +572,7 @@ def main():
         if not passed_ok:
             ok = False
 
-    MIN_EXPECTED_CHECKS = 336
+    MIN_EXPECTED_CHECKS = 350
     if total_passed < MIN_EXPECTED_CHECKS:
         print(f"\n[FAIL] Total passed checks ({total_passed}) below minimum gate ({MIN_EXPECTED_CHECKS})")
         ok = False

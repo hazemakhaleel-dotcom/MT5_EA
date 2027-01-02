@@ -243,6 +243,8 @@ inline double MathAbs(double x) { return std::fabs(x); }
 inline double MathRound(double x) { return std::round(x); }
 inline double MathFloor(double x) { return std::floor(x); }
 inline double MathCeil(double x) { return std::ceil(x); }
+inline double MathLog10(double x) { return std::log10(x); }
+inline double MathLog(double x) { return std::log(x); }
 template <typename A, typename B>
 inline double MathMax(A a, B b) { return std::max(static_cast<double>(a), static_cast<double>(b)); }
 template <typename A, typename B>

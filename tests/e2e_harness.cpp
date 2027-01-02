@@ -5500,6 +5500,114 @@ static void RunScenarios() {
         ECheck(valid_ok && bad_val_ok && bad_reg_ok,
                "E2E-117: Option 1B INP_StrategyId dispatches STRAT_EMA_CROSS and rejects invalid ID cleanly");
     }
+
+    // 118. Six-Block Framework (STRAT_SIX_BLOCK), CCompositeStrategy dispatch, V2.4c Block 6 & Soft Brake persistence:
+    {
+        // (a) Single-edge STRAT_SIX_BLOCK with V2.4c Block 6 settings enabled
+        ResetEnv("M6E", ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
+        g_env().is_tester = 0;
+        g_env().equity = 15000.0; g_env().balance = 15000.0; g_env().margin_free = 15000.0;
+        INP_StrategyId                 = STRAT_SIX_BLOCK;
+        INP_S6BEdgeId                  = S6B_EDGE_DONCHIAN;
+        INP_S6BSecondaryEdgeId         = -1;
+        INP_S6BSLATRMult               = 2.0;
+        INP_KernelSymbol               = "M6E";
+        INP_KernelTimeframe            = PERIOD_D1;
+        INP_KernelUseTimer             = false;
+        INP_KernelPersistState         = true;
+        INP_ExitMaxHoldBars            = 120;
+        INP_StateMaxDailyDDPct         = 5.0;
+        INP_StateMaxTotalDDPct         = 25.0;
+        INP_StateSoftBrakeDDPct        = 8.0;
+        INP_StateSoftBrakeResetPct     = 4.0;
+        INP_RiskPerTradePct            = 2.25;
+        INP_RiskSizingMode             = SM_ThreeZone;
+        INP_RiskMaxSingleTradePct      = 6.0;
+        INP_RiskQuietFloorUSD          = 90.0;
+        INP_RiskRoundNearestInt        = true;
+        INP_RiskMaxPosMarginPct        = 25.0;
+        INP_PortfolioMaxOpenRiskPct    = 12.0;
+        INP_PortfolioSector            = SEC_FX;
+        INP_PortfolioUsdFxDir          = 1;
+        INP_PortfolioClampToFit        = true;
+        INP_PortfolioMaxTotalMarginPct = 50.0;
+        INP_PortfolioMaxUsdFxRiskPct   = 4.0;
+        INP_PortfolioMaxAgRiskPct      = 4.0;
+        INP_PortfolioMaxAgOpenCount    = 1;
+        INP_PortfolioCoordEnable       = true;
+        bool s6b_single_ok = (ValidateInputs() && OnInit() == INIT_SUCCEEDED &&
+                              Signals_EntryBlockCount() == 1 && Signals_ExitBlockCount() == 2);
+
+        // (d) Soft Brake hysteresis (-8% trip, -6% hold) survives save/load restart and clears at -3%
+        State_UpdateAccount(13700.0, g_env().server_time + 60); // -8.67% DD
+        bool sb_tripped = State_IsSoftBrakeActive() && State_HasHealth((uint)HF_SoftBrakeActive);
+        Kernel_SaveState(true);
+        OnDeinit(0);
+
+        g_env().equity = 13700.0; g_env().balance = 13700.0; g_env().margin_free = 13700.0;
+        State_Init(StateConfig{}, 15000.0, g_env().server_time + 120);
+        bool sb_before_load = !State_IsSoftBrakeActive();
+        bool sb_reload_ok = (OnInit() == INIT_SUCCEEDED && State_IsSoftBrakeActive() &&
+                             State_HasHealth((uint)HF_SoftBrakeActive));
+        State_UpdateAccount(14100.0, g_env().server_time + 180); // -6.00% DD -> stays ON
+        bool sb_hold_ok = State_IsSoftBrakeActive();
+        State_UpdateAccount(14550.0, g_env().server_time + 240); // -3.00% DD -> clears OFF
+        bool sb_clear_ok = (!State_IsSoftBrakeActive() && !State_HasHealth((uint)HF_SoftBrakeActive));
+        // Clean up persisted state file before OnDeinit unbinds CStateStoreMT5
+        StateStore_Remove(Kernel_StateKey("M6E", TSB::MagicBase(INP_KernelMagicBase)));
+        OnDeinit(0);
+
+        // (b) Dual-sleeve composite mode (CALENDAR_TOM + DONCHIAN under single magic)
+        INP_KernelPersistState = false;
+        INP_S6BEdgeId          = S6B_EDGE_CALENDAR_TOM;
+        INP_S6BSecondaryEdgeId = (int)S6B_EDGE_DONCHIAN;
+        bool s6b_comp_ok = (ValidateInputs() && OnInit() == INIT_SUCCEEDED &&
+                            Signals_EntryBlockCount() == 1 && Signals_ExitBlockCount() == 2 &&
+                            g_strategy_composite.ChildCount() == 2);
+        OnDeinit(0);
+
+        // (c) Invalid Six-Block inputs rejected cleanly
+        INP_S6BSecondaryEdgeId = 99;
+        bool bad_sec_ok = !ValidateInputs();
+        INP_S6BSecondaryEdgeId = -1;
+        INP_S6BSLATRMult = 0.0;
+        bool bad_sl_ok = !ValidateInputs();
+
+        // Restore ALL modified globals back to exact v4.5 defaults for golden backtests
+        INP_StrategyId                 = STRAT_EMA_CROSS;
+        INP_S6BEdgeId                  = S6B_EDGE_DONCHIAN;
+        INP_S6BSecondaryEdgeId         = -1;
+        INP_S6BSLATRMult               = 2.0;
+        INP_KernelSymbol               = "";
+        INP_KernelTimeframe            = PERIOD_CURRENT;
+        INP_KernelUseTimer             = true;
+        INP_KernelPersistState         = true;
+        INP_ExitMaxHoldBars            = 240;
+        INP_StateMaxDailyDDPct         = 3.0;
+        INP_StateMaxTotalDDPct         = 8.0;
+        INP_StateSoftBrakeDDPct        = 0.0;
+        INP_StateSoftBrakeResetPct     = 4.0;
+        INP_RiskPerTradePct            = 0.5;
+        INP_RiskSizingMode             = SM_Floor;
+        INP_RiskMaxSingleTradePct      = 0.0;
+        INP_RiskQuietFloorUSD          = 0.0;
+        INP_RiskRoundNearestInt        = false;
+        INP_RiskMaxPosMarginPct        = 0.0;
+        INP_PortfolioMaxOpenRiskPct    = 2.0;
+        INP_PortfolioSector            = SEC_Other;
+        INP_PortfolioUsdFxDir          = 0;
+        INP_PortfolioClampToFit        = false;
+        INP_PortfolioMaxTotalMarginPct = 0.0;
+        INP_PortfolioMaxUsdFxRiskPct   = 0.0;
+        INP_PortfolioMaxAgRiskPct      = 0.0;
+        INP_PortfolioMaxAgOpenCount    = 0;
+        INP_PortfolioCoordEnable       = false;
+        g_env().is_tester              = 1;
+
+        ECheck(s6b_single_ok && sb_tripped && sb_before_load && sb_reload_ok &&
+               sb_hold_ok && sb_clear_ok && s6b_comp_ok && bad_sec_ok && bad_sl_ok,
+               "E2E-118: Six-Block single/composite dispatch, invalid input checks & Soft Brake persistence");
+    }
 }
 
 

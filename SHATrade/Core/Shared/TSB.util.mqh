@@ -138,6 +138,7 @@ namespace TSB
       if((mask & HF_LatencyHigh)       != 0) AppendHealthFlag(out, "LATENCY");
       if((mask & HF_Disconnected)      != 0) AppendHealthFlag(out, "DISCONNECTED");
       if((mask & HF_TradeDisabled)     != 0) AppendHealthFlag(out, "TRADE_DISABLED");
+      if((mask & HF_SoftBrakeActive)   != 0) AppendHealthFlag(out, "SOFT_BRAKE");
       return(out == "" ? "UNKNOWN" : out);
      }
   }

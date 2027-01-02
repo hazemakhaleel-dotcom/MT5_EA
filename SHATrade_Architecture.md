@@ -1,13 +1,13 @@
-# SHATrade — Architecture v4.5 (Two-Bucket Portable, Pre-Live Hardened, Optimized, Multi-Asset & AMP-Optional)
+# SHATrade — Architecture v4.5 + Swappable 6-Block Platform
 
-**Date:** December 25, 2026 • **Compiler Verified:** MetaEditor64 build 6416 (7/7 `.mq5` targets, `0 errors, 0 warnings`)
+**Date:** January 2, 2027 • **Scope:** `62` MQL5 files (`8` `.mq5` targets), `145` non-group inputs, `python_framework/`, `tools/data_pipeline/`, consolidated `research/`
 
 ## 1. Overview
 
-SHATrade v4.5 builds on the strict **two-bucket modular split** with pre-live hardening, hot-path optimizations, and lean consolidation: `44` MQL5 files, dirty-gated account-scoped state I/O in `Core/Kernel/Kernel.stateio.mqh` with `HF_StateSaveFailed` gating and legacy key migration, platform-neutral `RetReason` classification (incl. `RR_SpreadTooWide`, zero `.msg ==` checks in Core), `-1` read error sentinels on `IPlatformAdapter` (`27` methods incl. `GetAccountIdentity()`), a 1-minute `AdapterMT5::IsSessionOpen` cache, cross-tick `bar[0]` incremental `Market_GetBars` cache, cached `SymbolMeta` in `Risk_BuildOrder` (L3 → L2), live-safe defaults across `94` non-group inputs (`INP_StrategyId` + `StrategyInputs/EMACross.inputs.mqh`, `INP_KernelClearLatches`, `6` `"HH:MM"` Market strings + `INP_MarketEarlyCloseDates`, `7` AMP inputs) verified against `presets/*.set`, duplicate-chart `GlobalVariable` lock, flat `Exec_Reconcile` fast-path, reusable `CTrade m_trade`, Option A native-SL/TP `AMPFuturesBlock.mqh`, and capped 128-slot `CBarDedupCache`:
+SHATrade combines the v4.5 **two-bucket modular split** with a **1:1 mirrored swappable 6-Block Architecture** (MQL5 `Strategies/SixBlock/` ↔ Python `python_framework/`) and **opt-in V2.4c Block 6 Core upgrades** (default-off / `SM_Floor` for 100% v4.5 backward compatibility):
 
-- **Bucket 1 — Portable Framework (`SHATrade/Core/` + `SHATrade/Strategies/`):** Zero MT5 API calls, zero `<Trade/Trade.mqh>`, zero `MqlRates` / `ENUM_TIMEFRAMES` / `ENUM_ORDER_TYPE` / `MqlTradeTransaction` / `File*` / `Folder*` / `PrintFormat`, zero `input` declarations, and zero AMP broker references. Contains all trading logic, domain DTOs, safety gates, OMS/reconciliation, trailing, and plug-and-play `IStrategy` modules. Migrating to another language/platform requires translating syntax only — **no business-logic rewrite**.
-- **Bucket 2 — Platform-Bound Shell (`SHATrade/Platform/MT5/`):** Isolates **every** MT5-specific API, EA input dialog, console/CSV log sink, atomic file persistence store (`CStateStoreMT5`), enum translator, lifecycle callback (`OnInit`, `OnTick`, `OnTimer`, `OnTradeTransaction`, `OnDeinit`), and the optional toggleable **AMP Futures** decorator/preset (`Brokers/AMPFuturesBlock.mqh`). Moving to **NinjaTrader 8 (C#)**, **cTrader (C#)**, **Python**, or **IBKR** means rewriting **only Bucket 2**.
+- **Bucket 1 — Portable Framework (`SHATrade/Core/` + `SHATrade/Strategies/`):** Zero MT5 API calls, zero `<Trade/Trade.mqh>`, zero `MqlRates` / `ENUM_TIMEFRAMES` / `ENUM_ORDER_TYPE` / `MqlTradeTransaction` / `File*` / `Folder*` / `PrintFormat`, zero `input` declarations, and zero AMP broker references. Contains all Core layers (`L0–L5`), `TSB.coordinator.mqh` (`IAccountCoordinator`), V2.4c Block 6 (`SM_ThreeZone`, `-8%/-4%` Soft Brake, 5-cap `clamp_to_fit`), `CCompositeStrategy`, `CEMACrossStrategy`, `CExitMaxHoldBars`, and `CSixBlockStrategy` (swappable `IS6BWeather`, `IS6BEdge`, `IS6BTrigger`, `IS6BExitEngine` + 6 built-in edges + `TemplateEdge`).
+- **Bucket 2 — Platform-Bound Shell (`SHATrade/Platform/MT5/`):** Isolates **every** MT5-specific API, EA input dialog (`145` non-group inputs across `Inputs.mqh` + `StrategyInputs/{EMACross,SixBlock}.inputs.mqh`), console/CSV log sink, atomic file persistence store (`CStateStoreMT5`), cross-chart exposure coordinator (`CCoordinatorMT5` using 6 FNV-1a hashed RAM `GlobalVariables` per chart), enum translator, lifecycle callbacks, and the optional toggleable **AMP Futures** decorator/preset (`Brokers/AMPFuturesBlock.mqh`).
 
 Every runtime cycle strictly enforces **exit-before-entry**: open positions and stale pending orders are managed (risk reduction) before new entries are evaluated (risk addition).
 
@@ -19,55 +19,48 @@ Every runtime cycle strictly enforces **exit-before-entry**: open positions and 
 flowchart TB
     subgraph B1["Bucket 1 — Portable Framework (Translate syntax only, zero platform/broker rewrite)"]
         direction TB
-        STRAT["Strategies/ (Plug-and-Play IStrategy)<br/>EMACross · Common/MaxHoldExit · Future Strategies"]
-        CORE["Core/ (Strict Layered DAG, L0-L5)<br/>Shared (incl. IStateStore) · State · MarketPlatform · SignalRegistry<br/>Risk · Execution/OMS · Portfolio · PositionManager · Kernel + Kernel.stateio"]
-        PORT["Core/Platform/ (Port Contract)<br/>IPlatformAdapter (27 methods) · CPlatformAdapterDecorator · ILogSink · IStateStore<br/>Bar · Timeframe · OrderKind · FillPolicy · DealDirection · TradeEvent · RetReason"]
+        STRAT["Strategies/ (Plug-and-Play IStrategy)<br/>EMACross · SixBlock (Blocks 1-5) · Common (MaxHoldExit, CompositeStrategy)"]
+        CORE["Core/ (Strict Layered DAG, L0-L5)<br/>Shared (incl. IStateStore, IAccountCoordinator) · State (Soft Brake) · MarketPlatform<br/>SignalRegistry · Risk (3-Zone) · Execution/OMS · Portfolio (5-Cap Clamp) · PM · Kernel"]
+        PORT["Core/Platform/ (Port Contract)<br/>IPlatformAdapter (27 methods) · CPlatformAdapterDecorator · ILogSink · IStateStore · IAccountCoordinator"]
         STRAT --> CORE
         CORE --> PORT
     end
 
     subgraph B2["Bucket 2 — Platform-Bound Shell (Rewrite ONLY this bucket per platform)"]
         direction LR
-        MT5["Platform/MT5/ (Implemented)<br/>AdapterMT5.mqh + CStateStoreMT5 · Inputs.mqh · Main.mqh · Main.mq5"]
+        MT5["Platform/MT5/ (Implemented)<br/>AdapterMT5 · CoordinatorMT5 · Inputs · StrategyInputs · Main.mq5"]
         AMP["Platform/MT5/Brokers/<br/>AMPFuturesBlock.mqh (Optional Option A)"]
-        NT8["Future: Platform/NinjaTrader/ (C#)<br/>AdapterNT8.cs · NT8Strategy.cs"]
-        PY["Future: Platform/Python or cTrader/<br/>AdapterBroker + Event Loop"]
         AMP -. extends CPlatformAdapterDecorator .-> MT5
     end
 
     PORT -. implemented by .-> MT5
-    PORT -. implemented by .-> NT8
-    PORT -. implemented by .-> PY
 ```
 
 ### Complete Bucket 1 vs. Bucket 2 Classification Table
 
 | Bucket | Folder / File | Role | Platform Dependencies |
 | :--- | :--- | :--- | :--- |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.ids.mqh` | `RC`, `RetReason` (`RR_None`..`RR_NoMoney`), `HealthFlag` (incl. `HF_TotalDDReached`, `HF_ContractExpiring`, `HF_StateSaveFailed`), `AssetClass`, `DistanceUnitMode`, `TriggerPriceMode`, `AccountMarginMode`, `RetInfo` (`RetMakeReason`), `TSB_MAGIC_SPAN=100` | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.types.mqh` | Neutral `Bar`, `Timeframe`, `OrderKind`, `FillPolicy`, `DealDirection`, `TradeEvent`, `SymbolMeta` (`expiration_time`), `TickInfo` (`last`), `MarketSnapshot` (`broker_session_known=false` default, schedule/expiry/`last`/`spread_units`), `EntrySignal`, `ExitAdvice` (`XR_ContractExpiry`), `PositionInfo` (`naked_audited`), `OrderInfo` | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.math.mqh` | Rounding, flooring, price normalization, `DistanceUnit(meta, mode)`, shared `CalcEMARun` / `CalcEMA` / `CalcEMAPair`, bounded `CalcATR` | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.util.mqh` | `MagicBase`, `MagicFor`, `IsOwnedMagic`, `PositionKey`, `TimeframeSeconds`, pure UTC `TimeISO`, `DayKey`, `DayOfWeek`, collision-hashed `SanitizeKey`, string formatters (`SAVE_FAIL`) | None |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.logger.mqh` | `ILogSink` port + `Logger_SetSink`/`Init`/`Deinit`/`Kernel_Log` (closes old sink on swap) | None (routed through `ILogSink`) |
-| **Bucket 1 (Portable)** | `Core/Shared/TSB.persistence.mqh` | `IStateStore` port (`Save`, `Load`, `Remove`) + `StateStore_*` facade + account-aware `StateStore_MakeKey(symbol, magic_base, account_id="")` | None (routed through `IStateStore`) |
-| **Bucket 1 (Portable)** | `Core/Platform/PlatformContract.mqh` | Inlined `SendRequest`, `SendResult` (`partial_fill`, `bracket_deferred`), `DealInfo` (`DealDirection`); `IPlatformAdapter` (27 methods incl. `GetAccountIdentity()`, `-1` error sentinels on `CopyBars`/`GetOpenPositions`/`GetOpenOrders`), `CPlatformAdapterDecorator`, + `Platform_*` & `*Checked` facade | None |
-| **Bucket 1 (Portable)** | `Core/State/State.types.mqh`, `StateManager.mqh` | Telemetry (`peak_equity`, `total_dd_pct`, `cum_slippage_units`, `slippage_fills`), health bitmask, TZ-aligned `State_DayKey`, daily/total DD% (`STATE_WITHDRAWAL_DD_SUSPECT`) + `HF_ErrorStorm` latches, `State_PersistRev()` + zero-copy getters | None |
-| **Bucket 1 (Portable)** | `Core/MarketPlatform/Market.types.mqh`, `MarketDataPlatform.mqh` | 6 `*_min` schedule fields + `Market_HMToMin` / `Market_ParseHHMM` / `Market_IsCutoffConfigValid`; precomputed schedule bounds; TTL `SymbolMeta` cache, 1-min session cache, cross-tick `bar[0]` incremental `Market_GetBars` cache + cycle `bar0` time cache, `Market_EvalSchedule` (`now <= 0` fail-safe), `Market_EvalExpiry`, atomic `MarketSnapshot` | None (via `Platform_*`) |
-| **Bucket 1 (Portable)** | `Core/Signals/Signals.types.mqh`, `SignalRegistry.mqh` | Unified `IEntrySignalBlock`, `IExitSignalBlock`, `IStrategy` + single consolidated entry/exit/strategy registry (`TSB_MAX_SIGNAL_BLOCKS = 32`, symbol-mismatch guard) | None |
-| **Bucket 1 (Portable)** | `Core/Risk/Risk.types.mqh`, `RiskManagement.mqh` | Strict side/kind validation, directional SL/TP, live-tick `SL_CROSSED_LIVE`/`ENTRY_PRICE_STALE`/worse-of-live sizing on `OK_Market`, `DistanceUnit` min stop, RT-cost R:R & `risk_per_lot`, cached `Market_GetCachedMeta` (L3 → L2), integer volume / `max_volume_cap`, floor sizing, bounded fixed batch margin budget | None (via `Platform_*`, `MarketDataPlatform`) |
-| **Bucket 1 (Portable)** | `Core/Execution/Execution.{types,brackets,reconcile,modify,recovery}.mqh`, `ExecutionOMS.mqh` | Single source of truth OMS, `Exec_DeferredRev()`, flat `Exec_Reconcile` fast-path, `RetReason`-based ambiguous recovery (`Exec_PollAmbiguousRecovery`), netting partial-reduction/scale-in SL/TP preservation, `Exec_AttachOrModify` live-ticket & Kill risk-reducing SL guard, `Exec_CancelOrder` foreign-magic guard, `PositionKey`-safe `Exec_ClosePosition`, NaN-safe Stop/Freeze geometry (`check_tp` flag), naked-only `BRK_FAILED` binding | None (via `Platform_*`) |
-| **Bucket 1 (Portable)** | `Core/Portfolio/Portfolio.mqh` | Inlined `PortfolioState`; global/per-symbol caps, total open risk % cap (`UNBOUNDED_OPEN_RISK` on open positions AND pending orders), pending order counting (`OrderInfo.side`), hedging gate, single-strategy netting guard, clamped strength/finite RR tie-break | None |
-| **Bucket 1 (Portable)** | `Core/PositionManager/PM.{types,TradeLifecycle,ExitExecutor}.mqh`, `PositionManager.mqh` | Offline & closed-session-safe (`broker_session_known`) exit-first waterfall (`XR_SessionEnd`, `XR_ContractExpiry`), `PM_TracksRev()`, `TriggerPriceMode` (`TPM_BidAsk`/`TPM_LastOrBidAsk` with `5x` spread `last` sanity band), non-widening `PM_RearmBrackets`, `check_tp=false` SL trailing, `PositionInfo.naked_audited` audit dedup, `PM_ExportTracks`/`PM_RestoreTracks` validation, best-effort forced exit, `reverse_signals[8]` | None |
-| **Bucket 1 (Portable)** | `Core/Kernel/Kernel.types.mqh`, `Kernel.stateio.mqh`, `RuntimeKernel.mqh` | `Kernel_ApplyAssetClassProfile`; account-scoped dirty-gated `Kernel.stateio.mqh` (`Kernel_StateKey`, legacy migration, `HF_StateSaveFailed`, CRC quarantine); dual gate passes (`!acc_ok` + `HF_StateSaveFailed` before bar-dedup), explicit `clear_quarantine` on `Kernel_ClearKill`, open-risk summation, closed-session-aware Kill backoff, 64-deal ring dedup in `Kernel_OnTradeEvent(TradeEvent)` | None (via `Platform_*`, `IStateStore`) |
-| **Bucket 1 (Portable)** | `Strategies/EMACross/EMACrossStrategy.mqh` | Inlined `EMACrossConfig`; plug-and-play `CEMACrossStrategy` (`IStrategy`) + `CEntryEMACross`/`CExitEMACross`, shared `EMACross_EvalCross`, capped 128-slot `CBarDedupCache`, `take_atr_mult == 0.0` TP-disable, `CalcEMAPair`, finite/crossed-quote guards | None |
-| **Bucket 1 (Portable)** | `Strategies/Common/MaxHoldExit.mqh` | Standalone trading-bar max-hold exit plugin (`IExitSignalBlock`, magic-scoped, 48h weekend subtraction in wall-clock fallback) | None |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/AdapterMT5.mqh` | **Sole** MT5 API, `<Trade/Trade.mqh>`, reusable `CTrade m_trade`, 1-min `IsSessionOpen` cache + `ResetCaches()`, `SYMBOL_FILLING_MODE` bitmask filtering, `SYMBOL_TRADE_MODE_*` guards, 2-attempt snapshot retry with `-1` sentinel, `MT5_ClassifyReason`, `GetAccountIdentity()`, `CLogSinkMT5`, atomic `CStateStoreMT5`, `PlatformMT5_Bind()`/`Unbind()` | MT5 / MQL5 |
-| **Bucket 2 (Optional Broker)** | `Platform/MT5/Brokers/AMPFuturesBlock.mqh` | Standalone toggleable Option A AMP Futures block (`INP_AMPEnable`, default `false`): extends `CPlatformAdapterDecorator` (2 overrides: `CheckMargin` + `GetDealInfo`), native MT5 SL/TP only, `AMP_ApplyConfig` CME Globex preset (preserving explicit non-zero user expiry overrides), margin safety mult & floor, `AMP_IsSyncCorrectionDeal` | Pure decorator over `CPlatformAdapterDecorator` + `KernelConfig` |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Inputs.mqh`, `StrategyInputs/EMACross.inputs.mqh` | Centralized MT5 `input group` UI parameters (`94` non-group inputs with live-safe defaults: top `ENUM_StrategyId`/`INP_StrategyId` selector + per-strategy `StrategyInputs/*.inputs.mqh`, `Shared Exit Signals`, `INP_KernelClearLatches`, `6` `"HH:MM"` Market strings + `INP_MarketEarlyCloseDates`, `7` AMP inputs; all comments `<= 63` chars) | MT5 / MQL5 |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mqh` | MT5 composition root tying `Inputs`, `AdapterMT5`, `RuntimeKernel`, optional `AMPFuturesBlock`, and active `Strategies/` | MT5 / MQL5 |
-| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mq5` | Thin MT5 EA entrypoint (`v4.50`; NaN-safe `ValidateInputs` (with `ValidateActiveStrategyInputs` / `RegisterActiveStrategy` Option 1B dispatch) + `Market_IsCutoffConfigValid`; parses `"HH:MM"` strings via `Market_ParseHHMM`; auto-disables `persist_state` under `MQL_TESTER`; conditional AMP preset/binding; delegates asset profile to `Kernel_Init`; calls `PlatformMT5_Unbind()` on error/`OnDeinit`) | MT5 / MQL5 |
+| **Bucket 1 (Portable)** | `Core/Shared/TSB.ids.mqh` | `RC`, `RetReason`, `HealthFlag` (incl. `HF_SoftBrakeActive`), `SizingMode` (`SM_Floor`/`SM_ThreeZone`), `SectorId`, `AssetClass`, `DistanceUnitMode`, `TriggerPriceMode`, `AccountMarginMode`, `TSB_MAGIC_SPAN=100` | None |
+| **Bucket 1 (Portable)** | `Core/Shared/TSB.types.mqh`, `TSB.math.mqh`, `TSB.util.mqh` | Neutral `Bar` (`volume`), `Timeframe`, `SymbolMeta`, `TickInfo`, `MarketSnapshot`, `EntrySignal`, `ExitAdvice`, `PositionInfo`, `OrderInfo`; math (`CalcEMAPair`, `CalcATR`); pure UTC time helpers, `HealthMaskToString` (`SOFT_BRAKE`) | None |
+| **Bucket 1 (Portable)** | `Core/Shared/TSB.logger.mqh`, `TSB.persistence.mqh`, `TSB.coordinator.mqh` | `ILogSink`, `IStateStore`, and `IAccountCoordinator` (`CoordExposure`, `CoordTotals`, `Coord_*` cross-chart exposure port) | None |
+| **Bucket 1 (Portable)** | `Core/Platform/PlatformContract.mqh` | `IPlatformAdapter` (27 methods), `CPlatformAdapterDecorator`, `*Checked` facade | None |
+| **Bucket 1 (Portable)** | `Core/State/State.types.mqh`, `StateManager.mqh` | Telemetry, health bitmask, daily/total DD%, `-8%/-4%` Soft Brake hysteresis (`State_IsSoftBrakeActive`), `HF_ErrorStorm`, `State_PersistRev()` | None |
+| **Bucket 1 (Portable)** | `Core/MarketPlatform/Market.types.mqh`, `MarketDataPlatform.mqh` | Minute-precise schedules, TTL meta cache, 1-min session cache, bar[0] incremental cache, expiry guard | None |
+| **Bucket 1 (Portable)** | `Core/Signals/Signals.types.mqh`, `SignalRegistry.mqh` | `IEntrySignalBlock`, `IExitSignalBlock`, `IStrategy`, unified registry | None |
+| **Bucket 1 (Portable)** | `Core/Risk/Risk.types.mqh`, `RiskManagement.mqh` | `SM_Floor` + V2.4c `SM_ThreeZone` (Zone 1 skip, Zone 2 1-lot, Zone 3 quiet-bar floor + nearest-int + Soft Brake halving), `risk_per_lot` & `unit_margin_usd` | None |
+| **Bucket 1 (Portable)** | `Core/Execution/Execution.*.mqh`, `ExecutionOMS.mqh` | Single source of truth OMS, recovery, Kill-safe SL modify, netting `PositionKey`-safe close | None |
+| **Bucket 1 (Portable)** | `Core/Portfolio/Portfolio.mqh` | Global/per-symbol caps, hedging/netting rules, optional simultaneous 5-cap `clamp_to_fit` + cross-chart coordinator totals | None |
+| **Bucket 1 (Portable)** | `Core/PositionManager/PM.*.mqh`, `PositionManager.mqh` | Exit-first waterfall (`XR_SessionEnd`, `XR_ContractExpiry`), trailing, bracket re-arm, reversals | None |
+| **Bucket 1 (Portable)** | `Core/Kernel/Kernel.types.mqh`, `Kernel.stateio.mqh`, `RuntimeKernel.mqh` | Dirty-gated persistence (incl. `SOFT_BRAKE_ACTIVE=0/1`), per-cycle & post-entry coordinator heartbeat (`Kernel_RefreshCoordinatorHeartbeat`), dual gate passes, 64-deal ring | None |
+| **Bucket 1 (Portable)** | `Strategies/EMACross/EMACrossStrategy.mqh` | `CEMACrossStrategy` (`IStrategy`) + 128-slot `CBarDedupCache` | None |
+| **Bucket 1 (Portable)** | `Strategies/Common/MaxHoldExit.mqh`, `CompositeStrategy.mqh` | Weekend-aware `CExitMaxHoldBars` and netting-safe single-magic `CCompositeStrategy` (`AGG_PRIORITY`/`AGG_ALL`/`AGG_QUORUM`, `EXIT_ACTIVE_CHILD`/`EXIT_ANY`) | None |
+| **Bucket 1 (Portable)** | `Strategies/SixBlock/*` | 1:1 mirror of `python_framework/`: `S6B.Types.mqh` (`IS6BWeather`, `IS6BEdge`, `IS6BTrigger`, `IS6BExitEngine`), `S6B.Indicators.mqh`, `S6B.Weather.mqh`, `S6B.Trigger.mqh`, `S6B.ExitEngine.mqh`, `SixBlockStrategy.mqh`, and `Edges/S6B.Edge.{Donchian,Trendline,KeltnerSnapback,RangeFade,CalendarTOM,RTHOpen,Template}.mqh` | None |
+| **Bucket 2 (MT5-Bound)** | `Platform/MT5/AdapterMT5.mqh`, `CoordinatorMT5.mqh` | Sole MT5 API adapter (`CPlatformAdapterMT5`, `CLogSinkMT5`, `CStateStoreMT5`) + `CCoordinatorMT5` (6 FNV-1a hashed RAM `GlobalVariables`, `<= 25` chars) | MT5 / MQL5 |
+| **Bucket 2 (Optional Broker)** | `Platform/MT5/Brokers/AMPFuturesBlock.mqh` | Toggleable Option A AMP Futures decorator (`INP_AMPEnable`) | Pure decorator over `CPlatformAdapterDecorator` |
+| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Inputs.mqh`, `StrategyInputs/{EMACross,SixBlock}.inputs.mqh` | `145` non-group inputs (`100` shared + `10` EMA + `35` SixBlock; all comments `<= 63` chars), verified against all 6 `presets/*.set` files | MT5 / MQL5 |
+| **Bucket 2 (MT5-Bound)** | `Platform/MT5/Main.mqh`, `Main.mq5` | Composition root & thin EA entrypoint (`v4.50`, dispatches `STRAT_EMA_CROSS` and `STRAT_SIX_BLOCK` single/composite) | MT5 / MQL5 |
 
-> Enforced automatically on every run of [`tests/run_e2e_backtest.py`](tests/run_e2e_backtest.py): any MT5 API, series/indicator/symbol/history/book/UI/chart/network/timer call, struct, enum, `File*`/`Folder*` I/O call, `input` declaration, `Platform/MT5`, or `AMP_*` reference inside `Core/` or `Strategies/` — or any key mismatch in `presets/*.set` — fails the build immediately.
+> Enforced automatically on every run of [`tests/run_e2e_backtest.py`](tests/run_e2e_backtest.py): any MT5 API, `File*`/`Folder*` I/O call, `input` declaration, `Platform/MT5`, or `AMP_*` reference inside `Core/` or `Strategies/` — or any mismatch in `presets/*.set` or `SHATrade_Guide.md` — fails the build immediately.
 
 ---
 
@@ -197,15 +190,14 @@ flowchart TD
 
 `KILL_ACTIVE`, `PAUSED`, `DISCONNECTED`, `TRADE_DISABLED`, `ACCOUNT_INFO_UNAVAILABLE`, `DATA_STALE` / `!snap_ok || !mkt.data_valid`, `SESSION_CLOSED`, `ENTRY_CUTOFF`, `CONTRACT_EXPIRING`, `SPREAD_TOO_WIDE`, `DAILY_DD_REACHED`, `TOTAL_DD_REACHED`, `ERROR_STORM`, `RECON_MISMATCH`, `STATE_SAVE_FAILED`.
 
-### 6.1 Multi-Strategy Selection (Option 1B), Future Parent Combiner & Standalone Binaries
+### 6.1 Multi-Strategy Selection (`INP_StrategyId`), `CCompositeStrategy` & Standalone Binaries
 
-- **Option 1B (Active Now — Single `.ex5`):** `Main.mq5` exposes a top `ENUM_StrategyId` / `INP_StrategyId` dropdown in `Inputs.mqh`. Each strategy's MT5 parameters live in an isolated Bucket-2 header (`Platform/MT5/StrategyInputs/<Name>.inputs.mqh`, starting with `EMACross.inputs.mqh`). `ValidateActiveStrategyInputs` and `RegisterActiveStrategy` validate, configure, and register **only** the selected strategy (`0%` tick overhead from inactive strategies in live trading or Strategy Tester).
-- **Future Parent Combiner (`CCompositeStrategy : IStrategy`, Bucket 1 `Strategies/Common/CompositeStrategy.mqh`):** Wraps multiple standalone child `IStrategy*` blocks behind a single `IStrategy` and single magic number (Futures/Netting-safe, **zero** changes to `Core/`). Planned rules:
-  - `AggEntryMode`: `AGG_ALL` (unanimous), `AGG_QUORUM` (`K`-of-`N`), `AGG_WEIGHTED` (signed strength score vs. threshold with `is_required` children), `AGG_FILTER_TRIGGER` (bias filter + primary trigger).
-  - `signal_ttl_bars`: optional bar memory (`0` = exact same bar, `1..N` = impulse alignment window).
-  - `AggBracketMode`: `BRK_PRIMARY` (default), `BRK_CONSERVATIVE` (widest SL / nearest TP), `BRK_PARENT_ATR`.
-  - `AggExitMode`: `EXIT_ANY` (safest default), `EXIT_PRIMARY`, `EXIT_MAJORITY` (all child exits scoped to the parent's single `owned_magic`).
-- **Future Standalone Single-Strategy `.ex5` Binaries:** Because Bucket-1 strategies are `input`-free and Bucket-2 inputs live in `StrategyInputs/<Name>.inputs.mqh`, any winning strategy can later be compiled into its own `.ex5` via a thin launcher including only the shared framework inputs + that strategy's `.inputs.mqh` (hiding all other strategies completely from the binary and MT5 Inputs dialog).
+- **Active Selector (Single `.ex5`):** `Main.mq5` exposes a top `ENUM_StrategyId` / `INP_StrategyId` dropdown in `Inputs.mqh` with `STRAT_EMA_CROSS` (`0`) and `STRAT_SIX_BLOCK` (`1`). Each strategy's MT5 parameters live in an isolated Bucket-2 header (`Platform/MT5/StrategyInputs/{EMACross,SixBlock}.inputs.mqh`). `ValidateActiveStrategyInputs` and `RegisterActiveStrategy` validate, configure, and register **only** the selected strategy (`0%` tick overhead from inactive strategies).
+- **Implemented Netting-Safe Parent Combiner (`CCompositeStrategy : IStrategy`, Bucket 1 `Strategies/Common/CompositeStrategy.mqh`):** Wraps up to `8` child `IStrategy*` sleeves behind a single `IStrategy` and single magic number (Futures/Netting-safe, **zero** changes to `Core/`). Supports:
+  - `AggEntryMode`: `AGG_PRIORITY` (open trade holds; flat tie-break evaluates child `0..N-1`), `AGG_ALL` (unanimous), `AGG_QUORUM` (`K`-of-`N`).
+  - `AggExitMode`: `EXIT_ACTIVE_CHILD` (route exit strictly to the child that opened the trade), `EXIT_ANY` (exit when any child recommends closing).
+  - Wired in `Main.mq5` whenever `INP_StrategyId = STRAT_SIX_BLOCK` and `INP_S6BSecondaryEdgeId >= 0`.
+- **Standalone Single-Strategy `.ex5` Binaries:** Because Bucket-1 strategies are `input`-free and Bucket-2 inputs live in `StrategyInputs/<Name>.inputs.mqh`, any winning strategy can later be compiled into its own `.ex5` via a thin launcher including only the shared framework inputs + that strategy's `.inputs.mqh`.
 
 ---
 

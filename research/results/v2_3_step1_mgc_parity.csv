@@ -1,0 +1,2 @@
+overlap_h1_bars,overlap_start,overlap_end,mgc_med_daily_rv,gce_med_daily_rv,mgc_med_sp_ticks,gce_med_sp_ticks,mgc_liq_gate_pass,h1_price_diff_corr,h1_med_abs_diff_all,h1_p95_abs_diff_all,h1_med_abs_diff_2025p,h1_p95_abs_diff_2025p,untouched_pair,untouched_m1_diff_corr,untouched_m1_med_abs_diff
+57702,2016-08-01,2026-12-24,34455.0,108068.0,1.0,1.0,1,0.99138,15.0,54.7,2.0,5.1,MGCZ26 vs GCEZ26,0.95238,0.1

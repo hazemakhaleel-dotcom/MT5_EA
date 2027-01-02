@@ -1,0 +1,5 @@
+*.so
+*.npz
+m1_cache/
+mt5_parity_core.cpp
+__pycache__/

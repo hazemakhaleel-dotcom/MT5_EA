@@ -1,0 +1,182 @@
+{
+  "firewall_cutoff": "2022-01-01 00:00:00 UTC (H2 NEVER evaluated during selection)",
+  "user_pre_h2_lock": "Option 1 (0.13% C2R tolerance for ZME_F3_CBOT_RTH_K10: 12.13% vs 12.00%; ZT_D_TOM_LS excluded strictly per H1 Slow gate; ZSE_F1_PVT_MACRO_HUR excluded)",
+  "zs_self_h1_pass": false,
+  "f2_any_h1_pass": false,
+  "f3_backup_activated": true,
+  "n_fast_strict_h1_pass": 0,
+  "n_fast_locked_symbols": 1,
+  "surviving_symbols": [
+    "GCE",
+    "TUA",
+    "M6E",
+    "M6A",
+    "M6B",
+    "ZSE",
+    "ZLE",
+    "ZWA",
+    "ZME"
+  ],
+  "selected_slow": [
+    {
+      "sym": "GCE",
+      "label": "MGC",
+      "sector": "Metals",
+      "lane": "Slow",
+      "module": "A",
+      "sub_edge": "A_TL_H4H1_B",
+      "cfg_id": "MGC_A_TL_H4H1_B",
+      "h1_med_sl_usd": 54.5,
+      "h1_quality": 2.983,
+      "spec": {
+        "cfg_id": "MGC_A_TL_H4H1_B",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_TL_H4H1_B"
+      },
+      "mod_rank": 1
+    },
+    {
+      "sym": "TUA",
+      "label": "ZT",
+      "sector": "Rates",
+      "lane": "Slow",
+      "module": "A",
+      "sub_edge": "A_CTA_DON55_B",
+      "cfg_id": "ZT_A_CTA_DON55_B",
+      "h1_med_sl_usd": 281.86,
+      "h1_quality": 3.112,
+      "spec": {
+        "cfg_id": "ZT_A_CTA_DON55_B",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_CTA_DON55_B"
+      },
+      "mod_rank": 1
+    }
+  ],
+  "selected_fx": [
+    {
+      "sym": "M6E",
+      "label": "M6E",
+      "sector": "FX",
+      "lane": "Slow",
+      "module": "B",
+      "sub_edge": "B_DKELT15_B",
+      "cfg_id": "M6E_B_DKELT15_B",
+      "h1_med_sl_usd": 85.25,
+      "h1_quality": 4.266,
+      "spec": {
+        "cfg_id": "M6E_B_DKELT15_B",
+        "lane": "Slow",
+        "module": "B",
+        "sub_edge": "B_DKELT15_B"
+      },
+      "mod_rank": 1
+    }
+  ],
+  "ag_winners_h1_ranked": [
+    {
+      "sym": "ZME",
+      "label": "ZM",
+      "sector": "Grains",
+      "lane": "Fast",
+      "module": "F3",
+      "sub_edge": "F3_CBOT_RTH_OPEN",
+      "cfg_id": "ZME_F3_CBOT_RTH_K10",
+      "h1_med_sl_usd": 284.5,
+      "h1_quality": 3.305,
+      "spec": {
+        "cfg_id": "ZME_F3_CBOT_RTH_K10",
+        "hold_bars": 4,
+        "k_imp": 1.0,
+        "lane": "Fast",
+        "module": "F3",
+        "sl_m": 1.5,
+        "sub_edge": "F3_CBOT_RTH_OPEN"
+      },
+      "mod_rank": 1,
+      "pre_h2_note": "Option 1 approved 0.13% C2R tolerance (12.13% vs 12.00%); strict h1_pass stays 0 in CSV"
+    }
+  ],
+  "portfolios": {
+    "V2_3_OFFICIAL_4SEC": [
+      {
+        "sym": "GCE",
+        "label": "MGC",
+        "sector": "Metals",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_TL_H4H1_B",
+        "cfg_id": "MGC_A_TL_H4H1_B",
+        "h1_med_sl_usd": 54.5,
+        "h1_quality": 2.983,
+        "spec": {
+          "cfg_id": "MGC_A_TL_H4H1_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_TL_H4H1_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "TUA",
+        "label": "ZT",
+        "sector": "Rates",
+        "lane": "Slow",
+        "module": "A",
+        "sub_edge": "A_CTA_DON55_B",
+        "cfg_id": "ZT_A_CTA_DON55_B",
+        "h1_med_sl_usd": 281.86,
+        "h1_quality": 3.112,
+        "spec": {
+          "cfg_id": "ZT_A_CTA_DON55_B",
+          "lane": "Slow",
+          "module": "A",
+          "sub_edge": "A_CTA_DON55_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "M6E",
+        "label": "M6E",
+        "sector": "FX",
+        "lane": "Slow",
+        "module": "B",
+        "sub_edge": "B_DKELT15_B",
+        "cfg_id": "M6E_B_DKELT15_B",
+        "h1_med_sl_usd": 85.25,
+        "h1_quality": 4.266,
+        "spec": {
+          "cfg_id": "M6E_B_DKELT15_B",
+          "lane": "Slow",
+          "module": "B",
+          "sub_edge": "B_DKELT15_B"
+        },
+        "mod_rank": 1
+      },
+      {
+        "sym": "ZME",
+        "label": "ZM",
+        "sector": "Grains",
+        "lane": "Fast",
+        "module": "F3",
+        "sub_edge": "F3_CBOT_RTH_OPEN",
+        "cfg_id": "ZME_F3_CBOT_RTH_K10",
+        "h1_med_sl_usd": 284.5,
+        "h1_quality": 3.305,
+        "spec": {
+          "cfg_id": "ZME_F3_CBOT_RTH_K10",
+          "hold_bars": 4,
+          "k_imp": 1.0,
+          "lane": "Fast",
+          "module": "F3",
+          "sl_m": 1.5,
+          "sub_edge": "F3_CBOT_RTH_OPEN"
+        },
+        "mod_rank": 1,
+        "pre_h2_note": "Option 1 approved 0.13% C2R tolerance (12.13% vs 12.00%); strict h1_pass stays 0 in CSV"
+      }
+    ]
+  }
+}
